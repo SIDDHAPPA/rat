@@ -1,0 +1,9 @@
+def main():
+    text = "  Rat brings Rust speed to Python syntax  "
+    clean = text.strip()
+    words = clean.split()
+    print(f"words ({len(words)}): {words}")
+    print("joined:", " | ".join(words))
+    print("upper:", clean.upper())
+    print("reversed:", clean[::-1])
+    print("contains Rust:", "Rust" in clean)

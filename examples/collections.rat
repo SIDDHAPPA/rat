@@ -1,0 +1,12 @@
+def main():
+    nums = [5, 2, 9, 1, 5, 6]
+    squares = [n * n for n in nums if n > 2]
+    print("nums:", nums)
+    print("sorted:", sorted(nums))
+    print("squares (>2):", squares)
+    print("sum:", sum(squares))
+
+    scores = {"alice": 92, "bob": 85, "carol": 98}
+    scores["dave"] = 90
+    for name, score in scores.items():
+        print(f"  {name:<6} -> {score:>3}")

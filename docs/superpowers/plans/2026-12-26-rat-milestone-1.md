@@ -9,11 +9,11 @@
 **Spec:** `docs/superpowers/specs/2026-12-26-rat-language-design.md`
 
 ## Tasks
-- [ ] 1. Scaffold repo, Cargo.toml, docs, and `diagnostics.rs` with render unit test.
-- [ ] 2. Implement lexer (INDENT/DEDENT, strings, f-strings, numbers, keywords) with unit tests.
-- [ ] 3. Implement AST and Pratt parser with unit tests and reserved-keyword errors.
-- [ ] 4. End-to-end thin slice (checker, codegen, prelude, driver, CLI) with `hello`, `arith`, `fib`, `loops`.
-- [ ] 5. Widen features: lists, strs, dicts, tuples, classes, param modes, truthiness, math, enumerate/zip, defaults/kwargs, entry forms.
-- [ ] 6. Compile-time and runtime error test suites.
-- [ ] 7. Six examples, README, and real `fib(32)` benchmark vs Python.
+- [x] 1. Scaffold repo, Cargo.toml, docs, and `diagnostics.rs` with render unit test.
+- [x] 2. Implement lexer (INDENT/DEDENT, strings, f-strings, numbers, keywords) with unit tests.
+- [x] 3. Implement AST and Pratt parser with unit tests and reserved-keyword errors.
+- [x] 4. End-to-end thin slice (checker, codegen, prelude, driver, CLI) with `hello`, `arith`, `fib`, `loops`.
+- [x] 5. Widen features: lists, strs, dicts, tuples, classes, param modes, truthiness, math, enumerate/zip, defaults/kwargs, entry forms.
+- [x] 6. Compile-time and runtime error test suites.
+- [x] 7. Six examples, README, and real `fib(32)` benchmark vs Python.
 - [ ] 8. Full test/clippy/release verification and push to GitHub.
