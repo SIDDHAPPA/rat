@@ -1435,7 +1435,7 @@ impl<'a> Checker<'a> {
                         self.store.resolve(&v)
                     }
                     Type::Tuple(ts) => {
-                        if let ExprKind::Int(idx) = index.kind {
+                        if let Some(idx) = const_int_expr(index) {
                             let i = if idx < 0 {
                                 ts.len() as i64 + idx
                             } else {
@@ -2395,6 +2395,23 @@ fn target_root_name(expr: &Expr) -> Option<&str> {
     match &expr.kind {
         ExprKind::Name(n) => Some(n.as_str()),
         ExprKind::Attr { value, .. } | ExprKind::Index { value, .. } => target_root_name(value),
+        _ => None,
+    }
+}
+
+fn const_int_expr(expr: &Expr) -> Option<i64> {
+    match &expr.kind {
+        ExprKind::Int(v) => Some(*v),
+        ExprKind::Unary {
+            op: UnaryOp::Neg,
+            expr: inner,
+        } => {
+            if let ExprKind::Int(v) = inner.kind {
+                Some(-v)
+            } else {
+                None
+            }
+        }
         _ => None,
     }
 }

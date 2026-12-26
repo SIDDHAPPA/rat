@@ -1,0 +1,33 @@
+class Point:
+    x: float = 0.0
+    y: float = 0.0
+
+    def move_by(self, dx: float, dy: float):
+        self.x += dx
+        self.y += dy
+
+    def sum_coords(self) -> float:
+        return self.x + self.y
+
+class Greeter:
+    name: str
+
+    def __init__(self, name: str):
+        self.name = name
+
+    def __str__(self) -> str:
+        return f"Greeter({self.name})"
+
+def main():
+    p = Point(1.0, 2.0)
+    print(p)
+    p.move_by(3.0, 4.0)
+    print(p.sum_coords())
+    q = Point(y=5.0)
+    print(q)
+    pts = [Point(1.0, 0.0), Point(2.0, 0.0)]
+    for i in range(len(pts)):
+        pts[i].x += 10.0
+    print(pts[0].x, pts[1].x)
+    g = Greeter("Rat")
+    print(g)

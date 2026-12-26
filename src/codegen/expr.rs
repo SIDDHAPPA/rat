@@ -50,7 +50,21 @@ impl<'a> Codegen<'a> {
                     }
                     Type::Tuple(ts) => {
                         let base = self.emit_place(value, ctx);
-                        if let ExprKind::Int(i) = index.kind {
+                        let maybe_idx = match &index.kind {
+                            ExprKind::Int(i) => Some(*i),
+                            ExprKind::Unary {
+                                op: UnaryOp::Neg,
+                                expr: inner,
+                            } => {
+                                if let ExprKind::Int(i) = inner.kind {
+                                    Some(-i)
+                                } else {
+                                    None
+                                }
+                            }
+                            _ => None,
+                        };
+                        if let Some(i) = maybe_idx {
                             let pos = if i < 0 { ts.len() as i64 + i } else { i };
                             format!("{}.{}", base, pos)
                         } else {

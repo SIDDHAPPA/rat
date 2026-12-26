@@ -1,0 +1,15 @@
+def main():
+    n = 0
+    if n:
+        print("bad")
+    else:
+        print("zero is falsy")
+    s = "ok"
+    if s:
+        print("non-empty str is truthy")
+    xs: list[int] = []
+    if not xs:
+        print("empty list is falsy")
+    if 1 and 2.5 and "x":
+        print("all truthy")
+    print(bool(0), bool(3), bool(""), bool("a"))

@@ -1,0 +1,11 @@
+def main():
+    words = ["a", "b", "c"]
+    for i, w in enumerate(words):
+        print(i, w)
+    nums = [10, 20, 30]
+    for w, n in zip(words, nums):
+        print(w, n)
+    print(reversed([1, 2, 3]))
+    print(list(range(4)))
+    print(round(2.5), round(3.5))
+    print(round(3.14159, 2))

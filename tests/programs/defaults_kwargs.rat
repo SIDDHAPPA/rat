@@ -1,0 +1,7 @@
+def greet(name: str, punct: str = "!", prefix: str = "Hello") -> str:
+    return f"{prefix}, {name}{punct}"
+
+def main():
+    print(greet("Rat"))
+    print(greet("Rat", "?"))
+    print(greet(prefix="Hi", name="World"))

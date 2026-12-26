@@ -1,0 +1,18 @@
+def main():
+    d = {"b": 2, "a": 1, "c": 3}
+    print(d)
+    print(d["b"])
+    d["d"] = 4
+    print("a" in d, "z" in d)
+    print(d.get("a"), d.get("z", 99))
+    for k in d:
+        print(k, d[k])
+    for k, v in d.items():
+        print(f"{k}={v}")
+    print(d.keys())
+    print(d.values())
+    popped = d.pop("b")
+    print(popped, len(d))
+    c = d.copy()
+    d.clear()
+    print(len(d), len(c))

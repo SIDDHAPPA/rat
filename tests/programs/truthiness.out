@@ -1,0 +1,5 @@
+zero is falsy
+non-empty str is truthy
+empty list is falsy
+all truthy
+False True False True

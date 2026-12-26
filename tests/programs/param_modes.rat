@@ -1,0 +1,19 @@
+def add_item(xs: list[int], val: int):
+    xs.append(val)
+
+def rebind_str(s: str) -> str:
+    s = s + "!"
+    return s
+
+def push_len(xs: list[int], other: list[int]):
+    xs.append(len(other))
+
+def main():
+    nums = [1, 2]
+    add_item(nums, 3)
+    print(nums)
+    greeting = "hi"
+    out = rebind_str(greeting)
+    print(greeting, out)
+    push_len(nums, nums)
+    print(nums)

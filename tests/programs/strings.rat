@@ -1,0 +1,24 @@
+def main():
+    s = "  Hello, Rat!  "
+    t = s.strip()
+    print(t)
+    print(t.upper())
+    print(t.lower())
+    print(s.lstrip())
+    print(s.rstrip())
+    parts = "a,b,c".split(",")
+    print(parts)
+    print("-".join(parts))
+    print("foo bar foo".replace("foo", "baz"))
+    print(t.startswith("Hello"), t.endswith("Rat!"))
+    print(t.find("Rat"), t.find("xyz"))
+    print("ababa".count("a"))
+    print("12345".isdigit(), "12a".isdigit())
+    print("ha" * 3)
+    print("rat"[::-1])
+    print("ell" in t)
+    out = ""
+    for ch in "abc":
+        out += ch + "."
+    print(out)
+    print(len("Rat"))
