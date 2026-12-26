@@ -1,0 +1,37 @@
+a = {1, 2, 3, 2}
+b = {3, 4, 5}
+print(a)
+print(len(a), 2 in a, 9 in a)
+print(a | b)
+print(a & b)
+print(a - b)
+print(a ^ b)
+print({1, 3} <= a, {1, 3} < a, a <= a, a < a)
+
+empty: set[str] = set()
+empty.add("rat")
+empty.add("rust")
+empty.discard("missing")
+empty.remove("rat")
+print(empty)
+
+sq = {x * x for x in range(5) if x > 0}
+print(sq, sum(sq))
+
+coords: set[tuple[int, int]] = set()
+coords.add((1, 2))
+coords.add((0, 3))
+print((1, 2) in coords, len(coords))
+
+grid: dict[tuple[int, int], str] = {(0, 0): "origin", (1, 2): "p"}
+print(grid[(0, 0)], grid[(1, 2)])
+del grid[(0, 0)]
+print(len(grid), (0, 0) in grid)
+
+xs = [10, 20, 30, 40]
+del xs[1]
+del xs[-1]
+print(xs)
+
+print(set([3, 1, 2, 1]))
+print(sorted(b))

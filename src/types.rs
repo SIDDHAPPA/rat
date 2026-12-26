@@ -8,6 +8,7 @@ pub enum Type {
     Str,
     None,
     List(Box<Type>),
+    Set(Box<Type>),
     Dict(Box<Type>, Box<Type>),
     Tuple(Vec<Type>),
     Class(String),
@@ -45,13 +46,18 @@ impl Type {
     }
 
     pub fn is_valid_dict_key(&self) -> bool {
-        matches!(self, Type::Int | Type::Str | Type::Bool)
+        match self {
+            Type::Int | Type::Str | Type::Bool => true,
+            Type::Tuple(ts) => !ts.is_empty() && ts.iter().all(|t| t.is_valid_dict_key()),
+            _ => false,
+        }
     }
 
     pub fn has_unresolved_var(&self) -> bool {
         match self {
             Type::Var(_) | Type::Unknown => true,
             Type::List(t)
+            | Type::Set(t)
             | Type::Optional(t)
             | Type::Task(t)
             | Type::Mutex(t)
@@ -79,6 +85,7 @@ impl Type {
             Type::Str => "str".into(),
             Type::None => "None".into(),
             Type::List(t) => format!("list[{}]", t.display()),
+            Type::Set(t) => format!("set[{}]", t.display()),
             Type::Dict(k, v) => format!("dict[{}, {}]", k.display(), v.display()),
             Type::Tuple(ts) => {
                 let inner: Vec<String> = ts.iter().map(|t| t.display()).collect();
@@ -126,6 +133,7 @@ impl Type {
             Type::Str => "String".into(),
             Type::None => "()".into(),
             Type::List(t) => format!("Vec<{}>", t.to_rust_with(dyn_classes)),
+            Type::Set(t) => format!("std::collections::BTreeSet<{}>", t.to_rust_with(dyn_classes)),
             Type::Dict(k, v) => format!(
                 "std::collections::BTreeMap<{}, {}>",
                 k.to_rust_with(dyn_classes),
@@ -215,7 +223,11 @@ impl Type {
 
     pub fn iter_item_type(&self) -> Option<Type> {
         match self {
-            Type::List(t) | Type::Reversed(t) | Type::DictKeys(t) | Type::DictValues(t) => {
+            Type::List(t)
+            | Type::Set(t)
+            | Type::Reversed(t)
+            | Type::DictKeys(t)
+            | Type::DictValues(t) => {
                 Some((**t).clone())
             }
             Type::Str => Some(Type::Str),
@@ -233,6 +245,7 @@ pub fn subst_type_params_pub(ty: &Type, subst: &HashMap<String, Type>) -> Type {
     match ty {
         Type::Param(name) => subst.get(name).cloned().unwrap_or_else(|| ty.clone()),
         Type::List(t) => Type::List(Box::new(subst_type_params_pub(t, subst))),
+        Type::Set(t) => Type::Set(Box::new(subst_type_params_pub(t, subst))),
         Type::Dict(k, v) => Type::Dict(
             Box::new(subst_type_params_pub(k, subst)),
             Box::new(subst_type_params_pub(v, subst)),
@@ -369,6 +382,7 @@ impl TypeStore {
     pub fn deep_resolve(&self, ty: &Type) -> Type {
         match self.resolve(ty) {
             Type::List(t) => Type::List(Box::new(self.deep_resolve(&t))),
+            Type::Set(t) => Type::Set(Box::new(self.deep_resolve(&t))),
             Type::Optional(t) => Type::Optional(Box::new(self.deep_resolve(&t))),
             Type::Task(t) => Type::Task(Box::new(self.deep_resolve(&t))),
             Type::Mutex(t) => Type::Mutex(Box::new(self.deep_resolve(&t))),
@@ -403,6 +417,7 @@ impl TypeStore {
         match self.resolve(ty) {
             Type::Var(id) => id == var,
             Type::List(t)
+            | Type::Set(t)
             | Type::Optional(t)
             | Type::Task(t)
             | Type::Mutex(t)
@@ -447,6 +462,10 @@ impl TypeStore {
             (Type::List(x), Type::List(y)) => {
                 let inner = self.unify(x, y)?;
                 Ok(Type::List(Box::new(inner)))
+            }
+            (Type::Set(x), Type::Set(y)) => {
+                let inner = self.unify(x, y)?;
+                Ok(Type::Set(Box::new(inner)))
             }
             (Type::Optional(x), Type::Optional(y)) => {
                 let inner = self.unify(x, y)?;

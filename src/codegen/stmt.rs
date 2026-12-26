@@ -107,6 +107,30 @@ impl<'a> Codegen<'a> {
                     cs, m
                 ));
             }
+            StmtKind::Delete(targets) => {
+                for t in targets {
+                    if let ExprKind::Index { value, index } = &t.kind {
+                        let vt = self
+                            .typed
+                            .node_types
+                            .get(&value.id)
+                            .cloned()
+                            .unwrap_or(Type::Unknown);
+                        let idx_val = self.emit_expr_val(index, ctx);
+                        let idx_tmp = self.fresh_tmp();
+                        self.line(&format!("let {} = {};", idx_tmp, idx_val));
+                        let mr = self.emit_mut_ref(value, ctx);
+                        match vt {
+                            Type::Dict(_, _) => {
+                                self.line(&format!("rat_dict_del({}, &{});", mr, idx_tmp));
+                            }
+                            _ => {
+                                self.line(&format!("rat_list_del({}, {});", mr, idx_tmp));
+                            }
+                        }
+                    }
+                }
+            }
             StmtKind::Try {
                 body,
                 handlers,

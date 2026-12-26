@@ -16,6 +16,7 @@ pub const BUILTIN_NAMES: &[&str] = &[
     "zip",
     "input",
     "list",
+    "set",
     "round",
     "isinstance",
     "spawn",
@@ -54,6 +55,22 @@ pub const DICT_METHODS: &[&str] = &["get", "keys", "values", "items", "pop", "cl
 
 pub const DICT_MUTATING_METHODS: &[&str] = &["pop", "clear"];
 
+pub const SET_METHODS: &[&str] = &[
+    "add",
+    "remove",
+    "discard",
+    "pop",
+    "clear",
+    "copy",
+    "union",
+    "intersection",
+    "difference",
+    "issubset",
+    "issuperset",
+];
+
+pub const SET_MUTATING_METHODS: &[&str] = &["add", "remove", "discard", "pop", "clear"];
+
 pub const MATH_FUNCTIONS: &[&str] = &["sqrt", "floor", "ceil", "sin", "cos", "tan", "log", "exp", "pow"];
 
 pub const MATH_CONSTANTS: &[&str] = &["pi", "e", "inf"];
@@ -64,6 +81,6 @@ pub fn is_mutating_builtin_method(is_list: bool, is_dict: bool, method: &str) ->
     } else if is_dict {
         DICT_MUTATING_METHODS.contains(&method)
     } else {
-        false
+        SET_MUTATING_METHODS.contains(&method)
     }
 }

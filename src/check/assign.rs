@@ -77,6 +77,12 @@ fn check_stmt(
             }
             flow
         }
+        StmtKind::Delete(targets) => {
+            for t in targets {
+                check_expr(t, &flow.assigned, if_only, diags);
+            }
+            flow
+        }
         StmtKind::Try {
             body,
             handlers,
@@ -417,7 +423,7 @@ fn check_expr(
                 check_expr(s, assigned, if_only, diags);
             }
         }
-        ExprKind::List(elts) | ExprKind::Tuple(elts) => {
+        ExprKind::List(elts) | ExprKind::Set(elts) | ExprKind::Tuple(elts) => {
             for e in elts {
                 check_expr(e, assigned, if_only, diags);
             }
@@ -436,6 +442,12 @@ fn check_expr(
             }
         }
         ExprKind::ListComp {
+            elt,
+            target,
+            iter,
+            cond,
+        }
+        | ExprKind::SetComp {
             elt,
             target,
             iter,

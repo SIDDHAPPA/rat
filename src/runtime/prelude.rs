@@ -266,6 +266,44 @@ impl<K: RatShow, V: RatShow> RatShow for std::collections::BTreeMap<K, V> {
     }
 }
 
+impl<T: RatShow> RatShow for std::collections::BTreeSet<T> {
+    fn rat_repr(&self) -> String {
+        if self.is_empty() {
+            return "set()".to_string();
+        }
+        let items: Vec<String> = self.iter().map(|v| v.rat_repr()).collect();
+        format!("{{{}}}", items.join(", "))
+    }
+}
+
+fn rat_set_remove<T: Ord>(s: &mut std::collections::BTreeSet<T>, v: &T) {
+    if !s.remove(v) {
+        rat_raise("KeyError", "element not in set".to_string());
+    }
+}
+
+fn rat_set_pop<T: Ord + Clone>(s: &mut std::collections::BTreeSet<T>) -> T {
+    match s.pop_first() {
+        Some(v) => v,
+        None => rat_raise("KeyError", "pop from empty set".to_string()),
+    }
+}
+
+fn rat_list_del<T>(v: &mut Vec<T>, idx: i64) {
+    let len = v.len() as i64;
+    let i = if idx < 0 { idx + len } else { idx };
+    if i < 0 || i >= len {
+        rat_raise("IndexError", "list index out of range".to_string());
+    }
+    v.remove(i as usize);
+}
+
+fn rat_dict_del<K: Ord + RatShow, V>(m: &mut std::collections::BTreeMap<K, V>, k: &K) {
+    if m.remove(k).is_none() {
+        rat_raise("KeyError", k.rat_repr());
+    }
+}
+
 impl<A: RatShow> RatShow for (A,) {
     fn rat_repr(&self) -> String {
         format!("({},)", self.0.rat_repr())

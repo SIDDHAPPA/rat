@@ -92,7 +92,6 @@ impl Parser {
             TokenKind::Yield => "yield",
             TokenKind::Global => "global",
             TokenKind::Nonlocal => "nonlocal",
-            TokenKind::Del => "del",
             _ => return None,
         };
         Some(Diagnostic::new(
@@ -1386,6 +1385,36 @@ impl Parser {
                     span: tok.span.merge(end),
                 });
             }
+            TokenKind::Del => {
+                let tok = self.advance();
+                let mut targets = Vec::new();
+                let mut end;
+                loop {
+                    let t = self.parse_expr()?;
+                    end = t.span;
+                    targets.push(t);
+                    if matches!(self.peek_kind(), TokenKind::Comma) {
+                        self.advance();
+                        if matches!(
+                            self.peek_kind(),
+                            TokenKind::Newline
+                                | TokenKind::Semicolon
+                                | TokenKind::Dedent
+                                | TokenKind::Eof
+                        ) {
+                            break;
+                        }
+                    } else {
+                        break;
+                    }
+                }
+                self.expect_stmt_end()?;
+                Ok(Stmt {
+                    id: self.fresh_id(),
+                    kind: StmtKind::Delete(targets),
+                    span: tok.span.merge(end),
+                })
+            }
             TokenKind::Return => {
                 let tok = self.advance();
                 if matches!(
@@ -2176,24 +2205,73 @@ impl Parser {
             }
             TokenKind::LBrace => {
                 self.advance();
-                let mut entries = Vec::new();
-                while !matches!(self.peek_kind(), TokenKind::RBrace) {
-                    let k = self.parse_expr()?;
-                    self.expect(&TokenKind::Colon, "`:` in dict literal")?;
-                    let v = self.parse_expr()?;
-                    entries.push((k, v));
-                    if matches!(self.peek_kind(), TokenKind::Comma) {
-                        self.advance();
-                    } else {
-                        break;
-                    }
+                if matches!(self.peek_kind(), TokenKind::RBrace) {
+                    let rb = self.advance();
+                    return Ok(Expr {
+                        id: self.fresh_id(),
+                        kind: ExprKind::Dict(Vec::new()),
+                        span: tok.span.merge(rb.span),
+                    });
                 }
-                let rb = self.expect(&TokenKind::RBrace, "`}`")?;
-                Ok(Expr {
-                    id: self.fresh_id(),
-                    kind: ExprKind::Dict(entries),
-                    span: tok.span.merge(rb.span),
-                })
+                let first = self.parse_expr()?;
+                if matches!(self.peek_kind(), TokenKind::Colon) {
+                    self.advance();
+                    let v0 = self.parse_expr()?;
+                    let mut entries = vec![(first, v0)];
+                    while matches!(self.peek_kind(), TokenKind::Comma) {
+                        self.advance();
+                        if matches!(self.peek_kind(), TokenKind::RBrace) {
+                            break;
+                        }
+                        let k = self.parse_expr()?;
+                        self.expect(&TokenKind::Colon, "`:` in dict literal")?;
+                        let v = self.parse_expr()?;
+                        entries.push((k, v));
+                    }
+                    let rb = self.expect(&TokenKind::RBrace, "`}`")?;
+                    Ok(Expr {
+                        id: self.fresh_id(),
+                        kind: ExprKind::Dict(entries),
+                        span: tok.span.merge(rb.span),
+                    })
+                } else if matches!(self.peek_kind(), TokenKind::For) {
+                    self.advance();
+                    let target = self.parse_for_target()?;
+                    self.expect(&TokenKind::In, "`in`")?;
+                    let iter = self.parse_or()?;
+                    let cond = if matches!(self.peek_kind(), TokenKind::If) {
+                        self.advance();
+                        Some(Box::new(self.parse_expr()?))
+                    } else {
+                        None
+                    };
+                    let rb = self.expect(&TokenKind::RBrace, "`}`")?;
+                    Ok(Expr {
+                        id: self.fresh_id(),
+                        kind: ExprKind::SetComp {
+                            elt: Box::new(first),
+                            target,
+                            iter: Box::new(iter),
+                            cond,
+                        },
+                        span: tok.span.merge(rb.span),
+                    })
+                } else {
+                    let mut elts = vec![first];
+                    while matches!(self.peek_kind(), TokenKind::Comma) {
+                        self.advance();
+                        if matches!(self.peek_kind(), TokenKind::RBrace) {
+                            break;
+                        }
+                        elts.push(self.parse_expr()?);
+                    }
+                    let rb = self.expect(&TokenKind::RBrace, "`}`")?;
+                    Ok(Expr {
+                        id: self.fresh_id(),
+                        kind: ExprKind::Set(elts),
+                        span: tok.span.merge(rb.span),
+                    })
+                }
             }
             _ => Err(Diagnostic::new(
                 "expected expression",

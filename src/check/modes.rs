@@ -418,6 +418,14 @@ fn visit_stmt(
                 visit_expr(m, sigs, typed, rebound, mutated);
             }
         }
+        StmtKind::Delete(targets) => {
+            for t in targets {
+                visit_expr(t, sigs, typed, rebound, mutated);
+                if let Some(r) = root_name(t) {
+                    mutated.insert(r.to_string());
+                }
+            }
+        }
     }
 }
 
@@ -488,7 +496,7 @@ fn visit_expr(
                 visit_expr(s, sigs, typed, rebound, mutated);
             }
         }
-        ExprKind::List(elts) | ExprKind::Tuple(elts) => {
+        ExprKind::List(elts) | ExprKind::Set(elts) | ExprKind::Tuple(elts) => {
             for e in elts {
                 visit_expr(e, sigs, typed, rebound, mutated);
             }
@@ -507,6 +515,12 @@ fn visit_expr(
             }
         }
         ExprKind::ListComp {
+            elt,
+            target,
+            iter,
+            cond,
+        }
+        | ExprKind::SetComp {
             elt,
             target,
             iter,

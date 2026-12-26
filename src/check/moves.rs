@@ -342,6 +342,13 @@ fn liveness_stmt(
             }
             l
         }
+        StmtKind::Delete(targets) => {
+            let mut l = live_after.clone();
+            for t in targets {
+                collect_reads_expr(t, &mut l);
+            }
+            l
+        }
         StmtKind::Assign { target, value, .. } => {
             let mut l = live_after.clone();
             match &target.kind {
@@ -543,6 +550,7 @@ fn mark_block(
                 mark_block(body, candidates, stmt_live_after, typed, moved);
             }
             StmtKind::Try { .. }
+            | StmtKind::Delete(_)
             | StmtKind::Pass
             | StmtKind::Break
             | StmtKind::Continue
@@ -585,7 +593,7 @@ fn try_mark_owned_expr(
                 moved.insert(expr.id);
             }
         }
-        ExprKind::List(es) | ExprKind::Tuple(es) => {
+        ExprKind::List(es) | ExprKind::Set(es) | ExprKind::Tuple(es) => {
             for e in es {
                 try_mark_owned_expr(e, candidates, live_after, counts, mutated, typed, moved);
             }
@@ -912,7 +920,7 @@ fn collect_reads_expr(e: &Expr, out: &mut HashSet<String>) {
                 collect_reads_expr(s, out);
             }
         }
-        ExprKind::List(es) | ExprKind::Tuple(es) => {
+        ExprKind::List(es) | ExprKind::Set(es) | ExprKind::Tuple(es) => {
             for x in es {
                 collect_reads_expr(x, out);
             }
@@ -931,6 +939,12 @@ fn collect_reads_expr(e: &Expr, out: &mut HashSet<String>) {
             }
         }
         ExprKind::ListComp {
+            elt,
+            target,
+            iter,
+            cond,
+        }
+        | ExprKind::SetComp {
             elt,
             target,
             iter,
@@ -1015,7 +1029,7 @@ fn count_reads_expr(e: &Expr, counts: &mut HashMap<String, usize>) {
                 count_reads_expr(s, counts);
             }
         }
-        ExprKind::List(es) | ExprKind::Tuple(es) => {
+        ExprKind::List(es) | ExprKind::Set(es) | ExprKind::Tuple(es) => {
             for x in es {
                 count_reads_expr(x, counts);
             }

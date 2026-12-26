@@ -625,13 +625,16 @@ fn find_expr_at(expr: &Expr, offset: usize) -> Option<&Expr> {
             .or_else(|| start.as_deref().and_then(|e| find_expr_at(e, offset)))
             .or_else(|| stop.as_deref().and_then(|e| find_expr_at(e, offset)))
             .or_else(|| step.as_deref().and_then(|e| find_expr_at(e, offset))),
-        ExprKind::List(es) | ExprKind::Tuple(es) => {
+        ExprKind::List(es) | ExprKind::Set(es) | ExprKind::Tuple(es) => {
             es.iter().find_map(|e| find_expr_at(e, offset))
         }
         ExprKind::Dict(pairs) => pairs
             .iter()
             .find_map(|(k, v)| find_expr_at(k, offset).or_else(|| find_expr_at(v, offset))),
         ExprKind::ListComp {
+            elt, iter, cond, ..
+        }
+        | ExprKind::SetComp {
             elt, iter, cond, ..
         } => find_expr_at(elt, offset)
             .or_else(|| find_expr_at(iter, offset))
@@ -700,6 +703,7 @@ fn find_in_stmt(stmt: &Stmt, offset: usize) -> Option<&Expr> {
                     .as_deref()
                     .and_then(|b| find_in_stmts(b, offset))
             }),
+        StmtKind::Delete(targets) => targets.iter().find_map(|t| find_expr_at(t, offset)),
         StmtKind::Match { subject, arms } => find_expr_at(subject, offset).or_else(|| {
             arms.iter().find_map(|a| {
                 a.guard

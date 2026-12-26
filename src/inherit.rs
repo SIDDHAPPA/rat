@@ -272,6 +272,11 @@ fn check_no_super_in_stmts(stmts: &[Stmt], diags: &mut Vec<Diagnostic>) {
                     check_no_super_in_expr(m, diags);
                 }
             }
+            StmtKind::Delete(targets) => {
+                for t in targets {
+                    check_no_super_in_expr(t, diags);
+                }
+            }
             StmtKind::If {
                 branches,
                 else_body,
@@ -369,7 +374,7 @@ fn check_no_super_in_expr(expr: &Expr, diags: &mut Vec<Diagnostic>) {
                 check_no_super_in_expr(s, diags);
             }
         }
-        ExprKind::List(es) | ExprKind::Tuple(es) => {
+        ExprKind::List(es) | ExprKind::Set(es) | ExprKind::Tuple(es) => {
             for e in es {
                 check_no_super_in_expr(e, diags);
             }
@@ -388,6 +393,9 @@ fn check_no_super_in_expr(expr: &Expr, diags: &mut Vec<Diagnostic>) {
             }
         }
         ExprKind::ListComp {
+            elt, iter, cond, ..
+        }
+        | ExprKind::SetComp {
             elt, iter, cond, ..
         } => {
             check_no_super_in_expr(elt, diags);
@@ -547,7 +555,7 @@ fn rewrite_super_in_expr(
                 rewrite_super_in_expr(s, parent_name, parent_methods, needed, needed_set, diags);
             }
         }
-        ExprKind::List(es) | ExprKind::Tuple(es) => {
+        ExprKind::List(es) | ExprKind::Set(es) | ExprKind::Tuple(es) => {
             for e in es {
                 rewrite_super_in_expr(e, parent_name, parent_methods, needed, needed_set, diags);
             }
@@ -566,6 +574,9 @@ fn rewrite_super_in_expr(
             }
         }
         ExprKind::ListComp {
+            elt, iter, cond, ..
+        }
+        | ExprKind::SetComp {
             elt, iter, cond, ..
         } => {
             rewrite_super_in_expr(elt, parent_name, parent_methods, needed, needed_set, diags);
@@ -695,6 +706,9 @@ fn clone_stmt_fresh(s: &Stmt, next_id: &mut u32) -> Stmt {
             cond: clone_expr_fresh(cond, next_id),
             msg: msg.as_ref().map(|e| clone_expr_fresh(e, next_id)),
         },
+        StmtKind::Delete(targets) => {
+            StmtKind::Delete(targets.iter().map(|t| clone_expr_fresh(t, next_id)).collect())
+        }
         StmtKind::Break => StmtKind::Break,
         StmtKind::Continue => StmtKind::Continue,
         StmtKind::Pass => StmtKind::Pass,
@@ -835,6 +849,7 @@ fn clone_expr_fresh(e: &Expr, next_id: &mut u32) -> Expr {
             step: step.as_ref().map(|x| Box::new(clone_expr_fresh(x, next_id))),
         },
         ExprKind::List(es) => ExprKind::List(es.iter().map(|x| clone_expr_fresh(x, next_id)).collect()),
+        ExprKind::Set(es) => ExprKind::Set(es.iter().map(|x| clone_expr_fresh(x, next_id)).collect()),
         ExprKind::Tuple(es) => ExprKind::Tuple(es.iter().map(|x| clone_expr_fresh(x, next_id)).collect()),
         ExprKind::Dict(entries) => ExprKind::Dict(
             entries
@@ -848,6 +863,17 @@ fn clone_expr_fresh(e: &Expr, next_id: &mut u32) -> Expr {
             iter,
             cond,
         } => ExprKind::ListComp {
+            elt: Box::new(clone_expr_fresh(elt, next_id)),
+            target: clone_for_target_fresh(target, next_id),
+            iter: Box::new(clone_expr_fresh(iter, next_id)),
+            cond: cond.as_ref().map(|c| Box::new(clone_expr_fresh(c, next_id))),
+        },
+        ExprKind::SetComp {
+            elt,
+            target,
+            iter,
+            cond,
+        } => ExprKind::SetComp {
             elt: Box::new(clone_expr_fresh(elt, next_id)),
             target: clone_for_target_fresh(target, next_id),
             iter: Box::new(clone_expr_fresh(iter, next_id)),

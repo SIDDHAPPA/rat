@@ -1054,6 +1054,13 @@ impl<'a> Checker<'a> {
                     ));
                     Type::Unknown
                 }
+                "set" | "Set" => {
+                    self.diags.push(Diagnostic::new(
+                        format!("`{}` needs an item type, e.g. `set[int]`", name),
+                        ann.span,
+                    ));
+                    Type::Unknown
+                }
                 "dict" | "Dict" => {
                     self.diags.push(Diagnostic::new(
                         format!("`{}` needs key and value types, e.g. `dict[str, int]`", name),
@@ -1192,6 +1199,26 @@ impl<'a> Checker<'a> {
                     }
                     Type::List(Box::new(self.resolve_type_ann(&args[0])))
                 }
+                "set" | "Set" => {
+                    if args.len() != 1 {
+                        self.diags.push(Diagnostic::new(
+                            "`set` expects 1 type parameter, e.g. `set[int]`",
+                            ann.span,
+                        ));
+                        return Type::Unknown;
+                    }
+                    let k = self.resolve_type_ann(&args[0]);
+                    if k != Type::Unknown && !k.is_valid_dict_key() {
+                        self.diags.push(Diagnostic::new(
+                            format!(
+                                "set item must be `int`, `str`, `bool`, or a tuple of keys, not `{}`",
+                                k.display()
+                            ),
+                            args[0].span,
+                        ));
+                    }
+                    Type::Set(Box::new(k))
+                }
                 "dict" | "Dict" => {
                     if args.len() != 2 {
                         self.diags.push(Diagnostic::new(
@@ -1203,7 +1230,10 @@ impl<'a> Checker<'a> {
                     let k = self.resolve_type_ann(&args[0]);
                     if k != Type::Unknown && !k.is_valid_dict_key() {
                         self.diags.push(Diagnostic::new(
-                            format!("dict key must be `int`, `str`, or `bool`, not `{}`", k.display()),
+                            format!(
+                                "dict key must be `int`, `str`, `bool`, or a tuple of keys, not `{}`",
+                                k.display()
+                            ),
                             args[0].span,
                         ));
                     }
@@ -1488,6 +1518,10 @@ impl<'a> Checker<'a> {
                         "can't tell what types `{}` holds; write `{}: dict[str, int] = {{}}`",
                         name, name
                     ),
+                    Type::Set(_) => format!(
+                        "can't tell what type of items `{}` holds; write `{}: set[int] = set()`",
+                        name, name
+                    ),
                     _ => format!(
                         "can't infer type for `{}`; add a type annotation",
                         name
@@ -1717,6 +1751,53 @@ impl<'a> Checker<'a> {
                             "assert message must be a `str`",
                             m.span,
                         ));
+                    }
+                }
+            }
+            StmtKind::Delete(targets) => {
+                for t in targets {
+                    match &t.kind {
+                        ExprKind::Index { value, index } => {
+                            let vt = self.check_expr(value, None, false);
+                            let rv = self.store.deep_resolve(&vt);
+                            match rv {
+                                Type::List(_) => {
+                                    let it = self.check_expr(index, Some(&Type::Int), false);
+                                    self.check_assign_compat(&Type::Int, &it, index, None);
+                                }
+                                Type::Dict(k, _) => {
+                                    let kt = self.check_expr(index, Some(&k), false);
+                                    if let Err((a, b)) = self.store.unify(&k, &kt) {
+                                        self.diags.push(Diagnostic::new(
+                                            format!(
+                                                "expected dict key `{}`, got `{}`",
+                                                self.store.deep_resolve(&a).display(),
+                                                self.store.deep_resolve(&b).display()
+                                            ),
+                                            index.span,
+                                        ));
+                                    }
+                                }
+                                Type::Unknown => {
+                                    self.check_expr(index, None, false);
+                                }
+                                other => {
+                                    self.diags.push(Diagnostic::new(
+                                        format!(
+                                            "`del` is only supported on `list` and `dict`, not `{}`",
+                                            other.display()
+                                        ),
+                                        t.span,
+                                    ));
+                                }
+                            }
+                        }
+                        _ => {
+                            self.diags.push(Diagnostic::new(
+                                "can only `del` list or dict items (`del xs[i]`, `del d[k]`)",
+                                t.span,
+                            ));
+                        }
                     }
                 }
             }
@@ -2312,6 +2393,7 @@ impl<'a> Checker<'a> {
                 | Type::Float
                 | Type::Str
                 | Type::List(_)
+                | Type::Set(_)
                 | Type::Dict(_, _)
                 | Type::Optional(_)
                 | Type::None
@@ -2532,7 +2614,7 @@ impl<'a> Checker<'a> {
                             }
                         }
                         CmpOp::In | CmpOp::NotIn => match &rr {
-                            Type::List(elem) => {
+                            Type::List(elem) | Type::Set(elem) => {
                                 if self.store.unify(elem, &lp).is_err() && lp != Type::Unknown {
                                     self.diags.push(Diagnostic::new(
                                         format!(
@@ -2745,6 +2827,75 @@ impl<'a> Checker<'a> {
                     Box::new(self.store.resolve(&key_ty)),
                     Box::new(self.store.resolve(&val_ty)),
                 )
+            }
+            ExprKind::Set(elts) => {
+                let elem_hint = match expected.map(|t| self.store.deep_resolve(t)) {
+                    Some(Type::Set(inner)) => Some(*inner),
+                    _ => None,
+                };
+                let elem = elem_hint.unwrap_or_else(|| self.store.fresh_var());
+                for e in elts {
+                    let et = self.check_expr(e, None, false);
+                    let re = self.store.deep_resolve(&et);
+                    if re != Type::Unknown && !re.is_valid_dict_key() {
+                        self.diags.push(Diagnostic::new(
+                            format!(
+                                "set item must be `int`, `str`, `bool`, or a tuple of keys, not `{}`",
+                                re.display()
+                            ),
+                            e.span,
+                        ));
+                    } else if let Err((a, b)) = self.store.unify(&elem, &re) {
+                        self.diags.push(Diagnostic::new(
+                            format!(
+                                "expected set item `{}`, got `{}`",
+                                self.store.deep_resolve(&a).display(),
+                                self.store.deep_resolve(&b).display()
+                            ),
+                            e.span,
+                        ));
+                    }
+                }
+                Type::Set(Box::new(self.store.deep_resolve(&elem)))
+            }
+            ExprKind::SetComp {
+                elt,
+                target,
+                iter,
+                cond,
+            } => {
+                let iter_ty = self.check_expr(iter, None, false);
+                let ri = self.store.deep_resolve(&iter_ty);
+                let item_ty = ri.iter_item_type().unwrap_or(Type::Unknown);
+                match target {
+                    ForTarget::Name(name, id, span) => {
+                        self.typed.node_types.insert(*id, item_ty.clone());
+                        self.bind_var(name, item_ty, *span, false);
+                    }
+                    ForTarget::Tuple(items) => {
+                        if let Type::Tuple(ts) = self.store.deep_resolve(&item_ty) {
+                            for ((name, id, span), t) in items.iter().zip(ts.into_iter()) {
+                                self.typed.node_types.insert(*id, t.clone());
+                                self.bind_var(name, t, *span, false);
+                            }
+                        }
+                    }
+                }
+                if let Some(c) = cond {
+                    self.check_condition(c);
+                }
+                let et = self.check_expr(elt, None, false);
+                let re = self.store.deep_resolve(&et);
+                if re != Type::Unknown && !re.is_valid_dict_key() {
+                    self.diags.push(Diagnostic::new(
+                        format!(
+                            "set item must be `int`, `str`, `bool`, or a tuple of keys, not `{}`",
+                            re.display()
+                        ),
+                        elt.span,
+                    ));
+                }
+                Type::Set(Box::new(re))
             }
             ExprKind::ListComp {
                 elt,
@@ -3151,6 +3302,19 @@ impl<'a> Checker<'a> {
                 (Type::Float, Type::Float)
                 | (Type::Int, Type::Float)
                 | (Type::Float, Type::Int) => Type::Float,
+                (Type::Set(a), Type::Set(b)) => {
+                    if let Err((x, y)) = self.store.unify(a, b) {
+                        self.diags.push(Diagnostic::new(
+                            format!(
+                                "can't subtract `set[{}]` and `set[{}]`",
+                                self.store.deep_resolve(&x).display(),
+                                self.store.deep_resolve(&y).display()
+                            ),
+                            span,
+                        ));
+                    }
+                    Type::Set(Box::new(self.store.deep_resolve(a)))
+                }
                 _ => {
                     let mut d = Diagnostic::new(
                         format!("can't subtract `{}` and `{}`", rl.display(), rr.display()),
@@ -3216,6 +3380,23 @@ impl<'a> Checker<'a> {
             BinOp::BitOr | BinOp::BitXor | BinOp::BitAnd | BinOp::Shl | BinOp::Shr => {
                 if rl == Type::Int && rr == Type::Int {
                     Type::Int
+                } else if matches!(op, BinOp::BitOr | BinOp::BitAnd | BinOp::BitXor)
+                    && matches!((&rl, &rr), (Type::Set(_), Type::Set(_)))
+                {
+                    let (Type::Set(a), Type::Set(b)) = (&rl, &rr) else {
+                        unreachable!()
+                    };
+                    if let Err((x, y)) = self.store.unify(a, b) {
+                        self.diags.push(Diagnostic::new(
+                            format!(
+                                "can't combine `set[{}]` and `set[{}]`",
+                                self.store.deep_resolve(&x).display(),
+                                self.store.deep_resolve(&y).display()
+                            ),
+                            span,
+                        ));
+                    }
+                    Type::Set(Box::new(self.store.deep_resolve(a)))
                 } else {
                     self.diags.push(Diagnostic::new(
                         format!(
@@ -3304,7 +3485,7 @@ impl<'a> Checker<'a> {
                     ));
                     return Type::Unknown;
                 }
-                Type::List(_) | Type::Str | Type::Dict(_, _) => {
+                Type::List(_) | Type::Set(_) | Type::Str | Type::Dict(_, _) => {
                     return self.check_builtin_method_call(call_id, &rr, name, args, span);
                 }
                 Type::Task(inner) => {
@@ -5079,6 +5260,53 @@ impl<'a> Checker<'a> {
                     Type::Unknown
                 }
             },
+            Type::Set(elem) => match method {
+                "add" | "remove" | "discard" => {
+                    if args.len() != 1 {
+                        self.diags.push(Diagnostic::new(
+                            format!("`{}` expects 1 argument", method),
+                            span,
+                        ));
+                    } else {
+                        let at = self
+                            .typed
+                            .node_types
+                            .get(&args[0].value.id)
+                            .cloned()
+                            .unwrap_or(Type::Unknown);
+                        let _ = self.store.unify(elem, &at);
+                    }
+                    Type::None
+                }
+                "pop" => self.store.resolve(elem),
+                "clear" => Type::None,
+                "copy" => recv_ty.clone(),
+                "union" | "intersection" | "difference" => {
+                    if args.len() != 1 {
+                        self.diags.push(Diagnostic::new(
+                            format!("`{}` expects 1 argument", method),
+                            span,
+                        ));
+                    }
+                    recv_ty.clone()
+                }
+                "issubset" | "issuperset" => {
+                    if args.len() != 1 {
+                        self.diags.push(Diagnostic::new(
+                            format!("`{}` expects 1 argument", method),
+                            span,
+                        ));
+                    }
+                    Type::Bool
+                }
+                other => {
+                    self.diags.push(
+                        Diagnostic::new(format!("`set` has no method `{}`", other), span)
+                            .with_help(format!("supported set methods: {}", SET_METHODS.join(", "))),
+                    );
+                    Type::Unknown
+                }
+            },
             _ => Type::Unknown,
         }
     }
@@ -5178,11 +5406,11 @@ impl<'a> Checker<'a> {
                 }
             }
             "sum" => match arg_ty(0, self) {
-                Type::List(inner) => *inner,
+                Type::List(inner) | Type::Set(inner) => *inner,
                 _ => Type::Int,
             },
             "sorted" => match arg_ty(0, self) {
-                Type::List(inner) => Type::List(inner),
+                Type::List(inner) | Type::Set(inner) => Type::List(inner),
                 Type::Str => Type::List(Box::new(Type::Str)),
                 Type::Dict(k, _) => Type::List(k),
                 other => Type::List(Box::new(other)),
@@ -5212,6 +5440,24 @@ impl<'a> Checker<'a> {
                 } else {
                     let t = arg_ty(0, self);
                     Type::List(Box::new(t.iter_item_type().unwrap_or(Type::Unknown)))
+                }
+            }
+            "set" => {
+                if args.is_empty() {
+                    Type::Set(Box::new(self.store.fresh_var()))
+                } else {
+                    let t = arg_ty(0, self);
+                    let item = t.iter_item_type().unwrap_or(Type::Unknown);
+                    if item != Type::Unknown && !item.is_valid_dict_key() {
+                        self.diags.push(Diagnostic::new(
+                            format!(
+                                "set item must be `int`, `str`, `bool`, or a tuple of keys, not `{}`",
+                                item.display()
+                            ),
+                            args[0].span,
+                        ));
+                    }
+                    Type::Set(Box::new(item))
                 }
             }
             "round" => {
@@ -5333,6 +5579,11 @@ fn stmts_contain_await(stmts: &[Stmt]) -> bool {
                     return true;
                 }
             }
+            StmtKind::Delete(targets) => {
+                if targets.iter().any(expr_contains_await) {
+                    return true;
+                }
+            }
             StmtKind::If {
                 branches,
                 else_body,
@@ -5438,7 +5689,7 @@ fn collect_free_vars_expr(e: &Expr, out: &mut HashSet<String>) {
                 collect_free_vars_expr(s, out);
             }
         }
-        ExprKind::List(es) | ExprKind::Tuple(es) => {
+        ExprKind::List(es) | ExprKind::Set(es) | ExprKind::Tuple(es) => {
             for x in es {
                 collect_free_vars_expr(x, out);
             }
@@ -5450,6 +5701,12 @@ fn collect_free_vars_expr(e: &Expr, out: &mut HashSet<String>) {
             }
         }
         ExprKind::ListComp {
+            elt,
+            target,
+            iter,
+            cond,
+        }
+        | ExprKind::SetComp {
             elt,
             target,
             iter,
@@ -5516,7 +5773,9 @@ fn expr_contains_await(e: &Expr) -> bool {
                 || stop.as_deref().map(expr_contains_await).unwrap_or(false)
                 || step.as_deref().map(expr_contains_await).unwrap_or(false)
         }
-        ExprKind::List(es) | ExprKind::Tuple(es) => es.iter().any(expr_contains_await),
+        ExprKind::List(es) | ExprKind::Set(es) | ExprKind::Tuple(es) => {
+            es.iter().any(expr_contains_await)
+        }
         ExprKind::Dict(entries) => entries
             .iter()
             .any(|(k, v)| expr_contains_await(k) || expr_contains_await(v)),
@@ -5525,6 +5784,9 @@ fn expr_contains_await(e: &Expr) -> bool {
             _ => false,
         }),
         ExprKind::ListComp {
+            elt, iter, cond, ..
+        }
+        | ExprKind::SetComp {
             elt, iter, cond, ..
         } => {
             expr_contains_await(elt)

@@ -297,7 +297,7 @@ impl<'a> Codegen<'a> {
             Type::Bool => self.emit_expr_val(expr, ctx),
             Type::Int => format!("(({}) != 0)", self.emit_expr_val(expr, ctx)),
             Type::Float => format!("(({}) != 0.0)", self.emit_expr_val(expr, ctx)),
-            Type::Str | Type::List(_) | Type::Dict(_, _) => {
+            Type::Str | Type::List(_) | Type::Set(_) | Type::Dict(_, _) => {
                 let r = self.emit_ref(expr, ctx);
                 format!("(!({}).is_empty())", r)
             }
@@ -322,6 +322,10 @@ impl<'a> Codegen<'a> {
             Type::List(_) => {
                 let v = self.emit_expr_val(expr, ctx);
                 format!("({})", v)
+            }
+            Type::Set(_) => {
+                let r = self.emit_ref(expr, ctx);
+                format!("({}).iter().cloned().collect::<Vec<_>>()", r)
             }
             Type::Str => {
                 let r = self.emit_ref(expr, ctx);
@@ -660,6 +664,59 @@ impl<'a> Codegen<'a> {
                     stmts
                 }
             }
+            ExprKind::Set(elts) => {
+                if elts.is_empty() {
+                    "std::collections::BTreeSet::new()".to_string()
+                } else {
+                    let s_var = self.fresh_tmp();
+                    let mut stmts = format!("{{ let mut {} = std::collections::BTreeSet::new(); ", s_var);
+                    for e in elts {
+                        let ev = self.emit_expr_val(e, ctx);
+                        stmts.push_str(&format!("{}.insert({}); ", s_var, ev));
+                    }
+                    stmts.push_str(&format!("{} }}", s_var));
+                    stmts
+                }
+            }
+            ExprKind::SetComp {
+                elt,
+                target,
+                iter,
+                cond,
+            } => {
+                let it = self.emit_for_iter(iter, ctx);
+                let c_var = self.fresh_tmp();
+                let it_var = self.fresh_tmp();
+                let mut assign_t = String::new();
+                match target {
+                    ForTarget::Name(n, _, _) => {
+                        assign_t.push_str(&format!("{} = {}; ", escape_rust_ident(n), it_var));
+                    }
+                    ForTarget::Tuple(items) => {
+                        for (i, (n, _, _)) in items.iter().enumerate() {
+                            assign_t.push_str(&format!(
+                                "{} = {}.{}; ",
+                                escape_rust_ident(n),
+                                it_var,
+                                i
+                            ));
+                        }
+                    }
+                }
+                let elt_s = self.emit_expr_val(elt, ctx);
+                if let Some(c) = cond {
+                    let cs = self.emit_truthy(c, ctx);
+                    format!(
+                        "{{ let mut {} = std::collections::BTreeSet::new(); for {} in {} {{ {}if {} {{ {}.insert({}); }} }} {} }}",
+                        c_var, it_var, it, assign_t, cs, c_var, elt_s, c_var
+                    )
+                } else {
+                    format!(
+                        "{{ let mut {} = std::collections::BTreeSet::new(); for {} in {} {{ {}{}.insert({}); }} {} }}",
+                        c_var, it_var, it, assign_t, c_var, elt_s, c_var
+                    )
+                }
+            }
             ExprKind::ListComp {
                 elt,
                 target,
@@ -817,7 +874,15 @@ impl<'a> Codegen<'a> {
 
         match op {
             BinOp::Add => format!("(({}) + ({}))", lv, rv),
-            BinOp::Sub => format!("(({}) - ({}))", lv, rv),
+            BinOp::Sub => {
+                if matches!(lt, Type::Set(_)) && matches!(rt, Type::Set(_)) {
+                    let lr = self.emit_ref(left, ctx);
+                    let rr = self.emit_ref(right, ctx);
+                    format!("(({}) - ({}))", lr, rr)
+                } else {
+                    format!("(({}) - ({}))", lv, rv)
+                }
+            }
             BinOp::Mul => format!("(({}) * ({}))", lv, rv),
             BinOp::FloorDiv => {
                 if is_float {
@@ -840,9 +905,33 @@ impl<'a> Codegen<'a> {
                     format!("rat_ipow({}, {})", lv, rv)
                 }
             }
-            BinOp::BitOr => format!("(({}) | ({}))", lv, rv),
-            BinOp::BitXor => format!("(({}) ^ ({}))", lv, rv),
-            BinOp::BitAnd => format!("(({}) & ({}))", lv, rv),
+            BinOp::BitOr => {
+                if matches!(lt, Type::Set(_)) && matches!(rt, Type::Set(_)) {
+                    let lr = self.emit_ref(left, ctx);
+                    let rr = self.emit_ref(right, ctx);
+                    format!("(({}) | ({}))", lr, rr)
+                } else {
+                    format!("(({}) | ({}))", lv, rv)
+                }
+            }
+            BinOp::BitXor => {
+                if matches!(lt, Type::Set(_)) && matches!(rt, Type::Set(_)) {
+                    let lr = self.emit_ref(left, ctx);
+                    let rr = self.emit_ref(right, ctx);
+                    format!("(({}) ^ ({}))", lr, rr)
+                } else {
+                    format!("(({}) ^ ({}))", lv, rv)
+                }
+            }
+            BinOp::BitAnd => {
+                if matches!(lt, Type::Set(_)) && matches!(rt, Type::Set(_)) {
+                    let lr = self.emit_ref(left, ctx);
+                    let rr = self.emit_ref(right, ctx);
+                    format!("(({}) & ({}))", lr, rr)
+                } else {
+                    format!("(({}) & ({}))", lv, rv)
+                }
+            }
             BinOp::Shl => format!("(({}) << ({}))", lv, rv),
             BinOp::Shr => format!("(({}) >> ({}))", lv, rv),
             BinOp::Div | BinOp::And | BinOp::Or => unreachable!(),
@@ -885,7 +974,7 @@ impl<'a> Codegen<'a> {
                 CmpOp::In | CmpOp::NotIn => {
                     let neg = if *op == CmpOp::NotIn { "!" } else { "" };
                     match rt {
-                        Type::List(_) => {
+                        Type::List(_) | Type::Set(_) => {
                             let l = self.emit_ref(prev_expr, ctx);
                             let r = self.emit_ref(rhs, ctx);
                             format!("{}({}).contains({})", neg, r, l)
@@ -904,27 +993,48 @@ impl<'a> Codegen<'a> {
                     }
                 }
                 _ => {
-                    let sym = match op {
-                        CmpOp::Eq => "==",
-                        CmpOp::NotEq => "!=",
-                        CmpOp::Lt => "<",
-                        CmpOp::LtEq => "<=",
-                        CmpOp::Gt => ">",
-                        CmpOp::GtEq => ">=",
-                        _ => unreachable!(),
-                    };
-                    if lt.is_numeric() && rt.is_numeric() && lt != rt {
-                        let l = self.emit_expr_val(prev_expr, ctx);
-                        let r = self.emit_expr_val(rhs, ctx);
-                        format!("(({} as f64) {} ({} as f64))", l, sym, r)
-                    } else if !lt.is_copy() && is_place_expr(prev_expr) && is_place_expr(rhs) {
+                    if matches!(lt, Type::Set(_))
+                        && matches!(rt, Type::Set(_))
+                        && matches!(op, CmpOp::Lt | CmpOp::LtEq | CmpOp::Gt | CmpOp::GtEq)
+                    {
                         let l = self.emit_ref(prev_expr, ctx);
                         let r = self.emit_ref(rhs, ctx);
-                        format!("(({}) {} ({}))", l, sym, r)
+                        match op {
+                            CmpOp::LtEq => format!("({}).is_subset({})", l, r),
+                            CmpOp::GtEq => format!("({}).is_superset({})", l, r),
+                            CmpOp::Lt => format!(
+                                "({{ let __a = {}; let __b = {}; __a.len() < __b.len() && __a.is_subset(__b) }})",
+                                l, r
+                            ),
+                            CmpOp::Gt => format!(
+                                "({{ let __a = {}; let __b = {}; __a.len() > __b.len() && __a.is_superset(__b) }})",
+                                l, r
+                            ),
+                            _ => unreachable!(),
+                        }
                     } else {
-                        let l = self.emit_expr_val(prev_expr, ctx);
-                        let r = self.emit_expr_val(rhs, ctx);
-                        format!("(({}) {} ({}))", l, sym, r)
+                        let sym = match op {
+                            CmpOp::Eq => "==",
+                            CmpOp::NotEq => "!=",
+                            CmpOp::Lt => "<",
+                            CmpOp::LtEq => "<=",
+                            CmpOp::Gt => ">",
+                            CmpOp::GtEq => ">=",
+                            _ => unreachable!(),
+                        };
+                        if lt.is_numeric() && rt.is_numeric() && lt != rt {
+                            let l = self.emit_expr_val(prev_expr, ctx);
+                            let r = self.emit_expr_val(rhs, ctx);
+                            format!("(({} as f64) {} ({} as f64))", l, sym, r)
+                        } else if !lt.is_copy() && is_place_expr(prev_expr) && is_place_expr(rhs) {
+                            let l = self.emit_ref(prev_expr, ctx);
+                            let r = self.emit_ref(rhs, ctx);
+                            format!("(({}) {} ({}))", l, sym, r)
+                        } else {
+                            let l = self.emit_expr_val(prev_expr, ctx);
+                            let r = self.emit_expr_val(rhs, ctx);
+                            format!("(({}) {} ({}))", l, sym, r)
+                        }
                     }
                 }
             };
@@ -1525,6 +1635,52 @@ impl<'a> Codegen<'a> {
                 "copy" => format!("({}).clone()", self.emit_ref(recv, ctx)),
                 _ => "()".to_string(),
             },
+            Type::Set(_) => match method {
+                "add" => format!(
+                    "({{ ({}).insert({}); }})",
+                    self.emit_mut_ref(recv, ctx),
+                    arg_tmps[0]
+                ),
+                "remove" => format!(
+                    "rat_set_remove({}, &{})",
+                    self.emit_mut_ref(recv, ctx),
+                    arg_tmps[0]
+                ),
+                "discard" => format!(
+                    "({{ ({}).remove(&{}); }})",
+                    self.emit_mut_ref(recv, ctx),
+                    arg_tmps[0]
+                ),
+                "pop" => format!("rat_set_pop({})", self.emit_mut_ref(recv, ctx)),
+                "clear" => format!("({}).clear()", self.emit_mut_ref(recv, ctx)),
+                "copy" => format!("({}).clone()", self.emit_ref(recv, ctx)),
+                "union" => format!(
+                    "({}).union(&{}).cloned().collect::<std::collections::BTreeSet<_>>()",
+                    self.emit_ref(recv, ctx),
+                    arg_tmps[0]
+                ),
+                "intersection" => format!(
+                    "({}).intersection(&{}).cloned().collect::<std::collections::BTreeSet<_>>()",
+                    self.emit_ref(recv, ctx),
+                    arg_tmps[0]
+                ),
+                "difference" => format!(
+                    "({}).difference(&{}).cloned().collect::<std::collections::BTreeSet<_>>()",
+                    self.emit_ref(recv, ctx),
+                    arg_tmps[0]
+                ),
+                "issubset" => format!(
+                    "({}).is_subset(&{})",
+                    self.emit_ref(recv, ctx),
+                    arg_tmps[0]
+                ),
+                "issuperset" => format!(
+                    "({}).is_superset(&{})",
+                    self.emit_ref(recv, ctx),
+                    arg_tmps[0]
+                ),
+                _ => "()".to_string(),
+            },
             _ => "()".to_string(),
         };
 
@@ -1658,7 +1814,7 @@ impl<'a> Codegen<'a> {
                 let t = self.typed.node_types.get(&a0.id).cloned().unwrap_or(Type::Unknown);
                 let r = self.emit_ref(a0, ctx);
                 match t {
-                    Type::List(inner) if *inner == Type::Float => {
+                    Type::List(inner) | Type::Set(inner) if *inner == Type::Float => {
                         format!("({}).iter().copied().sum::<f64>()", r)
                     }
                     _ => format!("({}).iter().copied().sum::<i64>()", r),
@@ -1677,6 +1833,7 @@ impl<'a> Codegen<'a> {
                         "({}).keys().cloned().collect::<Vec<_>>()",
                         r
                     ),
+                    Type::Set(_) => format!("({}).iter().cloned().collect::<Vec<_>>()", r),
                     _ => format!("rat_sorted({})", r),
                 }
             }
@@ -1715,6 +1872,14 @@ impl<'a> Codegen<'a> {
                 } else {
                     let it = self.emit_for_iter(&args[0].value, ctx);
                     format!("({}).into_iter().collect::<Vec<_>>()", it)
+                }
+            }
+            "set" => {
+                if args.is_empty() {
+                    "std::collections::BTreeSet::new()".to_string()
+                } else {
+                    let it = self.emit_for_iter(&args[0].value, ctx);
+                    format!("({}).into_iter().collect::<std::collections::BTreeSet<_>>()", it)
                 }
             }
             "round" => {

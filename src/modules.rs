@@ -636,6 +636,11 @@ fn rewrite_stmt(
                 rewrite_expr(m, shadowed, own, from, aliases);
             }
         }
+        StmtKind::Delete(targets) => {
+            for t in targets {
+                rewrite_expr(t, shadowed, own, from, aliases);
+            }
+        }
         StmtKind::If {
             branches,
             else_body,
@@ -839,7 +844,7 @@ fn rewrite_expr(
                 rewrite_expr(s, shadowed, own, from, aliases);
             }
         }
-        ExprKind::List(es) | ExprKind::Tuple(es) => {
+        ExprKind::List(es) | ExprKind::Set(es) | ExprKind::Tuple(es) => {
             for x in es {
                 rewrite_expr(x, shadowed, own, from, aliases);
             }
@@ -858,6 +863,12 @@ fn rewrite_expr(
             }
         }
         ExprKind::ListComp {
+            elt,
+            target,
+            iter,
+            cond,
+        }
+        | ExprKind::SetComp {
             elt,
             target,
             iter,
