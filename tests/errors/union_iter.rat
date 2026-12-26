@@ -1,0 +1,4 @@
+def f(x: int | list[int]) -> None:
+    for i in x:
+        print(i)
+f(1)

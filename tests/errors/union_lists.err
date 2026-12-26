@@ -1,0 +1,2 @@
+`list[int]` and `list[str]` can't be in one union, as `isinstance` can't tell them apart
+1:4

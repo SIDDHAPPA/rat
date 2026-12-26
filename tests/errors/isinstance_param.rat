@@ -1,0 +1,3 @@
+def f[T](x: T) -> bool:
+    return isinstance(x, int)
+print(f(1))

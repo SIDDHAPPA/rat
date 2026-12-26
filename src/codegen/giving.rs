@@ -668,7 +668,7 @@ impl<'a> Finder<'_, 'a> {
             && has_default
             && field_path(e).is_some()
             && !self.cg.gives_unboxed(e)
-            && !typed.narrowed_class.contains_key(&e.id)
+            && !typed.is_specific(&e.id)
     }
 
     /// In `Node(v, self.head)`, finds the argument that `matches`, if it can be moved into the
@@ -945,7 +945,7 @@ impl<'a> Finder<'_, 'a> {
             }
             Some(CallKind::BuiltinMethod { .. }) => {
                 field_path(receiver).is_some_and(|p| p.starts_with("self."))
-                    && !typed.narrowed_class.contains_key(&receiver.id)
+                    && !typed.is_specific(&receiver.id)
             }
             _ => false,
         }
@@ -1101,7 +1101,7 @@ impl<'a> Finder<'_, 'a> {
         let is_field = |e: &Expr| {
             let mut ok = field_path(e).is_some_and(|p| p.starts_with("self."));
             e.walk(&mut |e| {
-                ok &= !self.cg.typed.narrowed_class.contains_key(&e.id)
+                ok &= !self.cg.typed.is_specific(&e.id)
                     && (!matches!(e.kind, ExprKind::Attr { .. })
                         || matches!(self.cg.typed.attr_info.get(&e.id), Some(AttrKind::Field)))
             });

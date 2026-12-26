@@ -45,6 +45,32 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+        if let (Type::Union(got), false) = (&rg, matches!(re, Type::Union(_) | Type::Optional(_) | Type::Var(_))) {
+            for t in got {
+                self.compat(&re, t).map_err(|_| (re.clone(), rg.clone()))?;
+            }
+            return Ok(re);
+        }
+        if let (Type::Union(members), false) = (&re, matches!(rg, Type::Var(_))) {
+            for t in rg.members().unwrap_or(std::slice::from_ref(&rg)) {
+                let mut found = false;
+                for m in members {
+                    // The item type of a new `[]` is known only now.
+                    let is_open = t.has_unresolved_var();
+                    if is_open && m.builtin_name() != t.builtin_name() {
+                        continue;
+                    }
+                    if self.compat(m, t).is_ok() {
+                        found = true;
+                        break;
+                    }
+                }
+                if !found {
+                    return Err((re, rg));
+                }
+            }
+            return Ok(re);
+        }
         if let Type::Protocol(pname) = &re {
             match &rg {
                 Type::Protocol(q) if q == pname => return Ok(re.clone()),
@@ -111,8 +137,28 @@ impl<'a> Checker<'a> {
                     self.lose_facts(|(n, _)| n == name);
                 }
             }
+            self.note_member(name, &re, &new_ty);
         } else {
             self.add_variable(name.to_string(), new_ty, span);
+        }
+    }
+
+    /// After a value of type `got` was stored in `path`, only a part of its union `declared` is left.
+    pub(super) fn note_member(&mut self, path: &str, declared: &Type, got: &Type) {
+        let Some(members) = declared.not_none().members() else {
+            return;
+        };
+        let got = self.store.deep_resolve(got);
+        let kept: Vec<&Type> = match &got {
+            Type::Union(ts) => ts.iter().filter_map(|t| self.typed.member_for(members, t)).collect(),
+            Type::None | Type::Optional(_) | Type::Var(_) | Type::Unknown => return,
+            t => self.typed.member_for(members, t).into_iter().collect(),
+        };
+        if kept.is_empty() {
+            return;
+        }
+        for m in members.iter().filter(|m| !kept.contains(m)) {
+            self.cur_narrowed.insert((path.to_string(), Fact::IsNot(m.clone())));
         }
     }
 
@@ -145,6 +191,8 @@ impl<'a> Checker<'a> {
                 if let Some(n) = field_path(expr) {
                     d = d.with_help(format!("`{}` might be None; check `if {} is not None:` first", n, n));
                 }
+            } else if let Some(help) = union_help(expr, &self.store.deep_resolve(&b)) {
+                d = d.with_help(help);
             }
             self.diags.push(d);
         }
@@ -387,16 +435,22 @@ impl<'a> Checker<'a> {
                 let mut before = self.cur_narrowed.clone();
                 // What holds at the end of each arm that goes on after the `match`.
                 let mut ends = Vec::new();
-                for arm in arms {
+                let path = field_path(subject).filter(|p| p != "self");
+                let mut rest = subj_resolved.clone();
+                for (i, arm) in arms.iter().enumerate() {
                     self.cur_narrowed = before.clone();
                     let mut binds = Vec::new();
                     let mut seen_binds = HashSet::new();
+                    let (yes, no) = self.arm_facts(path.as_deref(), &subj_resolved, &arms[..=i]);
+                    self.cur_narrowed.extend(yes);
+                    before.extend(no);
                     self.check_pattern(
                         &arm.pattern,
-                        &subj_resolved,
+                        &rest,
                         &mut binds,
                         &mut seen_binds,
                     );
+                    rest = self.uncovered(&subj_resolved, &arms[..=i]);
                     for (bname, bty, bspan) in binds {
                         self.lose_facts(|(n, _)| *n == bname || is_inside(n, &bname));
                         if let Some(existing) = self.variables(&bname).get(&bname).cloned() {
@@ -534,10 +588,12 @@ impl<'a> Checker<'a> {
                     if let Err((a, b)) = self.compat(&self.cur_ret_ty.clone(), &got) {
                         let ad = self.store.deep_resolve(&a).display();
                         let bd = self.store.deep_resolve(&b).display();
-                        self.diags.push(Diagnostic::new(
+                        let help = union_help(e, &self.store.deep_resolve(&got));
+                        let d = Diagnostic::new(
                             format!("expected return type `{}`, got `{}`", ad, bd),
                             e.span,
-                        ));
+                        );
+                        self.diags.push(d.with_help_from(help.filter(|_| !bd.contains("None"))));
                     }
                 } else {
                     if self.cur_ret_annotated {
@@ -563,7 +619,7 @@ impl<'a> Checker<'a> {
                     if self.widened_fns.contains(&self.cur_fn_id) {
                         let facts = self.cur_narrowed.iter().filter(|(n, _)| n == from);
                         copied = facts.map(|(_, f)| (to.clone(), f.clone())).collect();
-                        copied.retain(|(_, f)| matches!(f, Fact::IsClass(_)));
+                        copied.retain(|(_, f)| matches!(f, Fact::IsClass(_) | Fact::IsNot(_)));
                     }
                 }
                 let want = ann_ty.clone().or_else(|| self.target_type(target));
@@ -572,7 +628,16 @@ impl<'a> Checker<'a> {
 
                 if let Some(at) = ann_ty {
                     self.check_assign_compat(&at, &val_ty, value, None);
-                    self.assign_target(target, at, value.span, is_int_lit);
+                    self.assign_target(target, at.clone(), value.span, is_int_lit);
+                    if let Some(path) = field_path(target) {
+                        self.note_member(&path, &at, &val_ty);
+                        if at.not_none().members().is_some()
+                            && matches!(at, Type::Optional(_))
+                            && !matches!(self.store.deep_resolve(&val_ty), Type::None | Type::Optional(_) | Type::Unknown)
+                        {
+                            self.cur_narrowed.insert((path, Fact::NotNone));
+                        }
+                    }
                 } else {
                     self.assign_target(target, val_ty, value.span, is_int_lit);
                 }
@@ -626,15 +691,14 @@ impl<'a> Checker<'a> {
                         Type::Int | Type::Float,
                     ) => {}
                     _ => {
-                        self.diags.push(Diagnostic::new(
-                            format!(
-                                "can't apply `{}` to `{}` and `{}`",
-                                aug_op_str(*op),
-                                rt.display(),
-                                rv.display()
-                            ),
-                            stmt.span,
-                        ));
+                        let help = union_help(target, &rt).or_else(|| union_help(value, &rv));
+                        let msg = format!(
+                            "can't apply `{}` to `{}` and `{}`",
+                            aug_op_str(*op),
+                            rt.display(),
+                            rv.display()
+                        );
+                        self.diags.push(Diagnostic::new(msg, stmt.span).with_help_from(help));
                     }
                 }
             }
@@ -961,8 +1025,9 @@ impl<'a> Checker<'a> {
                             Type::None | Type::Optional(_) | Type::Var(_) | Type::Unknown
                         );
                         if matches!(rt, Type::Optional(_)) && is_set {
-                            self.cur_narrowed.insert((path, Fact::NotNone));
+                            self.cur_narrowed.insert((path.clone(), Fact::NotNone));
                         }
+                        self.note_member(&path, &rt, &val_ty);
                     }
                 }
             }

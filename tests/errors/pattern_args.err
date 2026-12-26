@@ -1,0 +1,2 @@
+pattern `int()` takes at most one name for the value, e.g. `int(x)`
+3:10

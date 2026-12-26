@@ -42,6 +42,8 @@ enum LoopHead<'e> {
 enum Fact {
     NotNone,
     IsClass(String),
+    /// Its type is a union, but it isn't this one of it.
+    IsNot(Type),
 }
 
 type Facts = HashSet<(String, Fact)>;
@@ -104,6 +106,10 @@ struct Checker<'a> {
     changes: Changes,
     /// Was any field, such as `self.left`, known not to be None where it was used?
     narrowed_field: bool,
+    /// What the call that is checked next should give, if that is known.
+    wanted_result: Option<Type>,
+    /// The whole type of variables and fields where only a part of their union is left.
+    wide_types: HashMap<NodeId, Type>,
     /// Item types that may stay unknown (the list is always empty).
     pending_defaults: Vec<(NodeId, Type)>,
     /// Functions where storing a variable forgets what `isinstance` said about it.
@@ -152,6 +158,7 @@ fn infer_with(
             attr_info: HashMap::new(),
             narrowed: HashSet::new(),
             narrowed_class: HashMap::new(),
+            narrowed_union: HashMap::new(),
             moved_nodes: HashSet::new(),
             fn_values: HashMap::new(),
             unclear_params: HashMap::new(),
@@ -203,6 +210,8 @@ fn infer_with(
         pending_numbers: Vec::new(),
         changes: Changes::find(program),
         narrowed_field: false,
+        wide_types: HashMap::new(),
+        wanted_result: None,
         pending_defaults: Vec::new(),
         widened_fns: widened.clone(),
         failed_fns: HashSet::new(),
@@ -312,7 +321,10 @@ fn infer_with(
         (Ok(checker.typed), HashSet::new())
     } else {
         // Without an `isinstance` or a known field, checking again changes nothing.
-        let failed = if checker.typed.narrowed_class.is_empty() && !checker.narrowed_field {
+        let failed = if checker.typed.narrowed_class.is_empty()
+            && checker.wide_types.is_empty()
+            && !checker.narrowed_field
+        {
             HashSet::new()
         } else {
             checker.failed_fns
@@ -355,6 +367,10 @@ impl<'a> Checker<'a> {
             .is_none_or(|t| matches!(t, Type::Var(_) | Type::Unknown));
         if is_open && self.widened_fns.contains(&self.cur_fn_id) {
             if let Some((declared, _)) = self.typed.narrowed_class.remove(&expr.id) {
+                return self.record_type(expr.id, declared);
+            }
+            if let Some(declared) = self.wide_types.remove(&expr.id) {
+                self.typed.narrowed_union.remove(&expr.id);
                 return self.record_type(expr.id, declared);
             }
             // `cur = self.head` can be meant to become None later, even if it isn't now.

@@ -258,6 +258,7 @@ pub fn generate_with_mode(
         cg.out.push('\n');
     }
     cg.emit_class_views();
+    cg.emit_union();
 
     // Emit protocol traits, trait impls, and protocol dynamic-dispatch enums.
     let mut proto_names: Vec<String> = typed.protocols.keys().cloned().collect();
@@ -620,6 +621,123 @@ impl<'a> Codegen<'a> {
         for l in &lines {
             self.line(l);
         }
+    }
+
+    /// The enum that holds the values of all types like `int | str` in the program.
+    fn emit_union(&mut self) {
+        let typed = self.typed;
+        let mut found: Vec<&Type> = Vec::new();
+        let sigs = typed.func_sigs.values();
+        let methods = typed.protocols.values().flat_map(|p| &p.methods);
+        let types = typed.node_types.values().chain(typed.arg_types.values());
+        let types = types.chain(typed.locals.values().flat_map(|l| l.values()));
+        let types = types.chain(sigs.flat_map(|s| s.params.iter().map(|p| &p.ty).chain([&s.ret])));
+        let types = types.chain(methods.flat_map(|m| m.params.iter().map(|p| &p.ty).chain([&m.ret])));
+        let types = types.chain(typed.classes.values().flat_map(|c| c.fields.iter().map(|f| &f.ty)));
+        let types = types.chain(typed.narrowed_union.values().map(|(t, _)| t));
+        let fields = typed.enums.values().flat_map(|e| e.variants.iter().flat_map(|v| &v.fields));
+        types.chain(fields.map(|f| &f.1)).for_each(|t| t.find_members(&mut found));
+        if found.is_empty() {
+            return;
+        }
+        let members: std::collections::BTreeMap<String, &Type> =
+            found.into_iter().map(|t| (t.variant()["RatUnion::".len()..].to_string(), t)).collect();
+        let arms = |f: &dyn Fn(&str, &Type) -> String| -> String {
+            members.iter().map(|(v, t)| f(v, t)).collect::<Vec<_>>().join("\n")
+        };
+        let number = |t: &Type| match t {
+            Type::Int => Some("*x as f64"),
+            Type::Float => Some("*x"),
+            Type::Bool => Some("*x as i64 as f64"),
+            _ => None,
+        };
+        let variants = arms(&|v, t| match t.is_boxed_member() {
+            true => format!("    {}(std::boxed::Box<{}>),", v, self.rt(t)),
+            false => format!("    {}({}),", v, self.rt(t)),
+        });
+        let numbers = arms(&|v, t| number(t).map_or(String::new(), |n| format!("            Self::{}(x) => Some({}),", v, n)));
+        let names = arms(&|v, t| {
+            let name = t.display();
+            let name = t.builtin_name().unwrap_or(&name);
+            format!("            Self::{}(_) => {:?},", v, name)
+        });
+        let same = |test: &str| {
+            arms(&|v, _| format!("            (Self::{v}(a), Self::{v}(b)) => {test},"))
+        };
+        let show = |f: &str| arms(&|v, _| format!("            Self::{}(x) => x.{}(),", v, f));
+        let views = arms(&|v, t| {
+            let (rt, name) = (self.rt(t), &v[2..]);
+            let part = if t.is_boxed_member() { "&**x" } else { "x" };
+            let part_mut = if t.is_boxed_member() { "&mut **x" } else { "x" };
+            format!(
+                "    fn get_{name}(&self) -> &{rt} {{ match self {{ Self::{v}(x) => {part}, _ => unreachable!() }} }}\n    fn mut_{name}(&mut self) -> &mut {rt} {{ match self {{ Self::{v}(x) => {part_mut}, _ => unreachable!() }} }}"
+            )
+        });
+        let code = format!(
+            "#[derive(Clone, Debug, Default)]
+enum RatUnion {{
+    #[default]
+    Empty,
+{variants}
+}}
+impl RatUnion {{
+{views}
+    fn number(&self) -> Option<f64> {{
+        match self {{
+{numbers}
+            _ => None,
+        }}
+    }}
+    fn type_name(&self) -> &'static str {{
+        match self {{
+            Self::Empty => \"None\",
+{names}
+        }}
+    }}
+}}
+impl PartialEq for RatUnion {{
+    fn eq(&self, other: &Self) -> bool {{
+        match (self, other) {{
+            (Self::Empty, Self::Empty) => true,
+{equal}
+            _ => self.number().is_some() && self.number() == other.number(),
+        }}
+    }}
+}}
+impl PartialOrd for RatUnion {{
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {{
+        match (self, other) {{
+{order}
+            _ => match (self.number(), other.number()) {{
+                (Some(a), Some(b)) => a.partial_cmp(&b),
+                _ => rat_raise(\"TypeError\", format!(\"can't order '{{}}' and '{{}}'\", self.type_name(), other.type_name())),
+            }},
+        }}
+    }}
+}}
+impl RatShow for RatUnion {{
+    fn rat_repr(&self) -> String {{
+        match self {{
+            Self::Empty => String::new(),
+{repr}
+        }}
+    }}
+    fn rat_str(&self) -> String {{
+        match self {{
+            Self::Empty => String::new(),
+{str}
+        }}
+    }}
+}}",
+            equal = same("a == b"),
+            order = same("a.partial_cmp(b)"),
+            repr = show("rat_repr"),
+            str = show("rat_str"),
+        );
+        for l in code.lines().filter(|l| !l.is_empty()) {
+            self.line(l);
+        }
+        self.out.push('\n');
     }
 
     /// Methods that see a value of a base class or protocol as one of its classes,

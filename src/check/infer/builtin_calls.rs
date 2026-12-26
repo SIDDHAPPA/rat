@@ -336,6 +336,10 @@ impl<'a> Checker<'a> {
         match ty {
             Type::List(t) | Type::Optional(t) => self.unordered_part(t),
             Type::Tuple(ts) => ts.iter().find_map(|t| self.unordered_part(t)),
+            Type::Union(ts) => {
+                let is_number = |t: &Type| matches!(t, Type::Int | Type::Float | Type::Bool);
+                (!ts.iter().all(is_number)).then(|| ty.clone())
+            }
             Type::Class(c) | Type::GenericClass(c, _) | Type::Enum(c, _) => {
                 let ops = self.typed.compare_methods(c);
                 let any = ["__lt__", "__gt__", "__le__", "__ge__"]
@@ -357,9 +361,24 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Can `x in items` be asked for an `x` of type `ty`, if the items are of type `item`?
+    pub(super) fn can_be_in(&mut self, ty: &Type, item: &Type) -> bool {
+        let item = self.store.deep_resolve(item);
+        match ty.members().is_some() || item.members().is_some() {
+            true => self.can_compare(ty, &item),
+            false => self.store.unify(&item, ty).is_ok(),
+        }
+    }
+
     /// Can `==` compare these types? Not only equal ones: also two numbers, and a class
     /// with its base class.
     pub(super) fn can_compare(&self, a: &Type, b: &Type) -> bool {
+        if let Some(ts) = a.members() {
+            return ts.iter().any(|t| self.can_compare(t, b));
+        }
+        if let Some(ts) = b.members() {
+            return ts.iter().any(|t| self.can_compare(a, t));
+        }
         a == b
             || a.is_numeric() && b.is_numeric()
             || matches!((a, b), (Type::Class(x), Type::Class(y))
@@ -598,7 +617,7 @@ impl<'a> Checker<'a> {
             this.diags.push(Diagnostic::new(
                 format!("`{}` needs {}, not `{}`", name, what, t.display()),
                 a.value.span,
-            ));
+            ).with_help_from(union_help(&a.value, t)));
         };
         let first = arg(0);
         match name {
@@ -627,7 +646,8 @@ impl<'a> Checker<'a> {
                         let mut d = Diagnostic::new(
                             format!("`{}` has no length", t.display()),
                             a.value.span,
-                        );
+                        )
+                        .with_help_from(union_help(&a.value, &t));
                         if t.iter_item_type().is_some() {
                             d = d.with_help("wrap it in `list(...)` first");
                         }
@@ -675,10 +695,10 @@ impl<'a> Checker<'a> {
             "str" | "repr" | "input" => Type::Str,
             "int" | "float" => {
                 let (a, t) = first.unwrap();
-                if !matches!(
-                    t,
-                    Type::Str | Type::Int | Type::Float | Type::Bool | Type::Unknown | Type::Var(_)
-                ) {
+                let fits = |t: &Type| {
+                    matches!(t, Type::Str | Type::Int | Type::Float | Type::Bool | Type::Unknown | Type::Var(_))
+                };
+                if !t.members().unwrap_or(std::slice::from_ref(&t)).iter().all(fits) {
                     bad_type(self, "a string or a number", a, &t);
                 }
                 fallback

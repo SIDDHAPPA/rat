@@ -1,0 +1,7 @@
+class A:
+    n: int
+class B:
+    n: int
+def f(x: A | B) -> int:
+    return x.n
+print(f(A(1)))

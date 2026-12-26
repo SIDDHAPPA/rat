@@ -1,0 +1,7 @@
+def f(x: int | str | float) -> int:
+    match x:
+        case int():
+            return 1
+        case str():
+            return 2
+print(f(1))

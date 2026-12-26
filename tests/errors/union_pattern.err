@@ -1,0 +1,2 @@
+this pattern can't match `int | str` here
+3:14

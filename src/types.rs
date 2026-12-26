@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Type {
     Int,
     Float,
@@ -18,6 +18,8 @@ pub enum Type {
     Enum(String, Vec<Type>),
     Protocol(String),
     Optional(Box<Type>),
+    /// One of several types: at least two, without None, in the order of `Type::union`.
+    Union(Vec<Type>),
     Task(Box<Type>),
     /// A generator, or another iterator that gives its items one by one.
     Gen(Box<Type>),
@@ -38,6 +40,128 @@ pub enum Type {
 }
 
 impl Type {
+    /// The type of a value that has one of the types `parts`.
+    pub fn union(parts: Vec<Type>) -> Type {
+        fn add(t: Type, out: &mut Vec<Type>, has_none: &mut bool) {
+            match t {
+                Type::None => *has_none = true,
+                Type::Optional(t) => {
+                    *has_none = true;
+                    add(*t, out, has_none);
+                }
+                Type::Union(ts) => ts.into_iter().for_each(|t| add(t, out, has_none)),
+                t if out.contains(&t) => {}
+                t => out.push(t),
+            }
+        }
+        let (mut out, mut has_none) = (Vec::new(), false);
+        parts.into_iter().for_each(|t| add(t, &mut out, &mut has_none));
+        out.sort_by_key(|t| t.display());
+        let ty = match out.len() {
+            0 => return Type::None,
+            1 => out.remove(0),
+            _ => Type::Union(out),
+        };
+        if has_none { Type::Optional(Box::new(ty)) } else { ty }
+    }
+
+    /// The types that a value of this type can have, if they are several.
+    pub fn members(&self) -> Option<&[Type]> {
+        match self {
+            Type::Union(ts) => Some(ts),
+            _ => None,
+        }
+    }
+
+    /// This type without `| None`.
+    pub fn not_none(&self) -> &Type {
+        match self {
+            Type::Optional(t) => t,
+            t => t,
+        }
+    }
+
+    /// The name that `isinstance` knows a built-in type by.
+    pub fn builtin_name(&self) -> Option<&'static str> {
+        Some(match self {
+            Type::Int => "int",
+            Type::Float => "float",
+            Type::Bool => "bool",
+            Type::Str => "str",
+            Type::List(_) => "list",
+            Type::Set(_) => "set",
+            Type::Dict(_, _) | Type::HashDict(_, _) => "dict",
+            Type::Tuple(_) => "tuple",
+            _ => return None,
+        })
+    }
+
+    /// Is a value of this type an instance of the built-in type `name`? A `bool` is an `int` too.
+    pub fn is_builtin(&self, name: &str) -> bool {
+        self.builtin_name() == Some(name) || (*self == Type::Bool && name == "int")
+    }
+
+    /// The variant of `RatUnion` that holds a value of this type.
+    pub fn variant(&self) -> String {
+        let mut out = String::from("RatUnion::V_");
+        for c in self.display().chars() {
+            match c {
+                c if c.is_alphanumeric() => out.push(c),
+                c => out.push_str(&format!("_{:x}_", c as u32)),
+            }
+        }
+        out
+    }
+
+    /// Does `RatUnion` hold this type in a box? A union may be inside of it again.
+    pub fn is_boxed_member(&self) -> bool {
+        !matches!(
+            self,
+            Type::Int
+                | Type::Float
+                | Type::Bool
+                | Type::Str
+                | Type::List(_)
+                | Type::Set(_)
+                | Type::Dict(_, _)
+                | Type::HashDict(_, _)
+        )
+    }
+
+    /// Adds the members of every union inside this type.
+    pub fn find_members<'t>(&'t self, out: &mut Vec<&'t Type>) {
+        match self {
+            Type::Union(ts) => {
+                for t in ts {
+                    out.push(t);
+                    t.find_members(out);
+                }
+            }
+            Type::List(t)
+            | Type::Set(t)
+            | Type::Optional(t)
+            | Type::Task(t)
+            | Type::Gen(t)
+            | Type::Mutex(t)
+            | Type::Enumerate(t)
+            | Type::Reversed(t)
+            | Type::DictKeys(t)
+            | Type::DictValues(t) => t.find_members(out),
+            Type::Dict(k, v) | Type::HashDict(k, v) | Type::Zip(k, v) | Type::DictItems(k, v) => {
+                k.find_members(out);
+                v.find_members(out);
+            }
+            Type::Tuple(ts) | Type::GenericClass(_, ts) | Type::Enum(_, ts) => {
+                ts.iter().for_each(|t| t.find_members(out))
+            }
+            Type::Fn(ps, r) => {
+                ps.iter().for_each(|t| t.find_members(out));
+                r.find_members(out);
+            }
+            _ => {}
+        }
+    }
+
     /// Does `x op= y` change the value of `x` itself, which others may hold too?
     pub fn changes_in_place(&self, op: crate::ast::AugOp) -> bool {
         match self {
@@ -59,7 +183,7 @@ impl Type {
             | Type::Protocol(_)
             | Type::Param(_) => true,
             Type::Optional(t) => t.is_mutable_value(),
-            Type::Tuple(ts) => ts.iter().any(|t| t.is_mutable_value()),
+            Type::Tuple(ts) | Type::Union(ts) => ts.iter().any(|t| t.is_mutable_value()),
             _ => false,
         }
     }
@@ -99,6 +223,7 @@ impl Type {
             Type::Dict(k, v) => Type::Dict(Box::new(f(k)), Box::new(f(v))),
             Type::HashDict(k, v) => Type::HashDict(Box::new(f(k)), Box::new(f(v))),
             Type::Tuple(ts) => Type::Tuple(all(ts)),
+            Type::Union(ts) => Type::Union(all(ts)),
             Type::Fn(ps, r) => Type::Fn(all(ps), Box::new(f(r))),
             Type::GenericClass(n, ts) => Type::GenericClass(n.clone(), all(ts)),
             Type::Enum(n, ts) => Type::Enum(n.clone(), all(ts)),
@@ -122,7 +247,7 @@ impl Type {
             Type::Dict(k, v) | Type::HashDict(k, v) | Type::Zip(k, v) | Type::DictItems(k, v) => {
                 k.has_unresolved_var() || v.has_unresolved_var()
             }
-            Type::Tuple(ts) => ts.iter().any(|t| t.has_unresolved_var()),
+            Type::Tuple(ts) | Type::Union(ts) => ts.iter().any(|t| t.has_unresolved_var()),
             Type::Fn(ps, r) => ps.iter().any(|t| t.has_unresolved_var()) || r.has_unresolved_var(),
             Type::GenericClass(_, ts) | Type::Enum(_, ts) => {
                 ts.iter().any(|t| t.has_unresolved_var())
@@ -157,6 +282,7 @@ impl Type {
             }
             Type::Protocol(name) => unmangle_display(name),
             Type::Optional(inner) => format!("{} | None", inner.display()),
+            Type::Union(ts) => ts.iter().map(|t| t.display()).collect::<Vec<_>>().join(" | "),
             Type::Task(inner) => format!("Task[{}]", inner.display()),
             Type::Gen(inner) => format!("Iterator[{}]", inner.display()),
             Type::Mutex(inner) => format!("Mutex[{}]", inner.display()),
@@ -248,6 +374,7 @@ impl Type {
                 }
                 other => format!("Option<{}>", other.to_rust_with(dyn_classes)),
             },
+            Type::Union(_) => "RatUnion".into(),
             Type::Task(inner) => format!("RatTask<{}>", inner.to_rust_with(dyn_classes)),
             Type::Gen(inner) => format!("RatGen<{}>", inner.to_rust_with(dyn_classes)),
             Type::Mutex(inner) => format!("RatMutex<{}>", inner.to_rust_with(dyn_classes)),
@@ -325,6 +452,7 @@ pub fn subst_type_params(ty: &Type, subst: &HashMap<String, Type>) -> Type {
         Type::Tuple(ts) => {
             Type::Tuple(ts.iter().map(|t| subst_type_params(t, subst)).collect())
         }
+        Type::Union(ts) => Type::union(ts.iter().map(|t| subst_type_params(t, subst)).collect()),
         Type::GenericClass(n, ts) => Type::GenericClass(
             n.clone(),
             ts.iter().map(|t| subst_type_params(t, subst)).collect(),
@@ -504,6 +632,7 @@ impl TypeStore {
                 Type::Dict(Box::new(self.deep_resolve(&k)), Box::new(self.deep_resolve(&v)))
             }
             Type::Tuple(ts) => Type::Tuple(ts.iter().map(|t| self.deep_resolve(t)).collect()),
+            Type::Union(ts) => Type::Union(ts.iter().map(|t| self.deep_resolve(t)).collect()),
             Type::GenericClass(n, ts) => {
                 Type::GenericClass(n, ts.iter().map(|t| self.deep_resolve(t)).collect())
             }
@@ -539,7 +668,7 @@ impl TypeStore {
             Type::Dict(k, v) | Type::HashDict(k, v) | Type::Zip(k, v) | Type::DictItems(k, v) => {
                 self.occurs(var, &k) || self.occurs(var, &v)
             }
-            Type::Tuple(ts) | Type::GenericClass(_, ts) | Type::Enum(_, ts) => {
+            Type::Tuple(ts) | Type::Union(ts) | Type::GenericClass(_, ts) | Type::Enum(_, ts) => {
                 ts.iter().any(|t| self.occurs(var, t))
             }
             Type::Fn(ps, r) => ps.iter().any(|t| self.occurs(var, t)) || self.occurs(var, &r),

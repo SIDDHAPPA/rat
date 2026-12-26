@@ -1,0 +1,7 @@
+def f(x: int | str) -> None:
+    match x:
+        case list():
+            print(1)
+        case _:
+            print(2)
+f(1)

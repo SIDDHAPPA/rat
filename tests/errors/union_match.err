@@ -1,0 +1,2 @@
+non-exhaustive match on `float | int | str`: missing `float`
+2:5

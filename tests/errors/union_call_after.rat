@@ -1,0 +1,11 @@
+class A:
+    v: int | str
+    def reset(self) -> None:
+        self.v = "x"
+    def go(self) -> int:
+        if isinstance(self.v, int):
+            self.reset()
+            return self.v + 1
+        return 0
+a = A(1)
+print(a.go())

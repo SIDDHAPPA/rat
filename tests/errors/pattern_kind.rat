@@ -1,0 +1,6 @@
+x = 1
+match x:
+    case str():
+        print(1)
+    case _:
+        print(2)

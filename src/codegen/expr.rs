@@ -66,7 +66,8 @@ impl<'a> Codegen<'a> {
         let mut p = p;
         if self.typed.narrowed.contains(&expr.id) {
             let node_ty = self.typed.node_types.get(&expr.id);
-            let ty = class.map(|(t, _)| t).or(node_ty).unwrap_or(&Type::Unknown);
+            let whole = self.typed.narrowed_union.get(&expr.id).map(|(t, _)| t);
+            let ty = whole.or(class.map(|(t, _)| t)).or(node_ty).unwrap_or(&Type::Unknown);
             // Generic code holds a `T | None` field without a box.
             let is_boxed = matches!(ty, Type::Class(_) | Type::GenericClass(_, _))
                 && !matches!(self.declared_field(expr), Some(Type::Optional(t)) if matches!(**t, Type::Param(_)));
@@ -77,6 +78,10 @@ impl<'a> Codegen<'a> {
             } else {
                 format!("({}({}).{}().unwrap())", deref, p, get)
             };
+        }
+        if let Some((_, member)) = self.typed.narrowed_union.get(&expr.id) {
+            let get = if mutable { "mut" } else { "get" };
+            p = format!("(*({}).{}_{}())", p, get, &member.variant()["RatUnion::V_".len()..]);
         }
         if let Some((_, c)) = class {
             let suffix = if mutable { "_mut" } else { "" };
@@ -89,7 +94,7 @@ impl<'a> Codegen<'a> {
         if self.lent_raw == Some(expr.id) {
             return false;
         }
-        self.typed.narrowed.contains(&expr.id) || self.typed.narrowed_class.contains_key(&expr.id)
+        self.typed.narrowed.contains(&expr.id) || self.typed.is_specific(&expr.id)
     }
 
     pub fn emit_place(&mut self, expr: &Expr, ctx: &FnCtx) -> String {
@@ -332,10 +337,7 @@ impl<'a> Codegen<'a> {
             if matches!(want, Type::Optional(_)) && matches!(expr.kind, ExprKind::None) {
                 return "None".to_string();
             }
-            let number = match want {
-                Type::Optional(t) => t.as_ref(),
-                t => t,
-            };
+            let number = want.not_none();
             if let (Type::Float, ExprKind::Int(v)) = (number, &expr.kind) {
                 let lit = format!("({}f64)", *v as f64);
                 return self.coerce(lit, &Type::Float, want);
@@ -366,6 +368,27 @@ impl<'a> Codegen<'a> {
                 }
             }
             (Type::Unknown, Type::Optional(_)) => v,
+            (_, Type::Optional(w)) if matches!(got, Type::Union(_)) => Self::wrap_some(self.coerce(v, got, w), w),
+            (Type::Union(g), Type::Union(w)) if g.iter().all(|t| w.contains(t)) || w.iter().all(|t| g.contains(t)) => v,
+            (Type::Union(g), _) => {
+                let arms: String = g
+                    .iter()
+                    .filter(|t| self.typed.converts(t, want))
+                    .map(|t| {
+                        let item = if t.is_boxed_member() { "*__rat_x" } else { "__rat_x" };
+                        format!("{}(__rat_x) => {}, ", t.variant(), self.coerce(item.to_string(), t, want))
+                    })
+                    .collect();
+                format!("match {} {{ {}_ => unreachable!() }}", v, arms)
+            }
+            (_, Type::Union(w)) => {
+                let member = self.typed.member_for(w, got).unwrap_or(got);
+                let v = self.coerce(v, got, member);
+                match member.is_boxed_member() {
+                    true => format!("{}(std::boxed::Box::new({}))", member.variant(), v),
+                    false => format!("{}({})", member.variant(), v),
+                }
+            }
             (_, Type::Optional(w)) => Self::wrap_some(self.coerce(v, got, w), w),
             (Type::Int, Type::Float) => format!("({} as f64)", v),
             (Type::Class(sub), Type::Class(sup))
@@ -393,6 +416,13 @@ impl<'a> Codegen<'a> {
                 always if always == "true" => format!("{}.is_some()", r),
                 test => format!("{}.as_ref().is_some_and(|__rat_x| {})", r, test),
             },
+            Type::Union(ts) => {
+                let arms = ts.iter().map(|t| {
+                    let test = Self::truthy_ref(t, "__rat_x");
+                    format!("{}(__rat_x) => {}, ", t.variant(), test)
+                });
+                format!("(match {} {{ {}_ => false }})", r, arms.collect::<String>())
+            }
             Type::Tuple(ts) if ts.is_empty() => "false".to_string(),
             // No value at all, like the items of `all([])`.
             Type::None | Type::Unknown | Type::Var(_) => "false".to_string(),
@@ -443,7 +473,7 @@ impl<'a> Codegen<'a> {
                 let r = self.emit_ref(expr, ctx);
                 format!("(!({}).is_empty())", r)
             }
-            Type::Optional(_) => {
+            Type::Optional(_) | Type::Union(_) => {
                 let r = self.emit_ref(expr, ctx);
                 Self::truthy_ref(&ty, &format!("({})", r))
             }
@@ -737,7 +767,7 @@ impl<'a> Codegen<'a> {
                         (true, _) => format!("({}).unwrap()", v),
                     };
                 }
-                if self.typed.narrowed_class.contains_key(&expr.id) {
+                if self.typed.is_specific(&expr.id) {
                     format!("({}).clone()", self.narrowed_place(expr, p, false))
                 } else if self.typed.narrowed.contains(&expr.id) {
                     if matches!(ty, Type::Class(_) | Type::GenericClass(_, _)) {
@@ -1436,8 +1466,67 @@ impl<'a> Codegen<'a> {
         }
     }
 
+    /// `op` where one side is a union: asks which of its types the value has.
+    fn emit_compare_union(&mut self, op: CmpOp, a: &Operand, b: &Operand, ctx: &FnCtx) -> Option<String> {
+        let is_in = matches!(op, CmpOp::In | CmpOp::NotIn);
+        let (union, is_left) = match (a.ty.members(), b.ty.members()) {
+            (Some(_), Some(_)) => return None,
+            (Some(ts), None) => (ts.to_vec(), true),
+            (None, Some(ts)) if !is_in => (ts.to_vec(), false),
+            _ => return None,
+        };
+        let item = match &b.ty {
+            Type::List(t) | Type::Set(t) | Type::Dict(t, _) | Type::HashDict(t, _) if is_in => Some(t.as_ref()),
+            Type::Tuple(_) if is_in => return None,
+            _ => None,
+        };
+        if matches!(op, CmpOp::Is | CmpOp::IsNot) || item.is_some_and(|t| t.members().is_some()) {
+            return None;
+        }
+        let (ta, tb, x) = (self.fresh_tmp(), self.fresh_tmp(), self.fresh_tmp());
+        let lets = format!(
+            "let {} = {}; let {} = {};",
+            ta,
+            self.operand_ref(a, ctx),
+            tb,
+            self.operand_ref(b, ctx)
+        );
+        let at = |t: &Type, place: String| Operand {
+            ty: t.clone(),
+            is_place: true,
+            source: OperandSource::Temp(place),
+        };
+        let (one, other, other_ty) = if is_left { (&ta, &tb, &b.ty) } else { (&tb, &ta, &a.ty) };
+        let mut arms = String::new();
+        for t in &union {
+            let can = match item {
+                Some(item) => self.typed.converts(t, item),
+                None => is_in || self.comparable(t, other_ty),
+            };
+            if !can {
+                continue;
+            }
+            let part = at(t, format!("({}{})", if t.is_boxed_member() { "**" } else { "*" }, x));
+            let whole = at(other_ty, format!("(*{})", other));
+            let test = match is_left {
+                true => self.emit_compare_pair(op, &part, &whole, ctx),
+                false => self.emit_compare_pair(op, &whole, &part, ctx),
+            };
+            arms.push_str(&format!("{}({}) => {}, ", t.variant(), x, test));
+        }
+        let no = matches!(op, CmpOp::NotEq | CmpOp::NotIn);
+        Some(format!("({{ {} match {} {{ {}_ => {} }} }})", lets, one, arms, no))
+    }
+
+    fn comparable(&self, a: &Type, b: &Type) -> bool {
+        self.typed.converts(a, b) || self.typed.converts(b, a)
+    }
+
     /// `op` between two values that are each evaluated exactly once.
     fn emit_compare_pair(&mut self, op: CmpOp, a: &Operand, b: &Operand, ctx: &FnCtx) -> String {
+        if let Some(test) = self.emit_compare_union(op, a, b, ctx) {
+            return test;
+        }
         match op {
             CmpOp::Is if a.ty == Type::None => return "true".to_string(),
             CmpOp::IsNot if a.ty == Type::None => return "false".to_string(),
@@ -1470,6 +1559,14 @@ impl<'a> Codegen<'a> {
                         tests.push(self.emit_compare_pair(CmpOp::Eq, &left, &item, ctx));
                     }
                     return format!("{}({{ {} {} }})", neg, lets, tests.join(" || "));
+                }
+                if let Type::List(item) | Type::Set(item) = &b.ty {
+                    if a.ty.members().is_none() && item.members().is_some() {
+                        let l = self.operand_val(a, ctx);
+                        let l = self.coerce(l, &a.ty, item);
+                        let r = self.operand_ref(b, ctx);
+                        return format!("{}({{ let __rat_i = {}; ({}).contains(&__rat_i) }})", neg, l, r);
+                    }
                 }
                 let (l, r) = (self.operand_ref(a, ctx), self.operand_ref(b, ctx));
                 return match b.ty {
@@ -1968,14 +2065,14 @@ impl<'a> Codegen<'a> {
                 _ => "()".to_string(),
             },
             CallKind::CallableValue => self.emit_callable_call(call_id, callee, args, ctx),
-            CallKind::IsInstance { target_class } => {
+            CallKind::IsInstance { targets } => {
                 let value = &args[0].value;
                 let ty = self.node_type(value);
                 if ctx.has_self && matches!(&value.kind, ExprKind::Name(n) if n == "self") {
-                    let is_it = match &ty {
-                        Type::Class(c) => self.is_instance_class(c, target_class),
-                        _ => self.instance_test(&ty, target_class, "") == "true",
-                    };
+                    let is_it = targets.iter().any(|t| match &ty {
+                        Type::Class(c) => self.is_instance_class(c, t),
+                        _ => self.instance_test(&ty, t, "") == "true",
+                    });
                     return is_it.to_string();
                 }
                 let is_place = is_place_expr(value);
@@ -1985,11 +2082,11 @@ impl<'a> Codegen<'a> {
                     self.emit_expr_val(value, ctx)
                 };
                 if self.is_repeatable(value) && is_place {
-                    return self.instance_test(&ty, target_class, &v);
+                    return self.instance_tests(&ty, targets, &v);
                 }
-                let test = self.instance_test(&ty, target_class, "__rat_i");
+                let test = self.instance_tests(&ty, targets, "__rat_i");
                 if is_place {
-                    format!("{{ let _ = &{}; {} }}", v, self.instance_test(&ty, target_class, &v))
+                    format!("{{ let _ = &{}; {} }}", v, self.instance_tests(&ty, targets, &v))
                 } else {
                     format!("{{ let __rat_i = {}; {} }}", v, test)
                 }
@@ -2510,6 +2607,39 @@ impl<'a> Codegen<'a> {
                     v, unbox, item
                 )
             }
+            (Type::Union(_), Type::Union(_)) => v.to_string(),
+            (_, Type::Union(ts)) => {
+                let Some(member) = self.typed.member_for(ts, was) else {
+                    return v.to_string();
+                };
+                let object = if member.is_boxed_member() { "*__rat_u" } else { "__rat_u" };
+                let item = self.uncoerce("__rat_x", was, member, plain);
+                format!(
+                    "match {} {{ {}(__rat_u) => {{ let __rat_x = {}; {} }}, _ => rat_raise(\"TypeError\", \"the function replaced its argument with a value of another type\".to_string()) }}",
+                    v, member.variant(), object, item
+                )
+            }
+            (Type::Union(ts), Type::Class(_) | Type::Protocol(_)) => {
+                let from = self.rt(now);
+                let mut arms = String::new();
+                for t in ts {
+                    let Type::Class(c) = t else { continue };
+                    let subclasses = self.typed.class_descendants.get(c).into_iter().flatten();
+                    for k in std::iter::once(c).chain(subclasses) {
+                        let object = if self.boxed_classes.contains(k) { "*__rat_o" } else { "__rat_o" };
+                        let object = match self.typed.dyn_classes.contains(k) {
+                            true => format!("{}Dyn::from({})", escape_rust_type_name(k), object),
+                            false => object.to_string(),
+                        };
+                        let value = self.coerce(object, &Type::Class(k.clone()), was);
+                        arms.push_str(&format!("{}::{}(__rat_o) => {}, ", from, escape_rust_type_name(k), value));
+                    }
+                }
+                format!(
+                    "match {} {{ {}_ => rat_raise(\"TypeError\", \"the function replaced its argument with an object of another class\".to_string()) }}",
+                    v, arms
+                )
+            }
             (Type::Class(c), Type::Class(_) | Type::Protocol(_)) => {
                 let from = match now {
                     Type::Protocol(p) => format!("{}ProtoDyn", escape_rust_type_name(p)),
@@ -2547,8 +2677,17 @@ impl<'a> Codegen<'a> {
             || self.typed.protocol_impls.get(target).is_some_and(|v| v.iter().any(|c| c == class))
     }
 
+    fn instance_tests(&self, ty: &Type, targets: &[String], p: &str) -> String {
+        let tests: Vec<String> = targets.iter().map(|t| self.instance_test(ty, t, p)).collect();
+        match tests.as_slice() {
+            [] => "false".to_string(),
+            [one] => one.clone(),
+            _ => format!("({})", tests.join(" || ")),
+        }
+    }
+
     /// `isinstance` for the place `p` of type `ty`.
-    fn instance_test(&self, ty: &Type, target: &str, p: &str) -> String {
+    pub fn instance_test(&self, ty: &Type, target: &str, p: &str) -> String {
         let (enum_name, mut classes) = match ty {
             Type::Optional(t) => {
                 let is_boxed = matches!(**t, Type::Class(_) | Type::GenericClass(_, _));
@@ -2570,7 +2709,18 @@ impl<'a> Codegen<'a> {
                 return self.is_instance_class(c, target).to_string();
             }
             Type::Enum(e, _) => return (e == target).to_string(),
-            _ => return "false".to_string(),
+            Type::Union(ts) => {
+                let mut arms = String::new();
+                for t in ts {
+                    let item = if t.is_boxed_member() { "**__rat_x" } else { "*__rat_x" };
+                    let test = self.instance_test(t, target, item);
+                    if test != "false" {
+                        arms.push_str(&format!("{}(__rat_x) => {}, ", t.variant(), test));
+                    }
+                }
+                return format!("(match &({}) {{ {}_ => false }})", p, arms);
+            }
+            t => return t.is_builtin(target).to_string(),
         };
         classes.retain(|c| self.is_instance_class(c, target));
         if classes.is_empty() {
@@ -2844,7 +2994,8 @@ impl<'a> Codegen<'a> {
 
     /// The type of a variable or field, as if nothing was known about whether it is None.
     pub fn declared_type(&self, expr: &Expr) -> Type {
-        let ty = self.node_type(expr);
+        let whole = self.typed.narrowed_union.get(&expr.id).map(|(t, _)| t.clone());
+        let ty = whole.unwrap_or_else(|| self.node_type(expr));
         match self.typed.narrowed.contains(&expr.id) {
             true => Type::Optional(Box::new(ty)),
             false => ty,
@@ -2997,6 +3148,23 @@ impl<'a> Codegen<'a> {
                     let r = self.emit_ref(&args[0].value, ctx);
                     format!("({}).rat_str()", r)
                 }
+            }
+            "int" | "float" if self.node_type(&args[0].value).members().is_some() => {
+                let ty = self.node_type(&args[0].value);
+                let value = self.emit_ref(&args[0].value, ctx);
+                let mut arms = String::new();
+                for t in ty.members().unwrap_or_default() {
+                    let part = match (t, name) {
+                        (Type::Str, "int") => self.emit_checked(call_id, "rat_parse_int", "__rat_x"),
+                        (Type::Str, _) => self.emit_checked(call_id, "rat_parse_float", "__rat_x"),
+                        (Type::Float, "int") => self.emit_checked(call_id, "rat_float_to_int", "*__rat_x"),
+                        (_, "int") => "(*__rat_x as i64)".to_string(),
+                        (Type::Float, _) => "*__rat_x".to_string(),
+                        _ => "(*__rat_x as i64 as f64)".to_string(),
+                    };
+                    arms.push_str(&format!("{}(__rat_x) => {}, ", t.variant(), part));
+                }
+                format!("match {} {{ {}_ => unreachable!() }}", value, arms)
             }
             "int" => {
                 let a0 = &args[0].value;

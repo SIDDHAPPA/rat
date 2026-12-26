@@ -1,0 +1,167 @@
+count: int | str = 0
+def bump() -> None:
+    global count
+    if isinstance(count, int):
+        count = count + 1
+        if count > 2:
+            count = "many"
+bump()
+bump()
+print(count)
+bump()
+print(count)
+
+class Node:
+    value: int | str | list[int]
+    next: "Node | None"
+    def __init__(self, value: int | str | list[int]):
+        self.value = value
+        self.next = None
+def chain(vals: list[int | str]) -> Node | None:
+    head: Node | None = None
+    for v in vals:
+        n = Node(v)
+        n.next = head
+        head = n
+    return head
+cur = chain([1, "b", 3])
+while cur is not None:
+    v = cur.value
+    if isinstance(v, int):
+        print("n", v + 1)
+    elif isinstance(v, str):
+        print("s", v + "!")
+    cur = cur.next
+nn = Node([1])
+if isinstance(nn.value, list):
+    nn.value.append(2)
+    print(nn.value, len(nn.value))
+print(nn.value)
+
+def swap(x: int | str) -> int | str:
+    if isinstance(x, int):
+        x = str(x)
+    else:
+        x = len(x)
+    return x
+print(repr(swap(5)), repr(swap("abc")))
+
+def guard(x: int | str | None) -> str:
+    if x is None or isinstance(x, int):
+        return "no str"
+    return x.upper()
+print(guard(None), guard(1), guard("up"))
+def both(x: int | str, y: int | str) -> str:
+    if isinstance(x, str) and isinstance(y, str) and len(x) > len(y):
+        return x + y
+    return "-"
+print(both("ab", "c"), both(1, "c"))
+def ret(x: int | str) -> int:
+    n = x if isinstance(x, int) else len(x)
+    return n
+print(ret(4), ret("four"))
+def assert_it(x: int | str) -> int:
+    assert isinstance(x, int)
+    return x + 1
+print(assert_it(3))
+def wh(x: int | str) -> str:
+    while isinstance(x, int):
+        if x > 3:
+            x = f"done {x}"
+        else:
+            x = x + 1
+    return x
+print(wh(1))
+big = [x for x in [1, 2, 3] if x > 1]
+mix: list[int | str] = [1, "a", 2, "b"]
+ints = [m for m in mix if isinstance(m, int)]
+print(sum(ints), ints)
+strs = [m.upper() for m in mix if isinstance(m, str)]
+print(strs)
+print([str(m) for m in mix], len(mix), mix[1:3], mix[::-1])
+mix[0] = "new"
+mix.insert(1, 9)
+mix.extend(["z", 5])
+print(mix, mix.index("a"), mix.count(9))
+mix.remove("a")
+print(mix.pop(), mix)
+cfg: dict[str, int | str | bool | list[str]] = {}
+cfg["a"] = 1
+cfg["b"] = "two"
+cfg["c"] = True
+cfg["d"] = ["x"]
+got = cfg.get("d")
+if isinstance(got, list):
+    print(got[0])
+print(cfg, cfg.get("zz") is None)
+for k in cfg:
+    w = cfg[k]
+    match w:
+        case bool():
+            print(k, "bool", w)
+        case int() | str():
+            print(k, "simple", w)
+        case list(items):
+            print(k, len(items))
+def run(f: int | Callable[[int], int]) -> int:
+    if isinstance(f, int):
+        return f
+    return f(10)
+print(run(3), run(lambda q: q * 2))
+def tup(x: tuple[int, int] | list[int]) -> int:
+    if isinstance(x, tuple):
+        a, b = x
+        return a * b
+    s = 0
+    for i in x:
+        s += i
+    return s
+print(tup((3, 4)), tup([1, 2, 3]))
+def thrower(x: int | str) -> int:
+    try:
+        return int(x)
+    except ValueError:
+        return -1
+print(thrower("12"), thrower("q"), thrower(7), float("1.5"))
+print(isinstance(5, int), isinstance("a", int), isinstance([1], (list, dict)), isinstance(True, int), isinstance(1.5, (int, float)))
+def fmt(x: int | str) -> None:
+    print("{}".format(x), f"{x}|{repr(x)}")
+fmt(1)
+fmt("s")
+def outer(x: int | str) -> int:
+    def inner() -> int:
+        if isinstance(x, int):
+            return x
+        return len(x)
+    return inner() + 1
+print(outer(4), outer("abc"))
+class Shape:
+    def area(self) -> float:
+        return 0.0
+class Sq(Shape):
+    s: float
+    def __init__(self, s: float):
+        self.s = s
+    def area(self) -> float:
+        return self.s * self.s
+def ar(x: Shape | float) -> float:
+    return x.area() if isinstance(x, Shape) else x
+print(ar(Sq(2.0)), ar(1.5))
+shapes: list[Shape | str] = [Sq(3.0), "lbl", Shape()]
+for sh in shapes:
+    match sh:
+        case Sq(s=side):
+            print("sq", side, sh.area())
+        case Shape():
+            print("shape", sh.area())
+        case other:
+            print("other", other.upper())
+a, b = swap(1), swap("x")
+print(a, b)
+b1: bool | str = True
+b1 = "x"
+print(b1, sorted(["b", "a"]), max(1, 2))
+def d(x: int | str = "dflt", *rest: int | str) -> None:
+    print(x, list(rest))
+d()
+d(1, 2, "three")

@@ -43,7 +43,7 @@ impl<'a> Checker<'a> {
                     }
                     base.map(Type::Class)
                 }
-                (_, Type::Protocol(_)) => self.compat(&rb, &ra).ok(),
+                (_, Type::Protocol(_) | Type::Union(_)) => self.compat(&rb, &ra).ok(),
                 _ => self.compat(&ra, &rb).ok(),
             };
             if let Some(t) = joined {
@@ -60,6 +60,8 @@ impl<'a> Checker<'a> {
         );
         if is_number(&ra) && is_number(&rb) {
             d = d.with_help("make both `float`, e.g. `1.0` or `float(n)`");
+        } else if let Some(t) = mixed_type(&ra, &rb) {
+            d = d.with_help(format!("if it can be both, give the variable the type `{}`", t));
         }
         self.diags.push(d);
         Type::Unknown
@@ -141,6 +143,19 @@ impl<'a> Checker<'a> {
             _ => None,
         };
         let expected = inner.as_ref().or(expected);
+        // `[]` as an `int | list[float]` is a list of floats.
+        let member = expected.map(|t| self.store.deep_resolve(t)).and_then(|t| {
+            let is_kind = |m: &&Type| match &expr.kind {
+                ExprKind::List(_) | ExprKind::ListComp { .. } => m.is_builtin("list"),
+                ExprKind::Dict(_) | ExprKind::DictComp { .. } => m.is_builtin("dict"),
+                ExprKind::Set(_) | ExprKind::SetComp { .. } => m.is_builtin("set"),
+                ExprKind::Tuple(_) => m.is_builtin("tuple"),
+                ExprKind::Lambda { .. } => matches!(m, Type::Fn(_, _)),
+                _ => false,
+            };
+            t.members()?.iter().find(is_kind).cloned()
+        });
+        let expected = member.as_ref().or(expected);
         let ty = match &expr.kind {
             ExprKind::Int(_) => {
                 if matches!(expected.map(|t| self.store.resolve(t)), Some(Type::Float)) {
@@ -316,10 +331,10 @@ impl<'a> Checker<'a> {
                         if ri.is_numeric() || ri == Type::Unknown {
                             ri
                         } else {
-                            self.diags.push(Diagnostic::new(
-                                format!("can't apply unary `{}` to `{}`", if *op == UnaryOp::Neg { "-" } else { "+" }, ri.display()),
-                                expr.span,
-                            ));
+                            let sign = if *op == UnaryOp::Neg { "-" } else { "+" };
+                            let msg = format!("can't apply unary `{}` to `{}`", sign, ri.display());
+                            let d = Diagnostic::new(msg, expr.span);
+                            self.diags.push(d.with_help_from(union_help(inner, &ri)));
                             Type::Unknown
                         }
                     }
@@ -341,13 +356,17 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Compare { left, ops } => {
                 let is_none_check = matches!(ops.first(), Some((CmpOp::Is | CmpOp::IsNot, _)));
+                let mut prev: &Expr = left;
                 let mut prev_ty = if is_none_check {
                     self.check_declared(left)
                 } else {
                     self.check_expr(left, None, false)
                 };
                 for (op, rhs) in ops {
-                    let rhs_ty = self.check_expr(rhs, None, false);
+                    // `xs == [1, 2]` for an `xs` of type `list[int | str]`.
+                    let same = Some(self.store.deep_resolve(&prev_ty))
+                        .filter(|t| matches!(op, CmpOp::Eq | CmpOp::NotEq) && t.members().is_none() && holds_union(t));
+                    let rhs_ty = self.check_expr(rhs, same.as_ref(), false);
                     if !matches!(op, CmpOp::Is | CmpOp::IsNot | CmpOp::In | CmpOp::NotIn) {
                         // An unannotated lambda parameter or an empty list takes the type it is
                         // compared with.
@@ -357,8 +376,24 @@ impl<'a> Checker<'a> {
                             let _ = self.store.unify(&l, &r);
                         }
                     }
-                    let lp = self.store.deep_resolve(&prev_ty);
-                    let rr = self.store.deep_resolve(&rhs_ty);
+                    let mut lp = self.store.deep_resolve(&prev_ty);
+                    let mut rr = self.store.deep_resolve(&rhs_ty);
+                    if !matches!(op, CmpOp::Is | CmpOp::IsNot) {
+                        // `x: int | str = 1` can still be compared with a `str`.
+                        let item = match &rr {
+                            Type::List(t) | Type::Set(t) | Type::Dict(t, _) | Type::HashDict(t, _)
+                                if matches!(op, CmpOp::In | CmpOp::NotIn) => (**t).clone(),
+                            t => t.clone(),
+                        };
+                        let fits = match (&item, op) {
+                            (Type::Tuple(ts), CmpOp::In | CmpOp::NotIn) => ts.iter().all(|t| self.can_compare(&lp, t)),
+                            _ => self.can_compare(&lp, &item),
+                        };
+                        if !fits {
+                            lp = self.widen(prev).unwrap_or(lp);
+                            rr = self.widen(rhs).unwrap_or(rr);
+                        }
+                    }
                     match op {
                         CmpOp::Is | CmpOp::IsNot => {
                             if !matches!(lp, Type::Optional(_) | Type::None | Type::Unknown) {
@@ -372,7 +407,7 @@ impl<'a> Checker<'a> {
                         }
                         CmpOp::In | CmpOp::NotIn => match &rr {
                             Type::List(elem) | Type::Set(elem) => {
-                                if self.store.unify(elem, &lp).is_err() && lp != Type::Unknown {
+                                if !self.can_be_in(&lp, elem) && lp != Type::Unknown {
                                     self.diags.push(Diagnostic::new(
                                         format!(
                                             "can't check `{}` in `{}`",
@@ -384,7 +419,7 @@ impl<'a> Checker<'a> {
                                 }
                             }
                             Type::Dict(k, _) | Type::HashDict(k, _) => {
-                                if self.store.unify(k, &lp).is_err() && lp != Type::Unknown {
+                                if !self.can_be_in(&lp, k) && lp != Type::Unknown {
                                     self.diags.push(Diagnostic::new(
                                         format!(
                                             "can't check `{}` in `{}`",
@@ -460,7 +495,8 @@ impl<'a> Checker<'a> {
                             }
                         }
                     }
-                    prev_ty = rhs_ty;
+                    prev_ty = self.typed.node_types.get(&rhs.id).cloned().unwrap_or(rhs_ty);
+                    prev = rhs;
                 }
                 Type::Bool
             }
@@ -479,8 +515,9 @@ impl<'a> Checker<'a> {
                     let mut all_num = true;
                     let is_nested = matches!(
                         elem,
-                        Type::Fn(_, _) | Type::Tuple(_) | Type::List(_) | Type::Dict(_, _) | Type::HashDict(_, _)
+                        Type::Fn(_, _) | Type::Tuple(_) | Type::List(_) | Type::Dict(_, _) | Type::HashDict(_, _) | Type::Union(_)
                     );
+                    let is_union = matches!(elem, Type::Union(_));
                     let pass_hint = if has_elem_hint && is_nested {
                         Some(elem.clone())
                     } else {
@@ -500,7 +537,7 @@ impl<'a> Checker<'a> {
                             all_num = false;
                         }
                     }
-                    if all_num && saw_float {
+                    if all_num && saw_float && !is_union {
                         let _ = self.store.unify(&elem, &Type::Float);
                         Type::List(Box::new(Type::Float))
                     } else if has_elem_hint {
@@ -541,6 +578,9 @@ impl<'a> Checker<'a> {
                                     ),
                                     e.span,
                                 );
+                                if let Some(t) = mixed_type(&ra, &rb) {
+                                    d = d.with_help(format!("write `xs: list[{}] = [...]`", t));
+                                }
                                 if let (Type::Class(ca), Type::Class(cb)) = (&ra, &rb) {
                                     // Find common ancestor if any.
                                     let mut cur = self.typed.class_bases.get(ca).and_then(|x| x.clone());
@@ -780,10 +820,11 @@ impl<'a> Checker<'a> {
                     }
                     Type::Unknown => Type::Unknown,
                     other => {
-                        self.diags.push(Diagnostic::new(
+                        let d = Diagnostic::new(
                             format!("`{}` does not support indexing", other.display()),
                             expr.span,
-                        ));
+                        );
+                        self.diags.push(d.with_help_from(union_help(value, &other)));
                         Type::Unknown
                     }
                 }
@@ -956,15 +997,22 @@ impl<'a> Checker<'a> {
                         Type::Unknown
                     }
                     other => {
-                        self.diags.push(Diagnostic::new(
+                        let mut d = Diagnostic::new(
                             format!("`{}` has no attribute `{}`", other.display(), name),
                             expr.span,
-                        ));
+                        );
+                        if let Some(help) = union_help(value, &other) {
+                            d = d.with_help(help);
+                        }
+                        self.diags.push(d);
                         Type::Unknown
                     }
                 }
             }
-            ExprKind::Call { callee, args } => self.check_call(expr.id, callee, args, expr.span),
+            ExprKind::Call { callee, args } => {
+                self.wanted_result = expected.map(|t| self.store.deep_resolve(t).not_none().clone());
+                self.check_call(expr.id, callee, args, expr.span)
+            }
         };
         self.record_type(expr.id, ty)
     }
@@ -972,18 +1020,48 @@ impl<'a> Checker<'a> {
     /// The type of the field `expr`: not None if a check said so.
     fn known_field_type(&mut self, expr: &Expr, declared: Type) -> Type {
         self.typed.narrowed.remove(&expr.id);
-        let known = || {
-            let path = field_path(expr)?;
-            self.cur_narrowed.contains(&(path, Fact::NotNone)).then_some(())
+        self.typed.narrowed_union.remove(&expr.id);
+        let Some(path) = field_path(expr) else {
+            return declared;
         };
-        match self.store.resolve(&declared) {
-            Type::Optional(inner) if known().is_some() => {
+        let is_known = self.cur_narrowed.contains(&(path.clone(), Fact::NotNone));
+        let ty = match self.store.resolve(&declared) {
+            Type::Optional(inner) if is_known => {
                 self.typed.narrowed.insert(expr.id);
                 self.narrowed_field = true;
                 *inner
             }
             _ => declared,
+        };
+        self.rest_of_union(&path, expr.id, ty)
+    }
+
+    /// Forgets which part of its union `expr` can only be. Gives its type if that says more.
+    fn widen(&mut self, expr: &Expr) -> Option<Type> {
+        let whole = self.wide_types.remove(&expr.id)?;
+        self.typed.narrowed_union.remove(&expr.id);
+        self.typed.narrowed_class.remove(&expr.id);
+        Some(self.record_type(expr.id, whole))
+    }
+
+    /// The part of the union `ty` that `path` can still be, where `id` uses it.
+    fn rest_of_union(&mut self, path: &str, id: NodeId, ty: Type) -> Type {
+        self.typed.narrowed_union.remove(&id);
+        self.wide_types.remove(&id);
+        let Some(members) = ty.members() else {
+            return ty;
+        };
+        let is_left = |t: &&Type| !self.cur_narrowed.contains(&(path.to_string(), Fact::IsNot((*t).clone())));
+        let left: Vec<Type> = members.iter().filter(is_left).cloned().collect();
+        if left.is_empty() || left.len() == members.len() {
+            return ty;
         }
+        let rest = Type::union(left);
+        self.wide_types.insert(id, ty.clone());
+        if rest.members().is_none() {
+            self.typed.narrowed_union.insert(id, (ty, rest.clone()));
+        }
+        rest
     }
 
     pub(super) fn record_type(&mut self, id: NodeId, ty: Type) -> Type {
@@ -1071,6 +1149,7 @@ impl<'a> Checker<'a> {
                     ty = *inner;
                 }
             }
+            ty = self.rest_of_union(name, node_id, ty);
             // The most specific class that fits. Sorted, so that it is always the same one.
             let mut classes: Vec<&String> = self
                 .cur_narrowed

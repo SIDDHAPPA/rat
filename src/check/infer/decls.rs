@@ -1012,6 +1012,46 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The type `a | b | c`, if a value can show which of them it is.
+    fn union_type(&mut self, parts: Vec<Type>, span: Span) -> Type {
+        if parts.contains(&Type::Unknown) {
+            return Type::Unknown;
+        }
+        let ty = Type::union(parts);
+        let Some(members) = ty.not_none().members() else {
+            return ty;
+        };
+        let is_none = matches!(ty, Type::Optional(_));
+        // `Dog | Animal` is any animal.
+        let is_covered = |t: &Type| {
+            members.iter().any(|m| {
+                matches!((t, m), (Type::Class(t), Type::Class(m)) if t != m && self.typed.is_subtype(t, m))
+            })
+        };
+        let kept: Vec<Type> = members.iter().filter(|t| !is_covered(t)).cloned().collect();
+        let kind = |t: &Type| match t {
+            Type::GenericClass(c, _) | Type::Enum(c, _) => Some(unmangle_display(c)),
+            Type::Fn(_, _) => Some("Callable".to_string()),
+            Type::Task(_) => Some("Task".to_string()),
+            Type::Gen(_) => Some("Iterator".to_string()),
+            Type::Mutex(_) => Some("Mutex".to_string()),
+            t => t.builtin_name().map(|n| n.to_string()),
+        };
+        for (i, t) in kept.iter().enumerate() {
+            let problem = if t.with_params_as("") != *t {
+                format!("`{}` can't be part of a union, as it has a type parameter", t.display())
+            } else if let Some(other) = kept[..i].iter().find(|o| kind(o).is_some() && kind(o) == kind(t)) {
+                format!("`{}` and `{}` can't be in one union, as `isinstance` can't tell them apart", other.display(), t.display())
+            } else {
+                continue;
+            };
+            self.diags.push(Diagnostic::new(problem, span));
+            return Type::Unknown;
+        }
+        let kept = Type::union(kept);
+        if is_none { Type::Optional(Box::new(kept)) } else { kept }
+    }
+
     pub(super) fn resolve_type_ann(&mut self, ann: &TypeAnn) -> Type {
         match &ann.kind {
             TypeAnnKind::None => Type::None,
@@ -1023,30 +1063,8 @@ impl<'a> Checker<'a> {
                 Type::Unknown
             }
             TypeAnnKind::Union(members) => {
-                let mut non_none = Vec::new();
-                let mut has_none = false;
-                for m in members {
-                    let t = self.resolve_type_ann(m);
-                    if t == Type::None {
-                        has_none = true;
-                    } else {
-                        non_none.push(t);
-                    }
-                }
-                if has_none && non_none.len() == 1 {
-                    let inner = non_none.pop().unwrap();
-                    if matches!(inner, Type::Optional(_)) {
-                        inner
-                    } else {
-                        Type::Optional(Box::new(inner))
-                    }
-                } else {
-                    self.diags.push(Diagnostic::new(
-                        "unions other than `T | None` aren't supported yet",
-                        ann.span,
-                    ));
-                    Type::Unknown
-                }
+                let members = members.iter().map(|m| self.resolve_type_ann(m)).collect();
+                self.union_type(members, ann.span)
             }
             TypeAnnKind::Named(name) => match name.as_str() {
                 "int" => Type::Int,
@@ -1134,7 +1152,14 @@ impl<'a> Checker<'a> {
                     ));
                     Type::Unknown
                 }
-                "Union" | "Any" => {
+                "Union" => {
+                    self.diags.push(Diagnostic::new(
+                        "`Union` needs the types it can be, e.g. `Union[int, str]`",
+                        ann.span,
+                    ));
+                    Type::Unknown
+                }
+                "Any" => {
                     self.diags.push(Diagnostic::new(
                         format!("`{}` isn't supported in Rat yet", name),
                         ann.span,
@@ -1180,6 +1205,10 @@ impl<'a> Checker<'a> {
                     };
                     let ret_ty = self.resolve_type_ann(&args[1]);
                     Type::Fn(param_tys, Box::new(ret_ty))
+                }
+                "Union" => {
+                    let members = args.iter().map(|m| self.resolve_type_ann(m)).collect();
+                    self.union_type(members, ann.span)
                 }
                 "Optional" => {
                     if args.len() != 1 {

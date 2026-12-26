@@ -1,0 +1,164 @@
+class Animal:
+    name: str
+    def __init__(self, name: str):
+        self.name = name
+    def speak(self) -> str:
+        return self.name + "?"
+class Dog(Animal):
+    def speak(self) -> str:
+        return self.name + " woof"
+    def dig(self) -> str:
+        return self.name + " digs"
+class Puppy(Dog):
+    def cry(self) -> str:
+        return self.name + " cries"
+class Rock:
+    weight: float
+    def __init__(self, w: float):
+        self.weight = w
+
+def f(x: Animal | Rock | int) -> str:
+    if isinstance(x, Dog):
+        return x.dig()
+    if isinstance(x, Animal):
+        return x.speak()
+    if isinstance(x, Rock):
+        return str(x.weight)
+    return str(x)
+print(f(Animal("a")), f(Dog("d")), f(Puppy("p")), f(Rock(2.5)), f(7))
+
+def g(x: Animal | Rock | None) -> str:
+    match x:
+        case Puppy():
+            return x.cry()
+        case Dog(name=n):
+            return "dog " + n
+        case Animal():
+            return x.speak()
+        case Rock(weight=w):
+            return f"{w}"
+        case None:
+            return "nothing"
+print(g(Puppy("p")), g(Dog("d")), g(Animal("a")), g(Rock(1.5)), g(None))
+
+def grow(x: list[int] | dict[str, int] | int) -> None:
+    if isinstance(x, list):
+        x.append(len(x))
+    elif isinstance(x, dict):
+        x["n"] = len(x)
+a = [5]
+grow(a)
+grow(a)
+d = {"q": 1}
+grow(d)
+grow(3)
+print(a, d)
+def rename(x: Animal | Rock) -> None:
+    if isinstance(x, Animal):
+        x.name = x.name + "!"
+    else:
+        x.weight += 1.0
+dd = Dog("dd")
+rename(dd)
+print(dd.name)
+r = Rock(1.0)
+rename(r)
+print(r.weight)
+def change_any(x: Animal) -> None:
+    x.name = x.name * 2
+class Cat(Animal):
+    def purr(self) -> str:
+        return "purr"
+def viaunion(x: Dog | Cat) -> str:
+    change_any(x)
+    if isinstance(x, Cat):
+        return x.purr() + x.name
+    return x.dig()
+c = Cat("c")
+print(viaunion(c), viaunion(Dog("e")), c.name)
+
+Json = 0
+def walk(v: int | str | list[int | str] | dict[str, int | str]) -> int:
+    if isinstance(v, int):
+        return v
+    if isinstance(v, str):
+        return len(v)
+    total = 0
+    if isinstance(v, list):
+        for x in v:
+            total += walk(x)
+    else:
+        for k, y in v.items():
+            total += walk(y) + len(k)
+    return total
+print(walk([1, "ab", 3]), walk({"a": 4, "bb": "ccc"}), walk(9))
+
+xs: list[float | str] = [2.5, "a"]
+def total(items: list[int | float]) -> float:
+    t = 0.0
+    for i in items:
+        t += float(i)
+    return t
+print(total([1, 2.5, 3]))
+seen: set[int] = {1, 2}
+q: int | str = 1
+print(q in seen, q in [3, 4], q in (1, "a"), q == 1, q == "a", q != 2)
+def cmp(a: int | str, b: int | str) -> bool:
+    return a == b
+print(cmp(1, 1), cmp(1, "1"), cmp("x", "x"))
+def order(a: int | float, b: int | float) -> bool:
+    return a < b
+print(order(1, 1.5), order(2.5, 2), sorted([3, 1.5, 2]))
+nums: list[int | float] = [3, 1.5, 2]
+nums.sort()
+print(nums, min(nums), max(nums))
+t: tuple[int | str, int] = ("a", 1)
+print(t, t[0])
+def opt(x: Optional[Union[int, str]] = None) -> int | str | None:
+    return x
+print(opt(), opt(1), opt("s"))
+v = opt("k")
+if v is not None:
+    print(v)
+    if isinstance(v, str):
+        print(v.upper())
+def ident[T](x: T) -> T:
+    return x
+def h(x: int | str) -> int | str:
+    y = ident(x)
+    return y
+print(h(3), h("w"))
+class Holder[T]:
+    item: T
+    def __init__(self, item: T):
+        self.item = item
+hh: Holder[int | str] = Holder("a")
+print(hh.item)
+fns = [lambda x: x + 1]
+def cb(z: int | str) -> int:
+    if isinstance(z, int):
+        fn = lambda k: k + z
+        return fn(1)
+    return 0
+print(cb(4))
+def loop(x: int | str) -> None:
+    while True:
+        if isinstance(x, str):
+            print("end", x)
+            break
+        print(x + 1)
+        if x > 2:
+            x = "done"
+        else:
+            x = x + 1
+loop(1)
+def gen(n: int):
+    for i in range(n):
+        if i % 2 == 0:
+            yield i
+print(list(gen(4)))
+w = {"a": 1} if len(a) > 1 else None
+u: int | list[int] = []
+if isinstance(u, list):
+    u.append(3)
+print(u)

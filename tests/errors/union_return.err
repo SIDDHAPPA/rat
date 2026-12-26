@@ -1,0 +1,2 @@
+expected return type `int`, got `int | str`
+2:12

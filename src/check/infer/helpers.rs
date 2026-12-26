@@ -3,6 +3,9 @@
 use super::*;
 
 pub(super) fn is_condition_type(ty: &Type) -> bool {
+    if let Type::Union(ts) = ty {
+        return ts.iter().all(is_condition_type);
+    }
     matches!(
         ty,
         Type::Bool
@@ -270,7 +273,38 @@ pub(super) fn optional_operand_help(left: &Expr, lt: &Type, right: &Expr, rt: &T
             ));
         }
     }
+    for (e, t) in [(left, lt), (right, rt)] {
+        if let Some(help) = union_help(e, t) {
+            return Some(help);
+        }
+    }
     None
+}
+
+/// Is there a type like `int | str` in `ty`?
+pub(super) fn holds_union(ty: &Type) -> bool {
+    let mut found = Vec::new();
+    ty.find_members(&mut found);
+    !found.is_empty()
+}
+
+/// The type to write for something that is an `a` or a `b`, where these are simple types.
+pub(super) fn mixed_type(a: &Type, b: &Type) -> Option<String> {
+    let is_simple = |t: &Type| matches!(t, Type::Int | Type::Float | Type::Bool | Type::Str);
+    (is_simple(a) && is_simple(b) && a != b).then(|| Type::union(vec![a.clone(), b.clone()]).display())
+}
+
+/// What to do before using `expr` of type `ty` as one of the types in its union.
+pub(super) fn union_help(expr: &Expr, ty: &Type) -> Option<String> {
+    let first = ty.not_none().members()?.iter().find_map(|t| match t {
+        Type::Class(c) | Type::GenericClass(c, _) => Some(unmangle_display(c)),
+        t => t.builtin_name().map(|n| n.to_string()),
+    })?;
+    let name = field_path(expr).unwrap_or_else(|| "x".to_string());
+    if ty.members().is_some_and(|ts| ts.iter().all(|t| t.is_numeric())) {
+        return Some(format!("write `float({})` first", name));
+    }
+    Some(format!("check its type first, e.g. `if isinstance({}, {}):`", name, first))
 }
 
 pub(super) fn const_int_expr(expr: &Expr) -> Option<i64> {

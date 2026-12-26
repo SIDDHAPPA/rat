@@ -636,7 +636,7 @@ fn can_move(
     candidates.contains(name)
         && !live_after.contains(name)
         && !mutated.contains(name)
-        && !typed.narrowed_class.contains_key(&node_id)
+        && !typed.is_specific(&node_id)
         && counts.get(name).copied().unwrap_or(0) == 1
 }
 

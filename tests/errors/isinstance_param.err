@@ -1,0 +1,2 @@
+`isinstance` can't check a `T`, as that is a type parameter
+2:23

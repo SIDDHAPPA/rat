@@ -1,0 +1,3 @@
+def f(x: int | list[int]) -> int:
+    return x[0]
+print(f([1]))

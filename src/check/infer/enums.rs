@@ -205,6 +205,35 @@ impl<'a> Checker<'a> {
     ) {
         let exp = self.store.deep_resolve(expected);
         self.record_type(pat.id, exp.clone());
+        let is_any = matches!(pat.kind, PatternKind::Wildcard | PatternKind::Bind(_) | PatternKind::Or(_) | PatternKind::None);
+        if let (Some(members), false) = (exp.members(), is_any) {
+            let fits: Vec<Type> = members.iter().filter(|m| self.pattern_can_match(pat, m)).cloned().collect();
+            match (&pat.kind, fits.as_slice()) {
+                (_, []) => {
+                    self.diags.push(Diagnostic::new(
+                        format!("this pattern can't match `{}` here", exp.display()),
+                        pat.span,
+                    ));
+                }
+                (_, [one]) => self.check_pattern(pat, one, binds, seen),
+                (PatternKind::Class { args, .. }, _) if args.is_empty() => {}
+                (PatternKind::Class { class_name, args }, _)
+                    if super::facts::BUILTIN_TYPES.contains(&class_name.as_str()) && args.len() == 1 && args[0].0.is_none() =>
+                {
+                    let all = Type::union(fits);
+                    self.record_type(pat.id, all.clone());
+                    self.check_pattern(&args[0].1, &all, binds, seen);
+                }
+                _ => {
+                    let names: Vec<String> = fits.iter().map(|t| format!("`{}`", t.display())).collect();
+                    self.diags.push(Diagnostic::new(
+                        format!("this pattern matches {}; write a `case` for each", names.join(" and ")),
+                        pat.span,
+                    ));
+                }
+            }
+            return;
+        }
         match &pat.kind {
             PatternKind::Wildcard => {}
             PatternKind::Bind(name) => {
@@ -420,6 +449,22 @@ impl<'a> Checker<'a> {
                     self.check_pattern(pat, inner, binds, seen);
                     return;
                 }
+                if super::facts::BUILTIN_TYPES.contains(&class_name.as_str()) && !self.typed.classes.contains_key(class_name) {
+                    if exp != Type::Unknown && !exp.is_builtin(class_name) {
+                        self.diags.push(Diagnostic::new(
+                            format!("pattern `{}()` does not match `{}`", class_name, exp.display()),
+                            pat.span,
+                        ));
+                    } else if args.len() > 1 || args.iter().any(|(name, _)| name.is_some()) {
+                        self.diags.push(Diagnostic::new(
+                            format!("pattern `{}()` takes at most one name for the value, e.g. `{}(x)`", class_name, class_name),
+                            pat.span,
+                        ));
+                    } else if let Some((_, p)) = args.first() {
+                        self.check_pattern(p, &exp, binds, seen);
+                    }
+                    return;
+                }
                 let Some(ci) = self.typed.classes.get(class_name).cloned() else {
                     self.diags.push(Diagnostic::new(
                         format!("unknown class `{}`", class_name),
@@ -492,9 +537,36 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Can `pat` match a value of type `ty`?
+    pub(super) fn pattern_can_match(&self, pat: &Pattern, ty: &Type) -> bool {
+        match &pat.kind {
+            PatternKind::Wildcard | PatternKind::Bind(_) => true,
+            PatternKind::None => matches!(ty, Type::None | Type::Optional(_)),
+            PatternKind::Int(_) => *ty == Type::Int,
+            PatternKind::Float(_) => *ty == Type::Float,
+            PatternKind::Str(_) => *ty == Type::Str,
+            PatternKind::Bool(_) => *ty == Type::Bool,
+            PatternKind::Or(alts) => alts.iter().any(|a| self.pattern_can_match(a, ty)),
+            PatternKind::Tuple(items) => matches!(ty, Type::Tuple(ts) if ts.len() == items.len()),
+            PatternKind::Variant { enum_path, .. } => matches!(ty, Type::Enum(e, _) if e == enum_path),
+            PatternKind::Class { class_name, .. } => self.typed.instance_of(ty, class_name).0,
+        }
+    }
+
+    /// Do the unguarded ones of `arms` match every value of type `ty`?
+    pub(super) fn arms_cover(&mut self, ty: &Type, arms: &[MatchArm]) -> bool {
+        let count = self.diags.len();
+        let span = arms.last().map_or(Span::new(0, 0, 0, 0), |a| a.span);
+        self.check_match_exhaustive(ty, arms, span);
+        let is_all = self.diags.len() == count;
+        self.diags.truncate(count);
+        is_all
+    }
+
     pub(super) fn pattern_is_irrefutable(&self, pat: &Pattern, ty: &Type) -> bool {
         match &pat.kind {
             PatternKind::Wildcard | PatternKind::Bind(_) => true,
+            PatternKind::None => *ty == Type::None,
             PatternKind::Or(alts) => alts.iter().any(|a| self.pattern_is_irrefutable(a, ty)),
             PatternKind::Tuple(elts) => match ty {
                 Type::Tuple(tys) if tys.len() == elts.len() => elts
@@ -503,9 +575,12 @@ impl<'a> Checker<'a> {
                     .all(|(p, t)| self.pattern_is_irrefutable(p, t)),
                 _ => false,
             },
+            PatternKind::Class { class_name, args } if ty.is_builtin(class_name) => {
+                args.iter().all(|(_, p)| self.pattern_is_irrefutable(p, ty))
+            }
             PatternKind::Class { class_name, args } => {
                 let matches_exact = match ty {
-                    Type::Class(cn) => cn == class_name && !self.typed.dyn_classes.contains(cn),
+                    Type::Class(_) | Type::Protocol(_) => self.typed.instance_of(ty, class_name).1,
                     Type::GenericClass(cn, _) => cn == class_name,
                     _ => false,
                 };
@@ -619,6 +694,20 @@ impl<'a> Checker<'a> {
                     ));
                 }
             }
+            Type::Union(members) => {
+                let mut missing = Vec::new();
+                for m in members {
+                    if !self.arms_cover(m, arms) {
+                        missing.push(format!("`{}`", m.display()));
+                    }
+                }
+                if !missing.is_empty() {
+                    self.diags.push(Diagnostic::new(
+                        format!("non-exhaustive match on `{}`: missing {}", subj_ty.display(), missing.join(", ")),
+                        span,
+                    ));
+                }
+            }
             Type::Optional(inner) => {
                 let has_none = unguarded.iter().any(|p| {
                     fn is_none_pat(p: &Pattern) -> bool {
@@ -630,19 +719,7 @@ impl<'a> Checker<'a> {
                     }
                     is_none_pat(p)
                 });
-                let has_some = if let Type::Enum(en, targs) = inner.as_ref() {
-                    let mut covered = HashSet::new();
-                    for p in &unguarded {
-                        self.collect_covered_variants(p, en, targs, &mut covered);
-                    }
-                    self.typed
-                        .enums
-                        .get(en)
-                        .map(|ei| ei.variants.iter().all(|v| covered.contains(&v.name)))
-                        .unwrap_or(false)
-                } else {
-                    false
-                };
+                let has_some = self.arms_cover(inner, arms);
                 if !has_none || !has_some {
                     self.diags.push(Diagnostic::new(
                         format!(

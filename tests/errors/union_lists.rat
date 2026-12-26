@@ -1,0 +1,2 @@
+x: list[int] | list[str] = [1]
+print(x)

@@ -674,7 +674,8 @@ impl<'a> Codegen<'a> {
         };
         let is_field = matches!(part.kind, ExprKind::Attr { .. })
             && matches!(self.typed.attr_info.get(&part.id), Some(AttrKind::Field));
-        (is_field && !self.gives_unboxed(part)).then_some(part)
+        let is_whole = !self.typed.narrowed_union.contains_key(&part.id);
+        (is_field && is_whole && !self.gives_unboxed(part)).then_some(part)
     }
 
     fn emit_assign(&mut self, target: &Expr, value: &Expr, ctx: &FnCtx) {
@@ -1062,7 +1063,7 @@ impl<'a> Codegen<'a> {
 
     /// Is `e` a variable or field that can be looked at without a copy?
     fn is_plain_place(&self, e: &Expr) -> bool {
-        let is_known = !self.typed.narrowed_class.contains_key(&e.id) && !self.typed.fn_values.contains_key(&e.id);
+        let is_known = !self.typed.is_specific(&e.id) && !self.typed.fn_values.contains_key(&e.id);
         is_known
             && !self.gives_unboxed(e)
             && match &e.kind {
@@ -1129,6 +1130,32 @@ impl<'a> Codegen<'a> {
         }
     }
 
+    /// `pat` for the union behind `val_ref`, of which it can only match the type `member`.
+    fn emit_member_cond(
+        &mut self,
+        pat: &Pattern,
+        val_ref: &str,
+        member: &Type,
+    ) -> String {
+        let item = self.fresh_tmp();
+        let item_ref = if member.is_boxed_member() { format!("&**{}", item) } else { item.clone() };
+        let cond = self.emit_bound_cond(pat, &item_ref, member);
+        format!("match {} {{ {}({}) => {}, _ => false }}", val_ref, member.variant(), item, cond)
+    }
+
+    /// Like `emit_pat_cond`, but sets the names in `pat` itself, for where only the condition can
+    /// see `val_ref`.
+    fn emit_bound_cond(&mut self, pat: &Pattern, val_ref: &str, ty: &Type) -> String {
+        let mut bindings = Vec::new();
+        let cond = self.emit_pat_cond(pat, val_ref, ty, &mut bindings);
+        if bindings.is_empty() {
+            return format!("({})", cond);
+        }
+        let sets: Vec<String> =
+            bindings.iter().map(|(name, v)| format!("{} = {};", self.bind_place(name), v)).collect();
+        format!("{{ let __rat_ok = {}; if __rat_ok {{ {} }} __rat_ok }}", cond, sets.join(" "))
+    }
+
     fn emit_pat_cond(
         &mut self,
         pat: &Pattern,
@@ -1136,6 +1163,29 @@ impl<'a> Codegen<'a> {
         ty: &Type,
         bindings: &mut Vec<(String, String)>,
     ) -> String {
+        if let (Type::Union(members), false) = (ty, matches!(pat.kind, PatternKind::Wildcard | PatternKind::Or(_))) {
+            let left = self.typed.node_types.get(&pat.id).cloned().unwrap_or(Type::Unknown);
+            if let PatternKind::Bind(name) = &pat.kind {
+                let value = self.coerce(format!("({}).clone()", val_ref), ty, &left);
+                bindings.push((name.clone(), value));
+                return "true".to_string();
+            }
+            let PatternKind::Class { class_name, args } = &pat.kind else {
+                return self.emit_member_cond(pat, val_ref, &left);
+            };
+            if left.members().is_none() {
+                return self.emit_member_cond(pat, val_ref, &left);
+            }
+            let fits: Vec<Type> = members.iter().filter(|m| left.members().is_some_and(|l| l.contains(m))).cloned().collect();
+            let test = self.instance_test(&Type::Union(fits), class_name, &format!("*({})", val_ref));
+            return match args.first() {
+                Some((_, p)) => {
+                    let inner = self.emit_pat_cond(p, val_ref, ty, bindings);
+                    format!("({} && {})", test, inner)
+                }
+                None => test,
+            };
+        }
         // Handle matching non-None patterns against Optional<T>.
         if !matches!(pat.kind, PatternKind::Wildcard | PatternKind::Bind(_) | PatternKind::None | PatternKind::Or(_)) {
             if let Type::Optional(inner) = ty {
@@ -1146,15 +1196,21 @@ impl<'a> Codegen<'a> {
                 } else {
                     inner_tmp.clone()
                 };
-                let inner_cond = self.emit_pat_cond(pat, &inner_ref, inner, bindings);
+                let inner_cond = self.emit_bound_cond(pat, &inner_ref, inner);
                 return format!(
-                    "match {} {{ Some({}) => ({}), None => false }}",
+                    "match {} {{ Some({}) => {}, None => false }}",
                     val_ref, inner_tmp, inner_cond
                 );
             }
         }
         match &pat.kind {
             PatternKind::Wildcard => "true".to_string(),
+            PatternKind::Bind(name) if ty.not_none().members().is_some() => {
+                let left = self.typed.node_types.get(&pat.id).unwrap_or(ty);
+                let value = self.coerce(format!("({}).clone()", val_ref), ty, left);
+                bindings.push((name.clone(), value));
+                "true".to_string()
+            }
             PatternKind::Bind(name) => {
                 if ty.is_copy() {
                     bindings.push((name.clone(), format!("(*({}))", val_ref)));
@@ -1272,6 +1328,10 @@ impl<'a> Codegen<'a> {
                     assign_stmts
                 )
             }
+            PatternKind::Class { class_name, args } if ty.is_builtin(class_name) => match args.first() {
+                Some((_, p)) => self.emit_pat_cond(p, val_ref, ty, bindings),
+                None => "true".to_string(),
+            },
             PatternKind::Class { class_name, args } => {
                 let Some(ci) = self.typed.classes.get(class_name).cloned() else {
                     return "false".to_string();

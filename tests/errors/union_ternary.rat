@@ -1,0 +1,2 @@
+x = 1 if len("a") > 2 else "b"
+print(x)

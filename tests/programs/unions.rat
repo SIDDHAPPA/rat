@@ -1,0 +1,145 @@
+def show(x: int | str) -> str:
+    if isinstance(x, int):
+        return f"int {x + 1}"
+    return "str " + x.upper()
+
+def size(x: int | str | list[int] | None) -> int:
+    if x is None:
+        return -1
+    if isinstance(x, (int, str)):
+        if isinstance(x, str):
+            return len(x)
+        return x
+    x.append(1)
+    return len(x)
+
+print(show(1), show("ab"))
+print(size(None), size(5), size("abc"), size([1, 2]))
+x: int | str = 5
+print(x)
+print(x + 1)
+x = "hello"
+print(x.upper(), len(x))
+items: list[int | str] = [1, "two", 3]
+print(items)
+for it in items:
+    if isinstance(it, str):
+        print("s", it + "!")
+    else:
+        print("i", it * 2)
+items.append("four")
+items.append(5)
+print(items, 5 in items, "two" in items, "z" in items, len(items))
+print(items[0] == 1, items[1] == "two", items[0] != "a", items[0] == items[1])
+d: dict[str, int | str | None] = {"a": 1, "b": "x", "c": None}
+print(d)
+for k, v in d.items():
+    if v is None:
+        print(k, "none")
+    elif isinstance(v, int):
+        print(k, v - 1)
+    else:
+        print(k, v * 2)
+
+class Dog:
+    name: str
+    def __init__(self, name: str):
+        self.name = name
+    def bark(self) -> str:
+        return self.name + " barks"
+    def __repr__(self) -> str:
+        return f"Dog({self.name})"
+
+class Cat:
+    lives: int
+    def __init__(self, lives: int):
+        self.lives = lives
+    def meow(self) -> str:
+        return "meow" * self.lives
+    def __repr__(self) -> str:
+        return f"Cat({self.lives})"
+
+def talk(p: Dog | Cat) -> str:
+    if isinstance(p, Dog):
+        return p.bark()
+    return p.meow()
+print(talk(Dog("rex")), talk(Cat(2)))
+pets: list[Union[Dog, Cat]] = [Dog("a"), Cat(1)]
+for p in pets:
+    print(talk(p), p)
+
+def m(v: int | str | float | bool | Dog | tuple[int, str] | None) -> str:
+    match v:
+        case None:
+            return "none"
+        case bool():
+            return "bool"
+        case 0:
+            return "zero"
+        case int(n):
+            return f"int {n + 1}"
+        case "hi":
+            return "greeting"
+        case str():
+            return "str " + v.upper()
+        case float(f):
+            return f"float {f / 2}"
+        case Dog(name=n2):
+            return "dog " + n2
+        case (a, b):
+            return f"pair {a} {b}"
+print(m(None), m(True), m(0), m(4), m("hi"), m("yo"), m(2.5), m(Dog("z")), m((1, "q")))
+
+class Box:
+    value: int | str
+    other: int | str | None
+    def __init__(self, value: int | str):
+        self.value = value
+        self.other = None
+    def bump(self) -> None:
+        if isinstance(self.value, int):
+            self.value += 1
+        else:
+            self.value = self.value + "+"
+    def get(self) -> str:
+        if self.other is not None and isinstance(self.other, str):
+            return self.other.upper()
+        return "-"
+b = Box(1)
+b.bump()
+print(b.value, b.get())
+b.value = "s"
+b.bump()
+b.other = "oth"
+print(b.value, b.get())
+
+def num(x: int | float) -> float:
+    if isinstance(x, int):
+        return x * 2
+    return x / 2
+print(num(3), num(3.0))
+def pick(flag: bool) -> int | str:
+    return 1 if flag else "one"
+print(pick(True), pick(False))
+def either(x: int | str, y: int | str) -> bool:
+    if isinstance(x, int) and isinstance(y, int):
+        return x < y
+    if isinstance(x, str) or isinstance(y, str):
+        return True
+    return False
+print(either(1, 2), either(2, 1), either("a", 1))
+def first(x: int | str | list[str]) -> str:
+    if not isinstance(x, str) and not isinstance(x, list):
+        return str(x + 1)
+    if isinstance(x, list):
+        x = x[0]
+    return x + "."
+print(first(1), first("a"), first(["q", "r"]))
+if items[0]:
+    print("truthy")
+e: int | str = ""
+if e:
+    print("no")
+else:
+    print("empty")
+print(str(e) == "", f"{items[1]}", repr(items[1]))

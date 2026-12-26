@@ -1,0 +1,66 @@
+class Color(Enum):
+    Red
+    Mix(a: int, b: int)
+
+class Speaks(Protocol):
+    def say(self) -> str: ...
+
+class P:
+    n: str
+    def say(self) -> str:
+        return "p" + self.n
+class Q:
+    def say(self) -> str:
+        return "q"
+
+def e(x: Color | int) -> str:
+    match x:
+        case Color.Red:
+            return "red"
+        case Color.Mix(a, b):
+            return f"mix {a + b}"
+        case int(n):
+            return f"{n}"
+
+print(e(Color.Red), e(Color.Mix(1, 2)), e(9))
+
+def s(x: Speaks | int) -> str:
+    if isinstance(x, int):
+        return str(x + 1)
+    if isinstance(x, P):
+        return "P:" + x.n
+    return x.say()
+
+print(s(P("a")), s(Q()), s(3))
+o: int | None = 4
+match o:
+    case None:
+        print("none")
+    case _:
+        print(o + 1)
+def pair(p: tuple[int, str] | None) -> str:
+    match p:
+        case (a, b):
+            return f"{a}{b}"
+        case None:
+            return "no"
+print(pair((1, "z")), pair(None))
+hd: hashdict[str, int | str] = hashdict()
+hd["z"] = 1
+hd["a"] = "b"
+print(hd)
+async def co(x: int | str) -> int | str:
+    return x
+async def main() -> None:
+    r = await co("aw")
+    print(r)
+await main()
+def gen(xs: list[int | str]) -> Iterator[int | str]:
+    for x in xs:
+        yield x
+for g in gen([1, "two"]):
+    print(g)
+def co2(x: int | str) -> int | str:
+    return x
+t = spawn(co2, 5)
+print(t.join())

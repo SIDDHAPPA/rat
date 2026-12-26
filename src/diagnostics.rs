@@ -102,6 +102,12 @@ impl Diagnostic {
         self
     }
 
+    /// Adds `help`, if there is any.
+    pub fn with_help_from(mut self, help: Option<String>) -> Self {
+        self.help = help.or(self.help);
+        self
+    }
+
     pub fn with_note(mut self, note: impl Into<String>) -> Self {
         self.notes.push(note.into());
         self

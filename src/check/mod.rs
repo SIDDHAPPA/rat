@@ -139,7 +139,8 @@ pub enum CallKind {
     BuiltinMethod { method: String },
     Builtin(String),
     CallableValue,
-    IsInstance { target_class: String },
+    /// `isinstance` with these classes and built-in types.
+    IsInstance { targets: Vec<String> },
     Spawn(String),
     TaskJoin,
     MutexNew,
@@ -191,6 +192,9 @@ pub struct Typed {
     pub narrowed: HashSet<NodeId>,
     /// Uses of a variable after `isinstance`: its own type (without `| None`) and the class.
     pub narrowed_class: HashMap<NodeId, (Type, String)>,
+    /// Uses of a variable or field of type `int | str` and so on where it can only be one of these:
+    /// the whole type (without `| None`) and the one.
+    pub narrowed_union: HashMap<NodeId, (Type, Type)>,
     pub moved_nodes: HashSet<NodeId>,
     pub fn_values: HashMap<NodeId, String>,
     /// Parameters that functions inside this one change, and that also get a new value.
@@ -306,6 +310,64 @@ pub fn holds_by_value(parts: &HashMap<String, Vec<String>>, outer: &str, inner: 
 }
 
 impl Typed {
+    /// Is the variable or field `id` used here as something more specific than its own type?
+    pub fn is_specific(&self, id: &NodeId) -> bool {
+        self.narrowed_class.contains_key(id) || self.narrowed_union.contains_key(id)
+    }
+
+    fn implements(&self, class: &str, protocol: &str) -> bool {
+        self.protocol_impls.get(protocol).is_some_and(|v| v.iter().any(|c| c == class))
+    }
+
+    /// Can `isinstance(x, target)` be true for an `x` of type `ty`, and must it be?
+    pub fn instance_of(&self, ty: &Type, target: &str) -> (bool, bool) {
+        let is_it = |c: &str| self.is_subtype(c, target) || self.implements(c, target);
+        let all_of = |classes: Vec<&String>| {
+            let some = classes.iter().any(|c| is_it(c));
+            (some, some && classes.iter().all(|c| is_it(c)))
+        };
+        match ty {
+            Type::Class(c) | Type::GenericClass(c, _) => {
+                let subclasses = self.class_descendants.get(c).into_iter().flatten();
+                all_of(std::iter::once(c).chain(subclasses).collect())
+            }
+            Type::Protocol(p) if p == target => (true, true),
+            Type::Protocol(p) => all_of(self.protocol_impls.get(p).into_iter().flatten().collect()),
+            Type::Enum(e, _) => (e == target, e == target),
+            Type::Union(ts) => {
+                let each: Vec<_> = ts.iter().map(|t| self.instance_of(t, target)).collect();
+                (each.iter().any(|e| e.0), each.iter().all(|e| e.1))
+            }
+            t => (t.is_builtin(target), t.is_builtin(target)),
+        }
+    }
+
+    /// Which of the types `members` does a value of type `got` get in their union?
+    pub fn member_for<'t>(&self, members: &'t [Type], got: &Type) -> Option<&'t Type> {
+        let find = |fits: &dyn Fn(&Type) -> bool| members.iter().find(|m| fits(m));
+        find(&|m| m == got)
+            .or_else(|| {
+                find(&|m| matches!((m, got), (Type::Class(m), Type::Class(c)) if self.is_subtype(c, m)))
+            })
+            .or_else(|| {
+                find(&|m| matches!((m, got), (Type::Protocol(p), Type::Class(c)) if self.implements(c, p)))
+            })
+            .or_else(|| find(&|m| *m == Type::Float && *got == Type::Int))
+            .or_else(|| {
+                let kind = got.builtin_name().filter(|_| got.has_unresolved_var())?;
+                find(&|m| m.builtin_name() == Some(kind))
+            })
+    }
+
+    /// Can a value of type `got` be used where a `want` is needed?
+    pub fn converts(&self, got: &Type, want: &Type) -> bool {
+        match (got, want) {
+            (Type::Union(ts), _) => ts.iter().all(|t| self.converts(t, want)),
+            (_, Type::Union(ts)) => self.member_for(ts, got).is_some(),
+            _ => self.member_for(std::slice::from_ref(want), got).is_some(),
+        }
+    }
+
     /// The generated enums for "a class or its subclasses" and for protocols, and their classes.
     pub fn holders(&self) -> Vec<(String, Vec<String>)> {
         let mut holders: Vec<(String, Vec<String>)> = Vec::new();

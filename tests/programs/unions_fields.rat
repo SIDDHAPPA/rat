@@ -1,0 +1,118 @@
+class Animal:
+    name: str
+    def __init__(self, name: str):
+        self.name = name
+class Dog(Animal):
+    def dig(self) -> str:
+        return self.name + " digs"
+class Cat(Animal):
+    def purr(self) -> str:
+        return self.name + " purrs"
+
+def reads(x: Dog | Cat | int) -> int:
+    if isinstance(x, int):
+        return x
+    return len(x.name) if isinstance(x, Dog) else 0
+
+def feed(xs: list[int | str]) -> None:
+    xs.append("fed")
+
+class Store:
+    items: dict[str, int | str]
+    last: int | str | Dog | None = None
+    pair: tuple[int | str, bool]
+    def __init__(self):
+        self.items = {}
+        self.pair = (1, False)
+    def put(self, k: str, v: int | str) -> None:
+        self.items[k] = v
+        self.last = v
+    def show(self) -> str:
+        if self.last is None:
+            return "none"
+        if isinstance(self.last, Dog):
+            self.last.name = self.last.name + "*"
+            return self.last.dig()
+        if isinstance(self.last, str):
+            return self.last.upper()
+        return str(self.last + 1)
+
+s = Store()
+print(s.show())
+s.put("a", 1)
+print(s.show())
+s.put("b", "bee")
+print(s.show(), s.items)
+s.last = Dog("d")
+print(s.show(), s.show())
+xs: list[int | str] = []
+feed(xs)
+print(xs, reads(Dog("abc")), reads(4))
+copy = xs
+copy.append(1)
+print(xs, copy, xs == copy, xs == ["fed"])
+s.pair = ("p", True)
+print(s.pair)
+def chooser(n: int) -> Dog | Cat | None:
+    if n == 0:
+        return Dog("dd")
+    if n == 1:
+        return Cat("cc")
+    return None
+for i in range(3):
+    a = chooser(i)
+    if a is None:
+        print("nobody")
+    elif isinstance(a, Dog):
+        print(a.dig())
+    else:
+        print(a.purr())
+    match chooser(i):
+        case Dog(name=n):
+            print("D", n)
+        case Cat():
+            print("C")
+        case None:
+            print("N")
+def deep(v: int | list[int | str]) -> int:
+    if isinstance(v, int):
+        return v
+    t = 0
+    for q in v:
+        if isinstance(q, int):
+            t += q
+    return t
+print(deep(3), deep([1, "x", 5]), deep([]))
+grid: list[list[int | str]] = [[1, "x"], ["y", 2]]
+print(grid, grid[0][1])
+grid[1][0] = 7
+if isinstance(grid[1][0], int):
+    print("int item")
+key: int | str = "z"
+def cnt(vals: list[int | str]) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for v in vals:
+        k = v if isinstance(v, str) else "int"
+        out[k] = out.get(k, 0) + 1
+    return out
+print(cnt([1, 2, "a", "a", "b"]))
+w: int | str = 3
+try:
+    w = "changed"
+    raise ValueError("x")
+except ValueError:
+    print(w)
+mm = Mutex(w)
+def total(*xs: int | float) -> float:
+    t = 0.0
+    for x in xs:
+        t += float(x)
+    return t
+print(total(1, 2.5))
+j = ",".join([str(x) for x in xs])
+print(j)
+z: float | None | int = None
+z = 3
+print(z)
+z = 2.5
+print(z)

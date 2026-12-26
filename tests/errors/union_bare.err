@@ -1,0 +1,2 @@
+`Union` needs the types it can be, e.g. `Union[int, str]`
+1:10

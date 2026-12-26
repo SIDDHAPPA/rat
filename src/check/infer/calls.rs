@@ -270,10 +270,11 @@ impl<'a> Checker<'a> {
                     return Type::Unknown;
                 }
                 other => {
-                    self.diags.push(Diagnostic::new(
+                    let d = Diagnostic::new(
                         format!("`{}` has no method `{}`", other.display(), name),
                         callee.span,
-                    ));
+                    );
+                    self.diags.push(d.with_help_from(union_help(value, &other)));
                     return Type::Unknown;
                 }
             }
@@ -415,37 +416,17 @@ impl<'a> Checker<'a> {
                 ));
                 return Type::Bool;
             }
-            let _ = self.check_expr(&args[0].value, None, false);
-            let cls_name = match &args[1].value.kind {
-                ExprKind::Name(n) => Some(n.clone()),
-                _ => None,
-            };
-            match cls_name {
-                Some(cn)
-                    if self.typed.classes.contains_key(&cn)
-                        || self.typed.enums.contains_key(&cn)
-                        || self.typed.protocols.contains_key(&cn) =>
-                {
-                    self.typed.call_info.insert(
-                        call_id,
-                        CallInfo {
-                            kind: CallKind::IsInstance { target_class: cn },
-                            arg_map: vec![Some(0)],
-                        },
-                    );
-                }
-                Some(cn) => {
-                    self.diags.push(Diagnostic::new(
-                        format!("unknown class or protocol `{}`", cn),
-                        args[1].span,
-                    ));
-                }
-                None => {
-                    self.diags.push(Diagnostic::new(
-                        "`isinstance` second argument must be a class or protocol name",
-                        args[1].span,
-                    ));
-                }
+            let ty = self.check_expr(&args[0].value, None, false);
+            if let Type::Param(p) = self.store.deep_resolve(&ty) {
+                self.diags.push(Diagnostic::new(
+                    format!("`isinstance` can't check a `{}`, as that is a type parameter", p),
+                    args[0].span,
+                ));
+            }
+            let mut targets = Vec::new();
+            if self.instance_targets(&args[1].value, &mut targets) {
+                let kind = CallKind::IsInstance { targets };
+                self.typed.call_info.insert(call_id, CallInfo { kind, arg_map: vec![Some(0)] });
             }
             return Type::Bool;
         }
@@ -845,6 +826,15 @@ impl<'a> Checker<'a> {
         span: Span,
     ) -> Type {
         let name = &ci.name;
+        // `b: Box[int | str] = Box(1)`
+        let explicit_targs = explicit_targs.or(match self.wanted_result.take() {
+            Some(Type::GenericClass(c, ts))
+                if c == *name && ts.iter().any(holds_union) && !ts.iter().any(|t| t.has_unresolved_var()) =>
+            {
+                Some(ts)
+            }
+            _ => None,
+        });
         let mut subst: HashMap<String, Type> = HashMap::new();
         let class_targs: Vec<Type> = if ci.type_params.is_empty() {
             Vec::new()

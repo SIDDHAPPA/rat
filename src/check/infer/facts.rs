@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// The built-in types that `isinstance` and `case int():` know.
+pub(super) const BUILTIN_TYPES: &[&str] = &["int", "float", "bool", "str", "list", "dict", "set", "tuple"];
+
 impl<'a> Checker<'a> {
     pub(super) fn check_condition_facts(&mut self, expr: &Expr) -> (Facts, Facts) {
         match &expr.kind {
@@ -18,24 +21,29 @@ impl<'a> Checker<'a> {
                 left,
                 right,
             } => {
-                let (mut t, _) = self.check_condition_facts(left);
-                let ((rt, _), lost) = self.with_facts(t.clone(), |c| c.check_condition_facts(right));
+                let (mut t, lf) = self.check_condition_facts(left);
+                let ((rt, rf), lost) = self.with_facts(t.clone(), |c| c.check_condition_facts(right));
                 self.typed.node_types.insert(expr.id, Type::Bool);
                 t.retain(|f| !lost.contains(f));
+                // It is false because of `left`, or because of `right` only.
+                let f = lf.iter().filter(|f| !lost.contains(f) && (t.contains(f) || rf.contains(f)));
+                let f = f.cloned().collect();
                 t.extend(rt);
-                (t, HashSet::new())
+                (t, f)
             }
             ExprKind::Binary {
                 op: BinOp::Or,
                 left,
                 right,
             } => {
-                let (_, mut f) = self.check_condition_facts(left);
-                let ((_, rf), lost) = self.with_facts(f.clone(), |c| c.check_condition_facts(right));
+                let (lt, mut f) = self.check_condition_facts(left);
+                let ((rt, rf), lost) = self.with_facts(f.clone(), |c| c.check_condition_facts(right));
                 self.typed.node_types.insert(expr.id, Type::Bool);
                 f.retain(|x| !lost.contains(x));
+                let t = lt.iter().filter(|x| !lost.contains(x) && (f.contains(x) || rt.contains(x)));
+                let t = t.cloned().collect();
                 f.extend(rf);
-                (HashSet::new(), f)
+                (t, f)
             }
             ExprKind::Compare { left, ops } if ops.len() == 1 && matches!(ops[0].0, CmpOp::Is | CmpOp::IsNot) => {
                 let op = ops[0].0;
@@ -106,8 +114,10 @@ impl<'a> Checker<'a> {
                 let (lt, lf) = self.known_facts(left);
                 let (rt, rf) = self.known_facts(right);
                 if *op == BinOp::And {
+                    no = lf.into_iter().filter(|f| lt.contains(f) || rf.contains(f)).collect();
                     yes = lt.into_iter().chain(rt).collect();
                 } else {
+                    yes = lt.into_iter().filter(|f| lf.contains(f) || rt.contains(f)).collect();
                     no = lf.into_iter().chain(rf).collect();
                 }
             }
@@ -122,29 +132,124 @@ impl<'a> Checker<'a> {
                 }
             }
             ExprKind::Call { args, .. } => {
-                let target = match self.typed.call_info.get(&expr.id).map(|c| &c.kind) {
-                    Some(CallKind::IsInstance { target_class }) => target_class,
+                let targets = match self.typed.call_info.get(&expr.id).map(|c| &c.kind) {
+                    Some(CallKind::IsInstance { targets }) => targets,
                     _ => return (yes, no),
                 };
-                let name = match args.first().map(|a| &a.value.kind) {
-                    Some(ExprKind::Name(n)) if n != "self" => n,
-                    _ => return (yes, no),
-                };
-                let Some(declared) = self.lookup_declared(name) else {
+                let Some(value) = args.first().map(|a| &a.value) else {
                     return (yes, no);
                 };
-                let declared = match self.store.deep_resolve(&declared) {
-                    Type::Optional(t) => {
-                        yes.insert((name.clone(), Fact::NotNone));
-                        *t
-                    }
-                    t => t,
+                let declared = match &value.kind {
+                    ExprKind::Name(n) if n != "self" => self.lookup_declared(n),
+                    ExprKind::Attr { .. } => self.target_type(value).filter(|t| t.not_none().members().is_some()),
+                    _ => None,
                 };
-                if self.can_be_class(&declared, target) {
-                    yes.insert((name.clone(), Fact::IsClass(target.clone())));
+                let (Some(path), Some(declared)) = (field_path(value), declared) else {
+                    return (yes, no);
+                };
+                let declared = self.store.deep_resolve(&declared);
+                if matches!(declared, Type::Optional(_)) {
+                    yes.insert((path.clone(), Fact::NotNone));
+                }
+                let ty = declared.not_none();
+                for m in ty.members().unwrap_or_default() {
+                    let each: Vec<_> = targets.iter().map(|t| self.typed.instance_of(m, t)).collect();
+                    if !each.iter().any(|(can_be, _)| *can_be) {
+                        yes.insert((path.clone(), Fact::IsNot(m.clone())));
+                    } else if each.iter().any(|(_, must_be)| *must_be) {
+                        no.insert((path.clone(), Fact::IsNot(m.clone())));
+                    }
+                }
+                if let ([target], ExprKind::Name(_)) = (targets.as_slice(), &value.kind) {
+                    let types = ty.members().unwrap_or(std::slice::from_ref(ty));
+                    if types.iter().any(|t| self.can_be_class(t, target)) {
+                        yes.insert((path, Fact::IsClass(target.clone())));
+                    }
                 }
             }
             _ => {}
+        }
+        (yes, no)
+    }
+
+    /// Finds the types of `isinstance(x, (A, int))` or `isinstance(x, A | int)`.
+    pub(super) fn instance_targets(&mut self, expr: &Expr, out: &mut Vec<String>) -> bool {
+        let problem = match &expr.kind {
+            ExprKind::Name(n) => {
+                let is_known = BUILTIN_TYPES.contains(&n.as_str())
+                    || self.typed.classes.contains_key(n)
+                    || self.typed.enums.contains_key(n)
+                    || self.typed.protocols.contains_key(n);
+                if is_known {
+                    out.push(n.clone());
+                    return true;
+                }
+                format!("unknown class or protocol `{}`", n)
+            }
+            ExprKind::Tuple(items) => {
+                return items.iter().all(|e| self.instance_targets(e, out));
+            }
+            ExprKind::Binary { op: BinOp::BitOr, left, right } => {
+                return self.instance_targets(left, out) && self.instance_targets(right, out);
+            }
+            _ => "`isinstance` second argument must be a class or protocol name".to_string(),
+        };
+        self.diags.push(Diagnostic::new(problem, expr.span));
+        false
+    }
+
+    /// The part of the type `ty` that `arms` leave over, if it is a union.
+    pub(super) fn uncovered(&mut self, ty: &Type, arms: &[MatchArm]) -> Type {
+        let Some(members) = ty.not_none().members() else {
+            return ty.clone();
+        };
+        let mut rest = Vec::new();
+        for m in members {
+            if !self.arms_cover(m, arms) {
+                rest.push(m.clone());
+            }
+        }
+        if rest.is_empty() {
+            return ty.clone();
+        }
+        if matches!(ty, Type::Optional(_)) {
+            rest.push(Type::None);
+        }
+        Type::union(rest)
+    }
+
+    /// What holds about `path`, the subject of type `ty`, in the last one of `arms`, and what
+    /// holds after it if it doesn't match.
+    pub(super) fn arm_facts(&mut self, path: Option<&str>, ty: &Type, arms: &[MatchArm]) -> (Facts, Facts) {
+        let (mut yes, mut no) = (Facts::new(), Facts::new());
+        let (Some(path), Some(arm)) = (path, arms.last()) else {
+            return (yes, no);
+        };
+        let add = |to: &mut Facts, fact: Fact| {
+            to.insert((path.to_string(), fact));
+        };
+        let inner = ty.not_none();
+        if matches!(ty, Type::Optional(_)) {
+            if !self.pattern_can_match(&arm.pattern, &Type::None) {
+                add(&mut yes, Fact::NotNone);
+            }
+            if self.arms_cover(&Type::None, arms) {
+                add(&mut no, Fact::NotNone);
+            }
+        }
+        for m in inner.members().unwrap_or_default() {
+            if !self.pattern_can_match(&arm.pattern, m) {
+                add(&mut yes, Fact::IsNot(m.clone()));
+            }
+            if self.arms_cover(m, arms) {
+                add(&mut no, Fact::IsNot(m.clone()));
+            }
+        }
+        if let PatternKind::Class { class_name, .. } = &arm.pattern.kind {
+            let types = inner.members().unwrap_or(std::slice::from_ref(inner));
+            if types.iter().any(|t| self.can_be_class(t, class_name)) {
+                add(&mut yes, Fact::IsClass(class_name.clone()));
+            }
         }
         (yes, no)
     }
@@ -193,11 +298,10 @@ impl<'a> Checker<'a> {
 
     /// Checks `expr`, such as `self.left`, without using that it isn't None now.
     pub(super) fn check_declared(&mut self, expr: &Expr) -> Type {
-        let fact = match &expr.kind {
-            ExprKind::Attr { .. } => field_path(expr).map(|p| (p, Fact::NotNone)),
-            _ => None,
-        };
-        let known = fact.filter(|f| self.cur_narrowed.remove(f));
+        let path = field_path(expr).filter(|_| matches!(expr.kind, ExprKind::Attr { .. }));
+        let is_about = |(n, _): &(String, Fact)| Some(n) == path.as_ref();
+        let known: Facts = self.cur_narrowed.iter().filter(|f| is_about(f)).cloned().collect();
+        self.cur_narrowed.retain(|f| !known.contains(f));
         let ty = self.check_expr(expr, None, false);
         self.cur_narrowed.extend(known);
         ty
