@@ -1,0 +1,97 @@
+# Sorting never fails because of nan, or of a `__lt__` that contradicts itself.
+nan = float("nan")
+
+
+class Fl:
+    x: float
+    name: str
+
+
+class Odd:
+    k: int
+
+    def __lt__(self, o: Odd) -> bool:
+        return (self.k * 7 + o.k * 3) % 5 < 3
+
+
+class Low:
+    k: int
+    name: str
+
+    def __lt__(self, o: Low) -> bool:
+        if self.k < 0:
+            raise ValueError("negative")
+        return self.k < o.k
+
+
+def value(f: Fl) -> float:
+    return f.x
+
+
+def numbers(size: int) -> list[float]:
+    xs: list[float] = []
+    seed = size
+    for i in range(size):
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        r = seed // 65536
+        xs.append(nan if r % 4 == 0 else float(r % 97))
+    return xs
+
+
+# nan goes last, and the numbers before it are in order.
+def check(xs: list[float], reverse: bool) -> bool:
+    ys = list(reversed(xs)) if reverse else xs
+    seen_nan = False
+    for i in range(len(ys)):
+        if ys[i] != ys[i]:
+            seen_nan = True
+        elif seen_nan or i > 0 and ys[i - 1] > ys[i]:
+            return False
+    return True
+
+
+print(sorted([2.0, nan, -1.0, nan, 0.5]), sorted([2.0, nan, -1.0], reverse=True))
+good = 0
+for size in [0, 1, 2, 3, 21, 50, 333, 2000]:
+    for t in range(4):
+        xs = numbers(size + t)
+        total = len(xs)
+        down = sorted(xs, reverse=True)
+        fs = [Fl(x, str(i)) for i, x in enumerate(xs)]
+        gs = sorted(fs, key=lambda f: -f.x)
+        fs.sort(key=value)
+        rows = [[1.0, x] for x in xs]
+        rows.sort()
+        rows.sort(key=lambda r: [r[1], 2.0])
+        pairs = [(x, i) for i, x in enumerate(xs)]
+        pairs.sort(reverse=True)
+        odd = [Odd(i) for i in range(size)]
+        odd.sort()
+        odd.sort(reverse=True)
+        xs.sort()
+        ok = check(xs, False) and check(down, True) and check([f.x for f in fs], False)
+        ok = ok and check([-g.x for g in gs], False) and check([r[1] for r in rows], False)
+        ok = ok and check([p[0] for p in pairs], True)
+        same = len(xs) == total and len(odd) == size and sum([o.k for o in odd]) == sum(list(range(size)))
+        if ok and same:
+            good += 1
+print(good)
+
+# Equal items keep their order, also in reverse.
+lows = [Low(i * 7 % 5, str(i)) for i in range(30)]
+lows.sort()
+print([f"{x.k}:{x.name}" for x in lows])
+lows.sort(reverse=True)
+print([f"{x.k}:{x.name}" for x in lows])
+fs = [Fl(nan if i % 3 == 0 else float(i % 2), str(i)) for i in range(24)]
+fs.sort(key=lambda f: f.x)
+print([f.name for f in fs])
+fs.sort(key=lambda f: f.x, reverse=True)
+print([f.name for f in fs])
+
+# An exception in a comparison leaves the list as it was.
+lows = [Low(3, "a"), Low(-1, "b"), Low(2, "c")]
+try:
+    lows.sort()
+except ValueError as e:
+    print(e, [x.name for x in lows])

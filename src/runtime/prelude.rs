@@ -1851,13 +1851,79 @@ fn rat_check_len(n: i64) -> i64 {
     n
 }
 
-fn rat_sort_list<T: PartialOrd>(xs: &mut Vec<T>, reverse: bool) {
-    if reverse {
-        // Equal items keep their order, as in Python.
-        xs.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
-    } else {
-        xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+/// Can Rust's own sort be used? It can panic if the order isn't consistent: with a NaN, which
+/// isn't comparable, not even with itself, or if it `may_be_odd` because of a class with a `__lt__`.
+fn rat_has_total_order<T: PartialOrd>(xs: &[T], may_be_odd: bool) -> bool {
+    !may_be_odd && xs.iter().all(|x| x.partial_cmp(x).is_some())
+}
+
+/// The positions of `xs` in sorted order, for any order. A NaN goes after the rest. Equal items
+/// keep their order, also in reverse.
+fn rat_merge_sort<T: PartialOrd>(xs: &[T], reverse: bool) -> Vec<usize> {
+    let is_after = |a: usize, b: usize| {
+        let (a, b) = if reverse { (&xs[b], &xs[a]) } else { (&xs[a], &xs[b]) };
+        let is_nan = |x: &T| x.partial_cmp(x).is_none();
+        let order = a.partial_cmp(b).unwrap_or_else(|| is_nan(a).cmp(&is_nan(b)));
+        order == std::cmp::Ordering::Greater
+    };
+    let mut from: Vec<usize> = (0..xs.len()).collect();
+    let mut to = Vec::with_capacity(from.len());
+    let mut size = 1;
+    while size < from.len() {
+        for pair in from.chunks(2 * size) {
+            let (mut left, mut right) = pair.split_at(size.min(pair.len()));
+            if right.is_empty() || !is_after(left[left.len() - 1], right[0]) {
+                to.extend_from_slice(pair);
+                continue;
+            }
+            while let ([a, left_rest @ ..], [b, right_rest @ ..]) = (left, right) {
+                if is_after(*a, *b) {
+                    to.push(*b);
+                    right = right_rest;
+                } else {
+                    to.push(*a);
+                    left = left_rest;
+                }
+            }
+            to.extend_from_slice(left);
+            to.extend_from_slice(right);
+        }
+        std::mem::swap(&mut from, &mut to);
+        to.clear();
+        size *= 2;
     }
+    from
+}
+
+fn rat_sort_list<T: PartialOrd>(xs: &mut Vec<T>, reverse: bool, may_be_odd: bool) {
+    let compare = |a: &T, b: &T| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal);
+    if rat_has_total_order(xs, may_be_odd) {
+        // Equal items keep their order, as in Python.
+        return if reverse { xs.sort_by(|a, b| compare(b, a)) } else { xs.sort_by(compare) };
+    }
+    if may_be_odd && rat_has_total_order(xs, false) {
+        // Most classes have a fine order, so try it. If it panics, all items are still there.
+        let mut items: Vec<(T, usize)> = std::mem::take(xs).into_iter().zip(0..).collect();
+        let sort = || {
+            if reverse {
+                items.sort_by(|a, b| compare(&b.0, &a.0));
+            } else {
+                items.sort_by(|a, b| compare(&a.0, &b.0));
+            }
+        };
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(sort));
+        if result.is_err() {
+            items.sort_by_key(|(_, i)| *i);
+        }
+        xs.extend(items.into_iter().map(|(x, _)| x));
+        match result {
+            Ok(()) => return,
+            Err(raised) if raised.is::<RatException>() => std::panic::resume_unwind(raised),
+            Err(_) => {}
+        }
+    }
+    let moved = rat_merge_sort(xs, reverse);
+    rat_reorder(xs, &moved, None);
 }
 
 /// Which items a list had, and in which order, to undo sorting it and adding items.
@@ -1898,12 +1964,22 @@ fn rat_reorder<T>(xs: &mut Vec<T>, moved: &[usize], order: Option<&mut RatOrder>
     }
 }
 
-fn rat_sort_list_noted<T: PartialOrd>(xs: &mut Vec<T>, reverse: bool, order: Option<&mut RatOrder>) {
-    let mut moved: Vec<usize> = (0..xs.len()).collect();
-    moved.sort_by(|a, b| {
-        let (a, b) = if reverse { (b, a) } else { (a, b) };
-        xs[*a].partial_cmp(&xs[*b]).unwrap_or(std::cmp::Ordering::Equal)
-    });
+fn rat_sort_list_noted<T: PartialOrd>(
+    xs: &mut Vec<T>,
+    reverse: bool,
+    may_be_odd: bool,
+    order: Option<&mut RatOrder>,
+) {
+    let moved = if rat_has_total_order(xs, may_be_odd) {
+        let mut moved: Vec<usize> = (0..xs.len()).collect();
+        moved.sort_by(|a, b| {
+            let (a, b) = if reverse { (b, a) } else { (a, b) };
+            xs[*a].partial_cmp(&xs[*b]).unwrap_or(std::cmp::Ordering::Equal)
+        });
+        moved
+    } else {
+        rat_merge_sort(xs, reverse)
+    };
     rat_reorder(xs, &moved, order);
 }
 
@@ -1916,9 +1992,10 @@ fn rat_sort_by_key<T: Clone, K: PartialOrd>(
     xs: &mut Vec<T>,
     key: &RatFn<(T,), K>,
     reverse: bool,
+    may_be_odd: bool,
     order: Option<&mut RatOrder>,
 ) {
-    rat_ok(rat_sort_by_key_or(xs, key, reverse, order))
+    rat_ok(rat_sort_by_key_or(xs, key, reverse, may_be_odd, order))
 }
 
 /// Leaves `xs` as it was if `key` or a comparison raises an exception.
@@ -1926,6 +2003,7 @@ fn rat_sort_by_key_or<T: Clone, K: PartialOrd>(
     xs: &mut Vec<T>,
     key: &RatFn<(T,), K>,
     reverse: bool,
+    may_be_odd: bool,
     order: Option<&mut RatOrder>,
 ) -> Result<(), RatPayload> {
     let mut keys = Vec::with_capacity(xs.len());
@@ -1933,8 +2011,8 @@ fn rat_sort_by_key_or<T: Clone, K: PartialOrd>(
         // It needs no copies of the items.
         let mut items: Vec<(T,)> = std::mem::take(xs).into_iter().map(|x| (x,)).collect();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            for (i, x) in items.iter_mut().enumerate() {
-                keys.push((key.call_or(x)?, i));
+            for x in &mut items {
+                keys.push(key.call_or(x)?);
             }
             Ok(())
         }));
@@ -1944,17 +2022,22 @@ fn rat_sort_by_key_or<T: Clone, K: PartialOrd>(
             Err(panic) => std::panic::resume_unwind(panic),
         }
     } else {
-        for (i, x) in xs.iter().enumerate() {
-            keys.push((key.call_or(&mut (x.clone(),))?, i));
+        for x in xs.iter() {
+            keys.push(key.call_or(&mut (x.clone(),))?);
         }
     }
-    let compare = |a: &K, b: &K| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal);
-    if reverse {
-        keys.sort_by(|a, b| compare(&b.0, &a.0));
+    let moved = if rat_has_total_order(&keys, may_be_odd) {
+        let mut keys: Vec<(K, usize)> = keys.into_iter().zip(0..).collect();
+        let compare = |a: &K, b: &K| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal);
+        if reverse {
+            keys.sort_by(|a, b| compare(&b.0, &a.0));
+        } else {
+            keys.sort_by(|a, b| compare(&a.0, &b.0));
+        }
+        keys.into_iter().map(|(_, i)| i).collect()
     } else {
-        keys.sort_by(|a, b| compare(&a.0, &b.0));
-    }
-    let moved: Vec<usize> = keys.into_iter().map(|(_, i)| i).collect();
+        rat_merge_sort(&keys, reverse)
+    };
     rat_reorder(xs, &moved, order);
     Ok(())
 }

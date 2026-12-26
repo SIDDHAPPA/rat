@@ -599,9 +599,9 @@ impl<'a> Finder<'_, 'a> {
                     };
                     let is_known = match name.as_str() {
                         "append" | "reverse" | "clear" => true,
-                        // A key can fail, and so can comparing objects, or floats with a NaN.
+                        // A key can fail, and so can comparing objects.
                         "sort" => {
-                            matches!(*item, Type::Int | Type::Bool | Type::Str)
+                            matches!(*item, Type::Int | Type::Float | Type::Bool | Type::Str)
                                 && args.iter().all(|a| a.name.as_deref() == Some("reverse"))
                         }
                         _ => false,

@@ -2077,6 +2077,26 @@ impl<'a> Codegen<'a> {
         (*call == call_id).then(|| format!("{}.as_mut()", order))
     }
 
+    /// Can sorting the list type `list` compare values whose order may contradict itself, other
+    /// than NaNs? Classes can, with their own `__lt__`. `args` are those of the sort.
+    fn may_order_oddly(&self, list: &Type, args: &[CallArg]) -> bool {
+        fn is_odd(ty: &Type) -> bool {
+            match ty {
+                Type::Int | Type::Float | Type::Bool | Type::Str | Type::None => false,
+                Type::List(t) | Type::Optional(t) => is_odd(t),
+                Type::Tuple(items) => items.iter().any(is_odd),
+                _ => true,
+            }
+        }
+        match args.iter().find(|a| a.name.as_deref() == Some("key")) {
+            Some(key) => match self.node_type(&key.value) {
+                Type::Fn(_, result) => is_odd(&result),
+                _ => true,
+            },
+            None => is_odd(list),
+        }
+    }
+
     /// Does the lambda with this body surely leave what it is given as it is?
     fn only_reads(&self, body: &Expr) -> bool {
         let mut ok = !self.has_changing_operators();
@@ -2453,15 +2473,16 @@ impl<'a> Codegen<'a> {
                     };
                     let list = self.emit_mut_ref(recv, ctx);
                     let reverse = arg("reverse").unwrap_or("false".to_string());
+                    let odd = self.may_order_oddly(&rt, args);
                     match arg("key") {
                         Some(key) => {
                             let order = self.noted_order(call_id).unwrap_or("None".to_string());
-                            let args = format!("{}, &{}, {}, {}", list, key, reverse, order);
+                            let args = format!("{}, &{}, {}, {}, {}", list, key, reverse, odd, order);
                             self.emit_checked(call_id, "rat_sort_by_key", &args)
                         }
                         None => match self.noted_order(call_id) {
-                            Some(order) => format!("rat_sort_list_noted({}, {}, {})", list, reverse, order),
-                            None => format!("rat_sort_list({}, {})", list, reverse),
+                            Some(order) => format!("rat_sort_list_noted({}, {}, {}, {})", list, reverse, odd, order),
+                            None => format!("rat_sort_list({}, {}, {})", list, reverse, odd),
                         },
                     }
                 }
@@ -2939,11 +2960,12 @@ impl<'a> Codegen<'a> {
                     lets.push_str(&format!("let __rat_{} = {}; ", name, v));
                 }
                 let reverse = if param(2).is_some() { "__rat_reverse" } else { "false" };
+                let odd = self.may_order_oddly(result, args);
                 let sort = if param(1).is_some() {
-                    let args = format!("&mut __rat_items, &__rat_key, {}, None", reverse);
+                    let args = format!("&mut __rat_items, &__rat_key, {}, {}, None", reverse, odd);
                     self.emit_checked(call_id, "rat_sort_by_key", &args)
                 } else {
-                    format!("rat_sort_list(&mut __rat_items, {})", reverse)
+                    format!("rat_sort_list(&mut __rat_items, {}, {})", reverse, odd)
                 };
                 format!("{{ {}{}; __rat_items }}", lets, sort)
             }
