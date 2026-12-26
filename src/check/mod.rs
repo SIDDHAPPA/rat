@@ -2,6 +2,7 @@ pub mod assign;
 pub mod builtins;
 pub mod infer;
 pub mod modes;
+pub mod moves;
 
 use crate::ast::{Expr, NodeId, Program};
 use crate::diagnostics::Diagnostic;
@@ -111,6 +112,7 @@ pub struct Typed {
     pub call_info: HashMap<NodeId, CallInfo>,
     pub attr_info: HashMap<NodeId, AttrKind>,
     pub narrowed: HashSet<NodeId>,
+    pub moved_nodes: HashSet<NodeId>,
     pub user_exceptions: Vec<(String, String)>,
     pub dyn_classes: HashSet<String>,
     pub class_descendants: HashMap<String, Vec<String>>,
@@ -137,6 +139,7 @@ impl Typed {
 pub fn check(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
     let mut typed = infer::infer_program(program)?;
     modes::analyze_modes(program, &mut typed);
+    moves::analyze_moves(program, &mut typed);
 
     // Definite assignment checks for every function, method, and top-level script.
     let mut diags = Vec::new();

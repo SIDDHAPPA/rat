@@ -48,6 +48,7 @@ pub fn infer_program(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
             call_info: HashMap::new(),
             attr_info: HashMap::new(),
             narrowed: HashSet::new(),
+            moved_nodes: HashSet::new(),
             user_exceptions: Vec::new(),
             dyn_classes: HashSet::new(),
             class_descendants: HashMap::new(),

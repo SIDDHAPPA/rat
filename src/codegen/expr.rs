@@ -367,6 +367,8 @@ impl<'a> Codegen<'a> {
                         }
                     }
                     format!("({}).clone()", p)
+                } else if self.typed.moved_nodes.contains(&expr.id) {
+                    p
                 } else if !ty.is_copy() {
                     format!("({}).clone()", p)
                 } else {
@@ -394,6 +396,8 @@ impl<'a> Codegen<'a> {
                 let p = self.emit_place(expr, ctx);
                 if vt == Type::Str {
                     // rat_str_at already returns owned String.
+                    p
+                } else if self.typed.moved_nodes.contains(&expr.id) {
                     p
                 } else if !ty.is_copy() {
                     format!("({}).clone()", p)

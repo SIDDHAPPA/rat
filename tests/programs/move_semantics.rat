@@ -1,0 +1,20 @@
+def make_moved() -> list[int]:
+    xs = [1, 2, 3]
+    ys = xs
+    return ys
+
+def build_items() -> list[str]:
+    out: list[str] = []
+    for i in range(3):
+        s = f"item {i}"
+        out.append(s)
+    return out
+
+def main():
+    print(make_moved())
+    print(build_items())
+    # Value semantics preserved when original variable is still used later:
+    a = [10, 20]
+    b = a
+    b.append(30)
+    print(a, b)
