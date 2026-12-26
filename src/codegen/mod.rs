@@ -44,6 +44,8 @@ pub struct Codegen<'a> {
     /// A variable that is still needed after an exception, so it isn't moved in a way that Rust
     /// can see.
     pub kept_var: Option<String>,
+    /// Parameters whose values were moved into fields, and the places of those fields.
+    pub stored_params: HashMap<String, String>,
     /// The fields of `self` that methods read.
     pub self_reads: HashMap<String, Option<HashSet<String>>>,
     /// Working out a constant doesn't change which line the program is at.
@@ -155,6 +157,7 @@ pub fn generate_with_mode(
         version: None,
         lent_raw: None,
         kept_var: None,
+        stored_params: HashMap::new(),
         self_reads: HashMap::new(),
         in_constant: false,
         boxed_classes: find_boxed_classes(typed),
@@ -1338,49 +1341,11 @@ impl<'a> Codegen<'a> {
             if cinfo.has_init {
                 let init_key = format!("{}::__init__", c.name);
                 let init_sig = self.typed.func_sigs.get(&init_key).unwrap();
-                let mut param_list = Vec::new();
-                let mut arg_list = Vec::new();
-                for (i, p) in init_sig.params.iter().enumerate() {
-                    let mode = init_sig.param_modes.get(i).copied().unwrap_or(ParamMode::Owned);
-                    let rname = escape_rust_ident(&p.name);
-                    let rty = self.rt(&p.ty);
-                    let p_str = match mode {
-                        ParamMode::Owned => format!("{}: {}", rname, rty),
-                        ParamMode::Borrow => format!("{}: &{}", rname, rty),
-                        ParamMode::BorrowMut => format!("{}: &mut {}", rname, rty),
-                    };
-                    param_list.push(p_str);
-                    arg_list.push(rname);
-                }
-                self.line(&format!(
-                    "fn __rat_new({}) -> Self {{",
-                    param_list.join(", ")
-                ));
-                self.indent += 1;
-                self.line("let mut __rat_obj = Self::default();");
-                self.line(&format!(
-                    "__rat_obj.__init__({});",
-                    arg_list.join(", ")
-                ));
-                self.line("__rat_obj");
-                self.indent -= 1;
-                self.line("}");
-                if self.raising.fns.contains(&init_key) {
-                    self.line(&format!(
-                        "fn __rat_new{}({}) -> Result<Self, RatPayload> {{",
-                        RETURNS_ERR,
-                        param_list.join(", ")
-                    ));
-                    self.indent += 1;
-                    self.line("let mut __rat_obj = Self::default();");
-                    self.line(&format!(
-                        "__rat_obj.__init__{}({})?;",
-                        RETURNS_ERR,
-                        arg_list.join(", ")
-                    ));
-                    self.line("Ok(__rat_obj)");
-                    self.indent -= 1;
-                    self.line("}");
+                self.emit_new(&init_key, init_sig, None);
+                for param in 0..init_sig.params.len() {
+                    if self.giving.versions.contains_key(&(init_key.clone(), param)) {
+                        self.emit_new(&init_key, init_sig, Some(param));
+                    }
                 }
             }
             self.indent -= 1;
@@ -1388,9 +1353,49 @@ impl<'a> Codegen<'a> {
         }
     }
 
+    /// Emits the functions that make an object with `__init__`, or with its version for the
+    /// parameter `lent`.
+    fn emit_new(&mut self, key: &str, sig: &FuncSig, lent: Option<usize>) {
+        let mut params = Vec::new();
+        let mut args = Vec::new();
+        for (i, p) in sig.params.iter().enumerate() {
+            let rname = escape_rust_ident(&p.name);
+            let by = match sig.param_modes.get(i) {
+                Some(ParamMode::Borrow) => "&",
+                Some(ParamMode::BorrowMut) => "&mut ",
+                _ if lent == Some(i) => "&mut ",
+                _ => "",
+            };
+            params.push(format!("{}: {}{}", rname, by, self.rt(&p.ty)));
+            args.push(rname);
+        }
+        let version = lent.map(version_suffix).unwrap_or_default();
+        let (params, args) = (params.join(", "), args.join(", "));
+        self.line(&format!("fn __rat_new{}({}) -> Self {{", version, params));
+        self.line("    let mut __rat_obj = Self::default();");
+        self.line(&format!("    __rat_obj.__init__{}({});", version, args));
+        self.line("    __rat_obj");
+        self.line("}");
+        if self.raising.fns.contains(key) {
+            self.line(&format!(
+                "fn __rat_new{}{}({}) -> Result<Self, RatPayload> {{",
+                version, RETURNS_ERR, params
+            ));
+            self.line("    let mut __rat_obj = Self::default();");
+            self.line(&format!("    __rat_obj.__init__{}{}({})?;", version, RETURNS_ERR, args));
+            self.line("    Ok(__rat_obj)");
+            self.line("}");
+        }
+    }
+
     fn emit_func(&mut self, f: &FnDef, sig_key: &str, class_name: Option<&str>) {
         let sig = self.typed.func_sigs.get(sig_key).unwrap();
-        let ctx = FnCtx::from_sig(sig);
+        let mut ctx = FnCtx::from_sig(sig);
+        let lent = self.version.as_ref().map(|(_, param)| *param);
+        if let Some(param) = lent {
+            ctx.param_modes.insert(sig.params[param].name.clone(), ParamMode::BorrowMut);
+        }
+        self.stored_params.clear();
         let needs_stack_check = self.typed.recursive_fns.contains(sig_key);
         self.tmp_counter = 0;
         self.last_loc = ("", 0);
@@ -1409,6 +1414,7 @@ impl<'a> Codegen<'a> {
             let rname = escape_rust_ident(&p.name);
             let rty = self.rt(&p.ty);
             match mode {
+                _ if lent == Some(i) => params.push(format!("mut {}: &mut {}", rname, rty)),
                 ParamMode::Owned => params.push(format!("mut {}: {}", rname, rty)),
                 ParamMode::Borrow => params.push(format!("mut {}: &{}", rname, rty)),
                 ParamMode::BorrowMut if sig.is_async => {
@@ -1505,6 +1511,7 @@ impl<'a> Codegen<'a> {
         self.indent -= 1;
         self.line("}");
         self.rebound_params.clear();
+        self.stored_params.clear();
         if self.raising.fns.contains(sig_key) && !self.returns_err {
             self.returns_err = true;
             self.emit_func(f, sig_key, class_name);

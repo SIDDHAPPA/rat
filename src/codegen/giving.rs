@@ -17,6 +17,7 @@
 
 use crate::ast::*;
 use crate::check::changes::{field_path, is_inside};
+use crate::check::modes::is_init;
 use crate::check::{AttrKind, CallKind, ParamMode};
 use crate::codegen::Codegen;
 use crate::types::Type;
@@ -35,6 +36,8 @@ pub struct Moves {
     /// Statements `x.right = y` that move `y`, but give it back if there is an exception later.
     /// Holds both places.
     pub put_back: HashMap<NodeId, (Expr, Expr)>,
+    /// Statements `self.next = next` after which `next` is read from `self.next`.
+    pub stored: HashMap<NodeId, (String, Expr)>,
 }
 
 #[derive(Default)]
@@ -55,6 +58,21 @@ struct Finder<'c, 'a> {
     /// was moved before the exception.
     caught: HashSet<String>,
     found: Giving,
+}
+
+/// Where an `__init__` stores a parameter.
+struct Store<'a> {
+    stmt: &'a Stmt,
+    /// The field that has the value after `stmt`.
+    field: &'a Expr,
+    value: &'a Expr,
+    /// The call of another `__init__` that stores it, and the version of that to lend it to.
+    lent: Option<(NodeId, Version)>,
+    rest: &'a [Stmt],
+}
+
+pub fn is_init_key(key: &str) -> bool {
+    key.split_once("::").is_some_and(|(_, method)| is_init(method))
 }
 
 /// A parameter that is looked at.
@@ -249,6 +267,10 @@ pub fn find_giving<'a>(cg: &Codegen<'a>, program: &'a Program) -> Giving {
         .collect();
     let bodies: Vec<(String, &FnDef)> = fns.iter().map(|(k, f)| (k.clone(), *f)).collect();
     let mut finder = Finder { cg, fns, caught: find_caught(cg, program), found: Giving::default() };
+    let inits: Vec<String> = finder.fns.keys().filter(|k| is_init_key(k)).cloned().collect();
+    for key in inits {
+        finder.stored_params(&key);
+    }
     finder.block(&script, None, false, false);
     for (key, f) in bodies {
         let body: Vec<&Stmt> = f.body.iter().collect();
@@ -274,7 +296,10 @@ impl<'a> Finder<'_, 'a> {
                     let is_target = |p: &str| Some(p) == path.as_deref();
                     if let Some(part) = self.constructor_part(value, &is_target, caught) {
                         self.found.everywhere.taken.insert(part);
-                    } else if let Some(p) = self.given_param(value, &is_target) {
+                    } else if let Some(p) = self
+                        .given_param(value, &is_target)
+                        .or_else(|| self.lent_to_constructor(value, &is_target))
+                    {
                         self.found.everywhere.calls.insert(value.id, p);
                     }
                 }
@@ -502,6 +527,159 @@ impl<'a> Finder<'_, 'a> {
         self.has_version(&key, pi).then_some(pi)
     }
 
+    /// The statement `self.next = next` of an `__init__` that can move its parameter `next` into
+    /// the object. Later reads of `next` can read `self.next`.
+    fn storing(&self, key: &str, param: &str) -> Option<Store<'a>> {
+        let typed = self.cg.typed;
+        let class = typed.classes.get(key.split("::").next()?)?;
+        let body = &self.fns.get(key)?.body;
+        if !class.type_params.is_empty() {
+            return None;
+        }
+        let find = |s: &'a Stmt| match &s.kind {
+            StmtKind::Assign { target, value, .. } => {
+                let fits = matches!(&value.kind, ExprKind::Name(n) if n == param)
+                    && matches!(&target.kind, ExprKind::Attr { value, .. }
+                        if matches!(&value.kind, ExprKind::Name(n) if n == "self"))
+                    && self.can_take(target)
+                    && self.can_take(value)
+                    && self.cg.declared_type(target) == self.cg.declared_type(value);
+                fits.then_some((target, value, None))
+            }
+            // `super().__init__(next)` stores it.
+            StmtKind::Expr(call) => {
+                let ExprKind::Call { args, .. } = &call.kind else {
+                    return None;
+                };
+                let info = typed.call_info.get(&call.id)?;
+                let CallKind::ClassMethod { class_name, method } = &info.kind else {
+                    return None;
+                };
+                let callee = format!("{}::{}", class_name, method);
+                if !is_init(method) || args.iter().filter(|a| reads(&a.value, param)).count() != 1 {
+                    return None;
+                }
+                let is_param = |a: &CallArg| matches!(&a.value.kind, ExprKind::Name(n) if n == param);
+                let at = args.iter().position(is_param)?;
+                let pi = info.arg_map.iter().position(|ai| *ai == Some(at))?;
+                let sig = typed.func_sigs.get(&callee)?;
+                let value = &args[at].value;
+                let fits = sig.param_modes[pi] == ParamMode::Owned
+                    && self.can_take(value)
+                    && self.cg.declared_type(value) == sig.params[pi].ty;
+                let inner = self.storing(&callee, &sig.params[pi].name).filter(|_| fits)?;
+                Some((inner.field, value, Some((call.id, (callee, pi)))))
+            }
+            _ => None,
+        };
+        let (at, (target, value, lent)) = body.iter().enumerate().find_map(|(i, s)| Some((i, find(s)?)))?;
+        let rest = &body[at + 1..];
+        let (_, field) = access(target)?;
+        // A new value for the parameter is not the one that was stored.
+        let binds = |s: &Stmt| match &s.kind {
+            StmtKind::Assign { target, .. } | StmtKind::AugAssign { target, .. } => {
+                let mut found = false;
+                target.walk(&mut |e| found |= matches!(&e.kind, ExprKind::Name(n) if n == param));
+                found
+            }
+            StmtKind::For { target: ForTarget::Name(n, _, _), .. } => n == param,
+            StmtKind::For { target: ForTarget::Tuple(items), .. } => items.iter().any(|(n, _, _)| n == param),
+            StmtKind::Try { .. } | StmtKind::With { .. } | StmtKind::Match { .. } => true,
+            _ => false,
+        };
+        let mut is_shared = false;
+        walk_stmts(rest, &mut |e| {
+            is_shared |= match &e.kind {
+                ExprKind::Lambda { .. } => reads(e, param),
+                // The call may borrow all of `self`.
+                ExprKind::Call { callee, args } => {
+                    reads(callee, "self") && args.iter().any(|a| reads(&a.value, param))
+                }
+                _ => false,
+            }
+        });
+        let ok = !any_stmt(body, &binds)
+            && !is_shared
+            && !self.may_change(rest, "self", field?, &mut HashSet::new());
+        ok.then_some(Store { stmt: &body[at], field: target, value, lent, rest })
+    }
+
+    /// Finds parameters of `__init__` that are stored and then read again.
+    fn stored_params(&mut self, key: &str) {
+        let Some(sig) = self.cg.typed.func_sigs.get(key) else {
+            return;
+        };
+        for (p, mode) in sig.params.iter().zip(&sig.param_modes) {
+            if *mode != ParamMode::Owned {
+                continue;
+            }
+            if let Some(s) = self.storing(key, &p.name).filter(|s| stmts_read(s.rest, &p.name)) {
+                self.found.everywhere.taken.insert(s.value.id);
+                self.found.everywhere.stored.insert(s.stmt.id, (p.name.clone(), s.field.clone()));
+            }
+        }
+    }
+
+    /// `Node(v, self.head)` where `__init__` can raise an exception: finds the parameter that can
+    /// be lent. The version of `__init__` for it gives the value back after an exception.
+    fn lent_to_constructor(&mut self, call: &Expr, matches: &dyn Fn(&str) -> bool) -> Option<usize> {
+        let ExprKind::Call { args, .. } = &call.kind else {
+            return None;
+        };
+        let typed = self.cg.typed;
+        let info = typed.call_info.get(&call.id)?;
+        let CallKind::ClassInit(class) = &info.kind else {
+            return None;
+        };
+        let key = format!("{}::__init__", class);
+        let sig = typed.func_sigs.get(&key)?;
+        let at = args.iter().position(|a| field_path(&a.value).is_some_and(|p| matches(&p)))?;
+        let pi = info.arg_map.iter().position(|ai| *ai == Some(at))?;
+        let arg = &args[at].value;
+        let path = field_path(arg)?;
+        let is_apart = info.arg_map.iter().zip(&sig.param_modes).all(|(ai, mode)| match ai {
+            Some(ai) if *ai != at => {
+                let other = &args[*ai].value;
+                !touches(other, &path) && (*mode == ParamMode::Owned || !reads(other, root_of(&path)))
+            }
+            _ => true,
+        });
+        let ty = &sig.params[pi].ty;
+        if !is_apart
+            || sig.param_modes[pi] != ParamMode::Owned
+            || !self.can_take(arg)
+            || (self.cg.declared_type(arg) != *ty && self.cg.node_type(arg) != *ty)
+        {
+            return None;
+        }
+        self.lend_to_init((key, pi))?;
+        Some(pi)
+    }
+
+    /// Adds the version of an `__init__` that gives a parameter back after an exception.
+    fn lend_to_init(&mut self, version: Version) -> Option<()> {
+        if self.found.versions.contains_key(&version) {
+            return Some(());
+        }
+        let (key, pi) = &version;
+        let store = self.storing(key, &self.cg.typed.func_sigs.get(key)?.params[*pi].name)?;
+        let mut moves = Moves::default();
+        match store.lent {
+            Some((call, callee)) => {
+                moves.calls.insert(call, callee.1);
+                self.lend_to_init(callee)?;
+            }
+            None => {
+                moves.taken.insert(store.value.id);
+            }
+        }
+        if !store.rest.is_empty() {
+            moves.put_back.insert(store.stmt.id, (store.field.clone(), store.value.clone()));
+        }
+        self.found.versions.insert(version, moves);
+        Some(())
+    }
+
     /// Looks for what the version of `key` for the parameter `pi` can move.
     fn has_version(&mut self, key: &str, pi: usize) -> bool {
         let version = (key.to_string(), pi);
@@ -584,7 +762,10 @@ impl<'a> Finder<'_, 'a> {
             }
         } else if let Some(part) = self.constructor_part(value, &is_part, param.caught) {
             moves.taken.insert(part);
-        } else if let Some(p) = self.given_param(value, &is_part) {
+        } else if let Some(p) = self
+            .given_param(value, &is_part)
+            .or_else(|| self.lent_to_constructor(value, &is_part))
+        {
             moves.calls.insert(value.id, p);
         }
     }
@@ -715,7 +896,7 @@ impl<'a> Finder<'_, 'a> {
         ];
         self.cg.typed.func_sigs.iter().any(|(key, sig)| {
             let method = key.split_once("::").map_or("", |(_, m)| m);
-            let is_operator = method.starts_with("__") && method.ends_with("__") && !known.contains(&method);
+            let is_operator = method.starts_with("__") && !method.starts_with("__rat_") && method.ends_with("__") && !known.contains(&method);
             is_operator && (sig.self_mut || sig.param_modes.contains(&ParamMode::BorrowMut))
         })
     }
@@ -739,6 +920,11 @@ impl Codegen<'_> {
     /// If `s` moves a value that has to be given back after an exception, gives both places.
     pub fn put_back(&self, s: &Stmt) -> Option<(Expr, Expr)> {
         self.version_moves()?.put_back.get(&s.id).cloned()
+    }
+
+    /// If `s` stores a parameter that is read from the field after it, gives both.
+    pub fn stored(&self, s: &Stmt) -> Option<(String, Expr)> {
+        self.giving.everywhere.stored.get(&s.id).cloned()
     }
 
     fn version_moves(&self) -> Option<&Moves> {

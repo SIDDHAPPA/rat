@@ -90,12 +90,30 @@ pub fn analyze_modes(program: &Program, typed: &mut Typed) {
             }
 
             // `self.next = next` in `__init__` keeps the value, so a new one needn't be copied.
+            // So does `super().__init__(next)`.
+            let is_name = |e: &Expr, name: &str| matches!(&e.kind, ExprKind::Name(n) if n == name);
             let is_kept = |name: &str| {
-                fdef.name == "__init__"
+                is_init(&fdef.name)
                     && fdef.body.iter().any(|s| match &s.kind {
+                        StmtKind::Expr(Expr { id, kind: ExprKind::Call { args, .. }, .. }) => {
+                            let Some(info) = typed.call_info.get(id) else {
+                                return false;
+                            };
+                            let CallKind::ClassMethod { class_name, method } = &info.kind else {
+                                return false;
+                            };
+                            let callee = snapshot_sigs.get(&format!("{}::{}", class_name, method));
+                            is_init(method)
+                                && callee.is_some_and(|c| {
+                                    c.param_modes.iter().zip(&info.arg_map).any(|(mode, ai)| {
+                                        *mode == ParamMode::Owned
+                                            && ai.is_some_and(|ai| is_name(&args[ai].value, name))
+                                    })
+                                })
+                        }
                         StmtKind::Assign { target, value, .. } => {
                             matches!(target.kind, ExprKind::Attr { .. })
-                                && matches!(&value.kind, ExprKind::Name(n) if n == name)
+                                && is_name(value, name)
                         }
                         _ => false,
                     })
@@ -258,6 +276,11 @@ pub fn analyze_modes(program: &Program, typed: &mut Typed) {
         let modes = sig.params.iter().zip(&sig.param_modes);
         names.retain(|n| modes.clone().any(|(p, m)| p.name == *n && *m == ParamMode::BorrowMut));
     }
+}
+
+/// Is this `__init__`, or the copy of it that `super().__init__()` calls?
+pub fn is_init(method: &str) -> bool {
+    method == "__init__" || method.starts_with("__rat_super_") && method.ends_with("___init__")
 }
 
 fn merge_mode(a: ParamMode, b: ParamMode) -> ParamMode {

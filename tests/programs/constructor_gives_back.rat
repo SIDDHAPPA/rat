@@ -1,0 +1,198 @@
+# A constructor that fails gives back the list or tree that it was given.
+class Node:
+    val: int
+    next: Node | None
+    size: int
+    tags: list[int]
+
+    def __init__(self, val: int, next: Node | None = None):
+        if val == 13:
+            raise ValueError("unlucky")
+        self.tags = [val]
+        self.next = next
+        self.val = val
+        self.size = 1 if next is None else next.size + 1
+        self.check(val)
+        if next is not None and next.val == val:
+            self.val = -1
+            raise ValueError(f"twice {val}, size {self.size}")
+
+    def check(self, v: int):
+        self.tags.append(v)
+        if v < 0:
+            raise ValueError("negative")
+
+
+class Early:
+    val: int
+    next: Early | None
+
+    def __init__(self, val: int, next: Early | None):
+        self.val = val
+        self.next = next
+        if val == 2:
+            return
+        self.val = 10 // (val - 3)
+
+
+class Changer:
+    val: int
+    next: Changer | None
+
+    def __init__(self, val: int, next: Changer | None):
+        self.next = next
+        if self.next is not None:
+            self.next.val += 100
+        if val == 4:
+            raise ValueError("changed")
+        self.val = val
+
+
+class Again:
+    first: list[int]
+    second: list[int]
+
+    def __init__(self, xs: list[int], limit: int):
+        self.first = xs
+        self.second = xs
+        self.second.append(len(xs))
+        if len(xs) > limit:
+            raise ValueError(f"too long {xs}")
+
+
+class Pet:
+    name: str
+    friend: Pet | None
+
+    def __init__(self, name: str, friend: Pet | None):
+        self.friend = friend
+        self.name = name
+        if len(name) > 4:
+            raise ValueError(name)
+
+
+class Dog(Pet):
+    age: int
+
+    def __init__(self, name: str, friend: Pet | None, age: int):
+        super().__init__(name, friend)
+        self.age = 10 // age
+
+
+class Puppy(Dog):
+    toys: list[str]
+
+    def __init__(self, name: str, friend: Pet | None, toys: list[str]):
+        super().__init__(name, friend, 5)
+        self.toys = toys
+        if friend is not None:
+            self.name = name + friend.name
+        if len(toys) == 2:
+            raise ValueError(f"toys {toys}")
+
+
+class Tree:
+    key: int
+    left: Tree | None
+    right: Tree | None
+
+    def __init__(self, key: int, left: Tree | None, right: Tree | None):
+        self.left = left
+        self.right = right
+        if key % 4 == 0:
+            raise ValueError(f"key {key}")
+        self.key = key
+
+
+class Home:
+    head: Node | None = None
+    early: Early | None = None
+    changer: Changer | None = None
+    again: Again | None = None
+    pet: Pet | None = None
+    tree: Tree | None = None
+    count: int = 0
+
+    def push(self, v: int):
+        self.head = Node(v, self.head)
+        self.count += 1
+
+    def push_late(self, v: int):
+        self.head = Node(next=self.head, val=10 // v + self.count)
+
+    def push_all(self, v: int):
+        self.early = Early(v, self.early)
+        self.changer = Changer(v, self.changer)
+
+    def adopt(self, name: str, age: int):
+        self.pet = Pet(name, self.pet)
+        self.pet = Dog(name, self.pet, age)
+
+    def litter(self, v: int):
+        self.pet = Puppy("p", self.pet, ["t"] * (v % 3))
+
+    def grow(self, k: int):
+        if k % 2 == 0:
+            self.tree = Tree(k, self.tree, None)
+        else:
+            self.tree = Tree(k, None, self.tree)
+
+
+def add(node: Node | None, v: int) -> Node:
+    if node is None:
+        return Node(v)
+    if node.val < v:
+        return Node(v, node)
+    node.next = add(node.next, v)
+    return node
+
+
+
+h = Home()
+for v in [1, 2, 13, 2, -1, 3, 4, 4, 0, 5]:
+    try:
+        h.push(v)
+    except ValueError as e:
+        print("error:", e)
+    try:
+        h.push_late(v)
+    except (ValueError, ZeroDivisionError) as e:
+        print("error:", e)
+    try:
+        h.push_all(v)
+    except (ValueError, ZeroDivisionError) as e:
+        print("error:", e)
+    try:
+        h.adopt("cat" + "s" * (v % 3), v)
+    except (ValueError, ZeroDivisionError) as e:
+        print("error:", e)
+    try:
+        h.litter(v)
+    except ValueError as e:
+        print("error:", e)
+    try:
+        h.grow(v)
+    except ValueError as e:
+        print("error:", e)
+    try:
+        h.head = add(h.head, v)
+    except ValueError as e:
+        print("error:", e)
+    print(h)
+
+xs = [5]
+for i in range(4):
+    try:
+        a = Again(xs, 2)
+        print(a.first, a.second, xs)
+        xs = a.second
+    except ValueError as e:
+        print("error:", e, xs)
+
+local: Node | None = None
+for v in [1, 1, 2, 13, 3]:
+    try:
+        local = Node(v, local)
+    except ValueError as e:
+        print("error:", e)
+    print(local)

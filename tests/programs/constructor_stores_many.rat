@@ -1,0 +1,81 @@
+# Stored parameters are read again after `__init__` moved them into fields.
+class P:
+    a: list[int]
+    b: P | None
+    c: dict[str, int]
+    d: P | None
+    n: int
+    t: str
+
+    def __init__(self, a: list[int], b: P | None, c: dict[str, int], d: P | None, k: int):
+        self.n = len(a)
+        self.a = a
+        self.b = b
+        self.c = c
+        self.d = d
+        self.t = f"{a} {len(c)} {'x' if b is None else 'y'}"
+        for x in a:
+            self.n += x
+        self.n += sum([x * 2 for x in a if x in a])
+        other = a
+        other.append(k)
+        self.n += len(other) + total(a) + size(b) + size(d)
+        for key in c:
+            self.n += c[key]
+        if b is None:
+            if k == 2:
+                raise ValueError("no b")
+            return
+        self.t += str(b.n) + str(b.a)
+        z = b
+        z.n = 7
+        if d is not None and d.n > 0 and k == 3:
+            raise ValueError(f"d {d.n} {b.n} {z.n}")
+
+def total(xs: list[int]) -> int:
+    return sum(xs)
+
+def size(p: P | None) -> int:
+    return 0 if p is None else 1 + size(p.b) + size(p.d)
+
+class Two:
+    x: list[int]
+    y: list[int]
+    def __init__(self, x: list[int], y: list[int], swap: bool):
+        self.x = x
+        self.y = y
+        if swap:
+            self.x = y
+            self.y = x
+        x2 = x
+        if len(x) + len(y) + len(x2) > 9:
+            raise ValueError(f"{x} {y}")
+
+class H:
+    p: P | None = None
+    q: P | None = None
+    xs: list[int]
+    ys: list[int]
+    def go(self, k: int):
+        self.p = P([k, 1], self.p, {"a": k}, self.q, k)
+    def back(self, k: int):
+        self.q = P(self.xs, self.q, {}, None, k)
+    def grow(self, k: int):
+        t = Two(self.xs, self.ys, k % 2 == 0)
+        self.xs = t.x
+        self.ys = Two(t.y, self.ys, False).x
+        self.xs.append(k)
+
+h = H(None, None, [1], [2])
+for k in [1, 2, 3, 2, 4, 3, 5]:
+    for i in range(3):
+        try:
+            if i == 0:
+                h.go(k)
+            elif i == 1:
+                h.back(k)
+            else:
+                h.grow(k)
+        except ValueError as e:
+            print("error:", e)
+        print(h)

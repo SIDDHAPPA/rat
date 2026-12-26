@@ -14,6 +14,9 @@ impl<'a> Codegen<'a> {
         if name == "self" && ctx.has_self {
             return "(*self)".to_string();
         }
+        if let Some(field) = self.stored_params.get(name) {
+            return field.clone();
+        }
         match ctx.param_modes.get(name) {
             Some(ParamMode::Borrow | ParamMode::BorrowMut) => format!("(*{})", rname),
             _ => rname,
@@ -631,9 +634,10 @@ impl<'a> Codegen<'a> {
                     return format!("{}::from((*self).clone())", e);
                 }
                 let p = self.emit_place_name(n, ctx);
-                let is_moved = self.typed.moved_nodes.contains(&expr.id);
+                let is_stored = self.stored_params.contains_key(n);
+                let is_moved = self.typed.moved_nodes.contains(&expr.id) && !is_stored;
                 if is_moved || self.is_taken(expr) {
-                    let v = if is_moved && self.kept_var.as_ref() != Some(n) { p } else { format!("std::mem::take(&mut {})", p) };
+                    let v = if !self.is_taken(expr) && self.kept_var.as_ref() != Some(n) { p } else { format!("std::mem::take(&mut {})", p) };
                     return match (self.typed.narrowed.contains(&expr.id), &ty) {
                         (false, _) => v,
                         (true, Type::Class(_) | Type::GenericClass(_, _)) => format!("(*({}).unwrap())", v),
@@ -1547,9 +1551,14 @@ impl<'a> Codegen<'a> {
             CallKind::ClassInit(cname) => {
                 let key = format!("{}::__init__", cname);
                 let sig = self.typed.func_sigs.get(&key).unwrap();
+                let mut modes = sig.param_modes.clone();
+                if let Some(param) = self.given_param(call_id) {
+                    modes[param] = ParamMode::BorrowMut;
+                }
+                self.lent_raw = self.given_arg(call_id, &cinfo.arg_map, args);
                 let call_args = self.emit_mapped_args(
                     &sig.params,
-                    &sig.param_modes,
+                    &modes,
                     &cinfo.arg_map,
                     args,
                     None,
@@ -1994,6 +2003,7 @@ impl<'a> Codegen<'a> {
         let key = match &self.typed.call_info.get(&call_id)?.kind {
             CallKind::UserFn(f) => f.clone(),
             CallKind::ClassMethod { class_name, method } => format!("{}::{}", class_name, method),
+            CallKind::ClassInit(class) => format!("{}::__init__", class),
             _ => return None,
         };
         (self.declared_type(arg) == self.typed.func_sigs[&key].params[param].ty).then_some(arg.id)
@@ -2012,8 +2022,11 @@ impl<'a> Codegen<'a> {
     ) -> String {
         let sig = self.typed.func_sigs.get(key).unwrap();
         self.lent_raw = self.given_arg(call_id, arg_map, args);
-        let call_args =
-            self.emit_mapped_args(&sig.params, &sig.param_modes, arg_map, args, mut_root, ctx);
+        let mut modes = sig.param_modes.clone();
+        if let Some(param) = self.given_param(call_id) {
+            modes[param] = ParamMode::BorrowMut;
+        }
+        let call_args = self.emit_mapped_args(&sig.params, &modes, arg_map, args, mut_root, ctx);
         let method = key.rsplit("::").next().unwrap_or(key);
         let callee = format!("({}).{}", recv, escape_rust_ident(method));
         self.call_or_return(call_id, key, &callee, &call_args)

@@ -2,6 +2,7 @@ use crate::ast::*;
 use crate::check::changes::{field_path, is_inside};
 use crate::check::{AttrKind, ParamMode};
 use crate::codegen::expr::{literal_index, tuple_position};
+use crate::codegen::giving::is_init_key;
 use crate::codegen::{Codegen, FnCtx, Frame};
 use crate::types::{escape_rust_ident, escape_rust_type_name, Type};
 
@@ -39,15 +40,27 @@ impl<'a> Codegen<'a> {
     pub fn emit_block(&mut self, stmts: &[Stmt], ctx: &FnCtx) {
         for (i, s) in stmts.iter().enumerate() {
             self.emit_stmt(s, ctx);
-            if let Some((from, to)) = self.put_back(s) {
-                self.emit_put_back(&from, &to, &stmts[i + 1..], ctx);
+            let put_back = self.put_back(s);
+            // Giving a parameter back needs its own place, so find that first.
+            let place = put_back.as_ref().map(|(_, to)| {
+                self.lent_raw = Some(to.id);
+                let place = self.emit_mut_ref(to, ctx);
+                self.lent_raw = None;
+                place
+            });
+            if let Some((param, field)) = self.stored(s) {
+                let place = self.emit_place(&field, ctx);
+                self.stored_params.insert(param, place);
+            }
+            if let (Some((from, to)), Some(place)) = (put_back, place) {
+                self.emit_put_back(&from, &to, &place, &stmts[i + 1..], ctx);
                 return;
             }
         }
     }
 
-    /// Runs `rest`, and copies `from` to `to` if there is an exception.
-    fn emit_put_back(&mut self, from: &Expr, to: &Expr, rest: &[Stmt], ctx: &FnCtx) {
+    /// Runs `rest`, and copies `from` to `to`, which is at `place`, if there is an exception.
+    fn emit_put_back(&mut self, from: &Expr, to: &Expr, place: &str, rest: &[Stmt], ctx: &FnCtx) {
         let result = self.fresh_tmp();
         let ret = self.rt(&ctx.ret_ty);
         self.line(&format!("let {} = rat_try(|| -> RatFlow<{}> {{", result, ret));
@@ -59,10 +72,12 @@ impl<'a> Codegen<'a> {
         self.emit_block(rest, ctx);
         self.kept_var = None;
         self.frames.pop();
+        self.line("RatFlow::Normal");
         self.indent -= 1;
         self.line("});");
         self.line(&format!("match {} {{", result));
         self.indent += 1;
+        self.line("Ok(RatFlow::Normal) => {}");
         self.line("Ok(RatFlow::Return(__rat_v)) => {");
         self.indent += 1;
         self.emit_return_val("__rat_v", false);
@@ -72,15 +87,20 @@ impl<'a> Codegen<'a> {
         self.indent += 1;
         self.lent_raw = Some(from.id);
         let source = self.emit_mut_ref(from, ctx);
-        self.lent_raw = Some(to.id);
-        let place = self.emit_mut_ref(to, ctx);
         self.lent_raw = None;
+        // Nobody gets the object of an `__init__` that failed.
+        let is_dead = self.version.as_ref().is_some_and(|(key, _)| is_init_key(key));
+        let value = if is_dead {
+            format!("std::mem::take({})", source)
+        } else {
+            format!("(*({})).clone()", source)
+        };
         if self.declared_type(from) == self.declared_type(to) {
-            self.line(&format!("let __rat_v = (*({})).clone();", source));
+            self.line(&format!("let __rat_v = {};", value));
             self.line(&format!("*({}) = __rat_v;", place));
         } else {
             let is_boxed = matches!(self.declared_type(to), Type::Class(_));
-            self.line(&format!("if let Some(__rat_v) = (*({})).clone() {{", source));
+            self.line(&format!("if let Some(__rat_v) = {} {{", value));
             self.line(&format!("    *({}) = {}__rat_v;", place, if is_boxed { "*" } else { "" }));
             self.line("}");
         }

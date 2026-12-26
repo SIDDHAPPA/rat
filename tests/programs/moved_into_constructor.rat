@@ -1,0 +1,43 @@
+# Fast only if a constructor that can fail copies nothing.
+class Item:
+    val: int
+    next: Item | None
+    size: int
+
+    def __init__(self, val: int, next: Item | None = None):
+        self.next = next
+        self.size = 1 if next is None else next.size + 1
+        if val < 0:
+            raise ValueError("negative")
+        self.val = val
+
+
+class Named(Item):
+    name: str
+
+    def __init__(self, val: int, name: str, next: Item | None):
+        super().__init__(val, next)
+        if name == "":
+            raise ValueError("no name")
+        self.name = name
+
+
+class Items:
+    head: Item | None = None
+
+    def push(self, v: int):
+        self.head = Item(v, self.head)
+        self.head = Named(v, "a" if v % 3 == 0 else "", self.head)
+
+
+items = Items()
+head: Item | None = None
+errors = 0
+for i in range(20000):
+    try:
+        items.push(-1 if i % 2 == 0 else i)
+        head = Item(i, head)
+    except ValueError:
+        errors += 1
+if items.head is not None and head is not None:
+    print(items.head.size, head.size, errors)

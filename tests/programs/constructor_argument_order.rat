@@ -1,0 +1,72 @@
+# The other arguments may change or read the value that is lent.
+class N:
+    v: int
+    next: N | None
+
+    def __init__(self, v: int, next: N | None):
+        self.next = next
+        if v % 3 == 0:
+            raise ValueError(f"bad {v}")
+        self.v = v
+
+
+class L:
+    head: N | None = None
+    n: int = 0
+
+    def bump(self) -> int:
+        self.n += 1
+        if self.head is not None:
+            self.head.v += 10
+        return self.n
+
+    def drop(self) -> int:
+        self.head = None
+        return 5
+
+    def size(self) -> int:
+        k = 0
+        cur = self.head
+        while cur is not None:
+            k += 1
+            cur = cur.next
+        return k
+
+    def a(self):
+        self.head = N(self.bump(), self.head)
+
+    def b(self):
+        self.head = N(next=self.head, v=self.bump())
+
+    def c(self):
+        self.head = N(self.size(), self.head)
+
+    def d(self):
+        self.head = N(1, N(self.size(), self.head))
+
+    def e(self):
+        self.head = N(next=self.head, v=self.drop())
+
+    def f(self):
+        self.head = N(next=self.head, v=10 // (self.n - 4))
+
+
+l = L()
+for i in range(24):
+    try:
+        if i % 6 == 0:
+            l.a()
+        elif i % 6 == 1:
+            l.b()
+        elif i % 6 == 2:
+            l.c()
+        elif i % 6 == 3:
+            l.d()
+        elif i == 16:
+            l.e()
+        else:
+            l.f()
+    except (ValueError, ZeroDivisionError) as e:
+        print("error:", e)
+    finally:
+        print(l)

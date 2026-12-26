@@ -1,0 +1,32 @@
+L(head=N(v=1, next=None), n=1)
+L(head=N(v=2, next=N(v=1, next=None)), n=2)
+L(head=N(v=2, next=N(v=2, next=N(v=1, next=None))), n=2)
+error: bad 3
+L(head=N(v=2, next=N(v=2, next=N(v=1, next=None))), n=2)
+L(head=N(v=-5, next=N(v=2, next=N(v=2, next=N(v=1, next=None)))), n=2)
+L(head=N(v=-5, next=N(v=-5, next=N(v=2, next=N(v=2, next=N(v=1, next=None))))), n=2)
+error: bad 3
+L(head=N(v=5, next=N(v=-5, next=N(v=2, next=N(v=2, next=N(v=1, next=None))))), n=3)
+L(head=N(v=4, next=N(v=5, next=N(v=-5, next=N(v=2, next=N(v=2, next=N(v=1, next=None)))))), n=4)
+error: bad 6
+L(head=N(v=4, next=N(v=5, next=N(v=-5, next=N(v=2, next=N(v=2, next=N(v=1, next=None)))))), n=4)
+error: bad 6
+L(head=N(v=4, next=N(v=5, next=N(v=-5, next=N(v=2, next=N(v=2, next=N(v=1, next=None)))))), n=4)
+error: division by zero
+L(head=N(v=4, next=N(v=5, next=N(v=-5, next=N(v=2, next=N(v=2, next=N(v=1, next=None)))))), n=4)
+error: division by zero
+L(head=N(v=4, next=N(v=5, next=N(v=-5, next=N(v=2, next=N(v=2, next=N(v=1, next=None)))))), n=4)
+L(head=N(v=5, next=N(v=14, next=N(v=5, next=N(v=-5, next=N(v=2, next=N(v=2, next=N(v=1, next=None))))))), n=5)
+error: bad 6
+L(head=N(v=15, next=N(v=14, next=N(v=5, next=N(v=-5, next=N(v=2, next=N(v=2, next=N(v=1, next=None))))))), n=6)
+L(head=N(v=7, next=N(v=15, next=N(v=14, next=N(v=5, next=N(v=-5, next=N(v=2, next=N(v=2, next=N(v=1, next=None)))))))), n=6)
+L(head=N(v=1, next=N(v=8, next=N(v=7, next=N(v=15, next=N(v=14, next=N(v=5, next=N(v=-5, next=N(v=2, next=N(v=2, next=N(v=1, next=None)))))))))), n=6)
+L(head=N(v=5, next=N(v=1, next=N(v=8, next=N(v=7, next=N(v=15, next=N(v=14, next=N(v=5, next=N(v=-5, next=N(v=2, next=N(v=2, next=N(v=1, next=None))))))))))), n=6)
+L(head=N(v=5, next=N(v=5, next=N(v=1, next=N(v=8, next=N(v=7, next=N(v=15, next=N(v=14, next=N(v=5, next=N(v=-5, next=N(v=2, next=N(v=2, next=N(v=1, next=None)))))))))))), n=6)
+L(head=N(v=7, next=N(v=15, next=N(v=5, next=N(v=1, next=N(v=8, next=N(v=7, next=N(v=15, next=N(v=14, next=N(v=5, next=N(v=-5, next=N(v=2, next=N(v=2, next=N(v=1, next=None))))))))))))), n=7)
+L(head=N(v=8, next=N(v=7, next=N(v=15, next=N(v=5, next=N(v=1, next=N(v=8, next=N(v=7, next=N(v=15, next=N(v=14, next=N(v=5, next=N(v=-5, next=N(v=2, next=N(v=2, next=N(v=1, next=None)))))))))))))), n=8)
+L(head=N(v=14, next=N(v=8, next=N(v=7, next=N(v=15, next=N(v=5, next=N(v=1, next=N(v=8, next=N(v=7, next=N(v=15, next=N(v=14, next=N(v=5, next=N(v=-5, next=N(v=2, next=N(v=2, next=N(v=1, next=None))))))))))))))), n=8)
+error: bad 15
+L(head=N(v=14, next=N(v=8, next=N(v=7, next=N(v=15, next=N(v=5, next=N(v=1, next=N(v=8, next=N(v=7, next=N(v=15, next=N(v=14, next=N(v=5, next=N(v=-5, next=N(v=2, next=N(v=2, next=N(v=1, next=None))))))))))))))), n=8)
+L(head=N(v=2, next=N(v=14, next=N(v=8, next=N(v=7, next=N(v=15, next=N(v=5, next=N(v=1, next=N(v=8, next=N(v=7, next=N(v=15, next=N(v=14, next=N(v=5, next=N(v=-5, next=N(v=2, next=N(v=2, next=N(v=1, next=None)))))))))))))))), n=8)
+L(head=N(v=2, next=N(v=2, next=N(v=14, next=N(v=8, next=N(v=7, next=N(v=15, next=N(v=5, next=N(v=1, next=N(v=8, next=N(v=7, next=N(v=15, next=N(v=14, next=N(v=5, next=N(v=-5, next=N(v=2, next=N(v=2, next=N(v=1, next=None))))))))))))))))), n=8)
