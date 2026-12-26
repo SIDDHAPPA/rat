@@ -1,0 +1,4 @@
+class V:
+    x: int
+
+print(V(1) + V(2))

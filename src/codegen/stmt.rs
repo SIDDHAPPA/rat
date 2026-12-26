@@ -569,21 +569,7 @@ impl<'a> Codegen<'a> {
         match &expr.kind {
             ExprKind::Name(n) => {
                 let p = self.emit_place_name(n, ctx);
-                if self.typed.narrowed.contains(&expr.id) {
-                    let ty = self
-                        .typed
-                        .node_types
-                        .get(&expr.id)
-                        .cloned()
-                        .unwrap_or(Type::Unknown);
-                    if matches!(ty, Type::Class(_) | Type::GenericClass(_, _)) {
-                        format!("(**({}).as_mut().unwrap())", p)
-                    } else {
-                        format!("(*({}).as_mut().unwrap())", p)
-                    }
-                } else {
-                    p
-                }
+                self.narrowed_place(expr, p, true)
             }
             ExprKind::Attr { value, name } => {
                 let is_self_base = ctx.has_self && matches!(&value.kind, ExprKind::Name(n) if n == "self");

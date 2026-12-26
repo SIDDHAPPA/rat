@@ -1,0 +1,40 @@
+# A call in the last position must run out of stack like any other call.
+def again(n: int) -> int:
+    return again(n)
+
+
+def ping(n: int) -> int:
+    return pong(n + 1)
+
+
+def pong(n: int) -> int:
+    return ping(n)
+
+
+class Loop:
+    n: int
+
+    def spin(self) -> None:
+        self.n = 1
+        self.spin()
+
+
+def add_up(n: int, total: int) -> int:
+    if n == 0:
+        return total
+    return add_up(n - 1, total + n)
+
+
+try:
+    print(again(1))
+except RecursionError as e:
+    print("again:", e)
+try:
+    print(ping(1))
+except RecursionError as e:
+    print("ping:", e)
+try:
+    Loop(0).spin()
+except RecursionError as e:
+    print("spin:", e)
+print(add_up(20000, 0))

@@ -1,3 +1,4 @@
+use crate::parser::CHAIN_NAME;
 use crate::scope::original_names;
 use crate::ast::*;
 use crate::check::{self, Typed};
@@ -502,7 +503,7 @@ fn analyze_doc(src: &str, path: &str) -> DocState {
             if let Err(ds) = inherit::desugar_inheritance(&mut program) {
                 diags.extend(ds);
             } else {
-                match check::check(&program) {
+                match check::check(&mut program) {
                     Ok(t) => typed = Some(t),
                     Err(ds) => diags.extend(ds),
                 }
@@ -606,6 +607,9 @@ fn find_expr_at(expr: &Expr, offset: usize) -> Option<&Expr> {
     let child = match &expr.kind {
         ExprKind::Unary { expr: e, .. } | ExprKind::Await(e) => find_expr_at(e, offset),
         ExprKind::Lambda { body, .. } => find_expr_at(body, offset),
+        ExprKind::IfElse { cond, then, other } => {
+            [cond, then, other].into_iter().find_map(|e| find_expr_at(e, offset))
+        }
         ExprKind::Binary { left, right, .. } => {
             find_expr_at(left, offset).or_else(|| find_expr_at(right, offset))
         }
@@ -636,6 +640,12 @@ fn find_expr_at(expr: &Expr, offset: usize) -> Option<&Expr> {
             elt, iter, cond, ..
         }
         | ExprKind::SetComp {
+            elt, iter, cond, ..
+        }
+        | ExprKind::DictComp {
+            elt, iter, cond, ..
+        }
+        | ExprKind::Generator {
             elt, iter, cond, ..
         } => find_expr_at(elt, offset)
             .or_else(|| find_expr_at(iter, offset))
@@ -1191,7 +1201,7 @@ fn handle_document_symbols(doc: &DocState) -> Json {
             TopItem::Stmt(s) if s.span.file == 0 => {
                 if let StmtKind::Assign { target, .. } = &s.kind {
                     if let ExprKind::Name(n) = &target.kind {
-                        if seen_vars.insert(n.clone()) {
+                        if !n.starts_with(CHAIN_NAME) && seen_vars.insert(n.clone()) {
                             syms.push(Json::obj(vec![
                                 ("name", Json::Str(n.clone())),
                                 ("kind", Json::Num(13.0)), // Variable
@@ -1499,7 +1509,8 @@ fn handle_inlay_hints(doc: &DocState) -> Json {
                     value,
                 } => {
                     if let ExprKind::Name(n) = &target.kind {
-                        if seen.insert(n.clone())
+                        if !n.starts_with(CHAIN_NAME)
+                            && seen.insert(n.clone())
                             && !matches!(
                                 value.kind,
                                 ExprKind::Int(_)

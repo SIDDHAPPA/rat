@@ -72,6 +72,60 @@ fn rat_exc_matches(exc: &RatException, targets: &[&str]) -> bool {
     false
 }
 
+/// An object of a base class, seen as an object of a class that has subclasses of its own.
+struct RatView<'a, T> {
+    value: std::mem::ManuallyDrop<T>,
+    _borrow: std::marker::PhantomData<&'a T>,
+}
+
+impl<T> RatView<'_, T> {
+    fn new(value: T) -> Self {
+        RatView { value: std::mem::ManuallyDrop::new(value), _borrow: std::marker::PhantomData }
+    }
+}
+
+impl<T> std::ops::Deref for RatView<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.value
+    }
+}
+
+/// The same for changing the object: puts it back into `slot` at the end.
+struct RatViewMut<'a, S: From<T>, T> {
+    slot: &'a mut S,
+    value: std::mem::ManuallyDrop<T>,
+}
+
+impl<'a, S: From<T>, T> RatViewMut<'a, S, T> {
+    fn new(slot: &'a mut S, value: T) -> Self {
+        RatViewMut { slot, value: std::mem::ManuallyDrop::new(value) }
+    }
+}
+
+impl<S: From<T>, T> std::ops::Deref for RatViewMut<'_, S, T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.value
+    }
+}
+
+impl<S: From<T>, T> std::ops::DerefMut for RatViewMut<'_, S, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.value
+    }
+}
+
+impl<S: From<T>, T> Drop for RatViewMut<'_, S, T> {
+    fn drop(&mut self) {
+        // SAFETY: `value` was read out of `slot`, and is taken only here.
+        unsafe {
+            let value = std::mem::ManuallyDrop::take(&mut self.value);
+            std::ptr::write(self.slot, S::from(value));
+        }
+    }
+}
+
 fn rat_raise(kind: &str, msg: String) -> ! {
     std::panic::resume_unwind(Box::new(RatException::new(kind, msg)));
 }

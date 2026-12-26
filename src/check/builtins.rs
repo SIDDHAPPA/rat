@@ -10,6 +10,8 @@ pub const BUILTIN_NAMES: &[&str] = &[
     "min",
     "max",
     "sum",
+    "any",
+    "all",
     "sorted",
     "reversed",
     "enumerate",
@@ -50,6 +52,7 @@ pub const STR_METHODS: &[&str] = &[
     "find",
     "count",
     "isdigit",
+    "format",
 ];
 
 pub const DICT_METHODS: &[&str] = &["get", "keys", "values", "items", "pop", "clear", "copy"];

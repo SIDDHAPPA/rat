@@ -624,6 +624,7 @@ fn can_move(
         && !live_after.contains(name)
         && !mutated.contains(name)
         && !typed.narrowed.contains(&node_id)
+        && !typed.narrowed_class.contains_key(&node_id)
         && counts.get(name).copied().unwrap_or(0) == 1
 }
 
@@ -934,6 +935,11 @@ fn collect_reads_expr(e: &Expr, out: &mut HashSet<String>) {
             collect_reads_expr(left, out);
             collect_reads_expr(right, out);
         }
+        ExprKind::IfElse { cond, then, other } => {
+            for e in [cond, then, other] {
+                collect_reads_expr(e, out);
+            }
+        }
         ExprKind::Compare { left, ops } => {
             collect_reads_expr(left, out);
             for (_, r) in ops {
@@ -992,6 +998,18 @@ fn collect_reads_expr(e: &Expr, out: &mut HashSet<String>) {
             target,
             iter,
             cond,
+        }
+        | ExprKind::DictComp {
+            elt,
+            target,
+            iter,
+            cond,
+        }
+        | ExprKind::Generator {
+            elt,
+            target,
+            iter,
+            cond,
         } => {
             collect_reads_expr(iter, out);
             let mut inner = HashSet::new();
@@ -1043,6 +1061,11 @@ fn count_reads_expr(e: &Expr, counts: &mut HashMap<String, usize>) {
             count_reads_expr(left, counts);
             count_reads_expr(right, counts);
         }
+        ExprKind::IfElse { cond, then, other } => {
+            for e in [cond, then, other] {
+                count_reads_expr(e, counts);
+            }
+        }
         ExprKind::Compare { left, ops } => {
             count_reads_expr(left, counts);
             for (_, r) in ops {
@@ -1091,6 +1114,12 @@ fn count_reads_expr(e: &Expr, counts: &mut HashMap<String, usize>) {
             }
         }
         ExprKind::SetComp {
+            elt, iter, cond, ..
+        }
+        | ExprKind::DictComp {
+            elt, iter, cond, ..
+        }
+        | ExprKind::Generator {
             elt, iter, cond, ..
         }
         | ExprKind::ListComp {

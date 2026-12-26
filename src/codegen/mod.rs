@@ -181,6 +181,7 @@ pub fn generate_with_mode(
         cg.emit_dyn_enum(&dn);
         cg.out.push('\n');
     }
+    cg.emit_class_views();
 
     // Emit protocol traits, trait impls, and protocol dynamic-dispatch enums.
     let mut proto_names: Vec<String> = typed.protocols.keys().cloned().collect();
@@ -427,6 +428,68 @@ impl<'a> Codegen<'a> {
         }
         for l in &lines {
             self.line(l);
+        }
+    }
+
+    /// Methods that see a value of a base class or protocol as one of its classes,
+    /// for the uses of a variable after `isinstance`.
+    fn emit_class_views(&mut self) {
+        let mut views: Vec<(String, &str, &String)> = Vec::new();
+        for (ty, class) in self.typed.narrowed_class.values() {
+            match ty {
+                Type::Class(c) => views.push((c.clone(), "Dyn", class)),
+                Type::Protocol(p) => views.push((p.clone(), "ProtoDyn", class)),
+                _ => {}
+            }
+        }
+        views.sort();
+        views.dedup();
+        for (from, kind, class) in views {
+            let rc = escape_rust_type_name(class);
+            let from = format!("{}{}", escape_rust_type_name(&from), kind);
+            let fail = format!("_ => rat_raise(\"TypeError\", \"not a {}\".to_string())", class);
+            let lines = if self.typed.dyn_classes.contains(class) {
+                // Another enum holds `class` and its subclasses, so the object is moved into
+                // one for as long as it is in use.
+                let to = format!("{}Dyn", rc);
+                let subclasses = self.typed.class_descendants.get(class).into_iter().flatten();
+                let arms: Vec<String> = std::iter::once(class)
+                    .chain(subclasses)
+                    .map(|c| {
+                        let c = escape_rust_type_name(c);
+                        format!("{from}::{c}(__rat_o) => {to}::{c}(unsafe {{ std::ptr::read(__rat_o) }}),")
+                    })
+                    .collect();
+                let arms = arms.join(" ");
+                vec![
+                    format!("fn __rat_as_{rc}(&self) -> RatView<'_, {to}> {{"),
+                    "    // SAFETY: the view never drops the copy, and it borrows `self`.".into(),
+                    format!("    RatView::new(match self {{ {arms} {fail} }})"),
+                    "}".into(),
+                    format!("fn __rat_as_{rc}_mut(&mut self) -> RatViewMut<'_, {from}, {to}> {{"),
+                    "    // SAFETY: nothing uses `self` until the view writes the object back.".into(),
+                    format!("    let __rat_v = match &*self {{ {arms} {fail} }};"),
+                    "    RatViewMut::new(self, __rat_v)".into(),
+                    "}".into(),
+                ]
+            } else {
+                vec![
+                    format!("fn __rat_as_{rc}(&self) -> &{rc} {{"),
+                    format!("    match self {{ {from}::{rc}(__rat_o) => __rat_o, {fail} }}"),
+                    "}".into(),
+                    format!("fn __rat_as_{rc}_mut(&mut self) -> &mut {rc} {{"),
+                    format!("    match self {{ {from}::{rc}(__rat_o) => __rat_o, {fail} }}"),
+                    "}".into(),
+                ]
+            };
+            self.line(&format!("impl {} {{", from));
+            self.indent += 1;
+            for l in lines {
+                self.line(&l);
+            }
+            self.indent -= 1;
+            self.line("}");
+            self.out.push('\n');
         }
     }
 
@@ -1313,6 +1376,10 @@ impl<'a> Codegen<'a> {
         } else {
             if needs_stack_check {
                 self.line("rat_stack_check();");
+                // Keep a frame for every call. Otherwise Rust can turn `return f(n)` into a
+                // loop, and endless recursion would hang instead of being a RecursionError.
+                self.line("let __rat_frame = 0u8;");
+                self.line("std::hint::black_box(&__rat_frame);");
             }
             self.emit_hoisted_locals(f.id, &ctx);
             for s in &f.body {

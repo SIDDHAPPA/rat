@@ -1,0 +1,34 @@
+# if-else expressions, `a = b = 3`, dict comprehensions, tuple loops, any/all, str.format
+def grade(n: int) -> str:
+    return "high" if n > 10 else "mid" if n > 5 else "low"
+
+print(grade(20), grade(7), grade(1))
+
+a = b = 3
+a += 1
+xs = ys = [1, 2]
+xs.append(3)
+print(a, b, xs)
+
+squares = {n: n * n for n in range(5) if n % 2 == 0}
+lengths = {w: len(w) for w in ["one", "three"]}
+print(squares, lengths)
+
+for name in ("x", "y"):
+    print(name, end=" ")
+print(2 in (1, 2, 3), sum((1, 2, 3)))
+
+def noisy(n: int) -> bool:
+    print("check", n)
+    return n > 1
+
+print(any(noisy(n) for n in [1, 2, 3]))
+print(all(noisy(n) for n in [2, 1, 3]))
+print(any([]), all([]), any([0, 1]), all(["a", ""]))
+print(sum(n * n for n in range(4)), max(len(w) for w in ["a", "abc"]))
+
+print("{} is {}".format("pi", 3.14159), "{1}{0}{1}".format("a", "b"))
+print("{:.2f}|{:>5}|{name:<5}|{{}}".format(3.14159, "ab", name="cd"))
+
+if a > 100: print("one"); print("line")
+print("done")

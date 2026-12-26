@@ -346,6 +346,11 @@ fn check_no_super_in_expr(expr: &Expr, diags: &mut Vec<Diagnostic>) {
         | ExprKind::Attr { value: e, .. }
         | ExprKind::Await(e) => check_no_super_in_expr(e, diags),
         ExprKind::Lambda { body, .. } => check_no_super_in_expr(body, diags),
+        ExprKind::IfElse { cond, then, other } => {
+            for e in [cond, then, other] {
+                check_no_super_in_expr(e, diags);
+            }
+        }
         ExprKind::Binary { left, right, .. } | ExprKind::Index { value: left, index: right } => {
             check_no_super_in_expr(left, diags);
             check_no_super_in_expr(right, diags);
@@ -401,6 +406,12 @@ fn check_no_super_in_expr(expr: &Expr, diags: &mut Vec<Diagnostic>) {
             elt, iter, cond, ..
         }
         | ExprKind::SetComp {
+            elt, iter, cond, ..
+        }
+        | ExprKind::DictComp {
+            elt, iter, cond, ..
+        }
+        | ExprKind::Generator {
             elt, iter, cond, ..
         } => {
             check_no_super_in_expr(elt, diags);
@@ -531,6 +542,11 @@ fn rewrite_super_in_expr(
             rewrite_super_in_expr(left, parent_name, parent_methods, needed, needed_set, diags);
             rewrite_super_in_expr(right, parent_name, parent_methods, needed, needed_set, diags);
         }
+        ExprKind::IfElse { cond, then, other } => {
+            for e in [cond, then, other] {
+                rewrite_super_in_expr(e, parent_name, parent_methods, needed, needed_set, diags);
+            }
+        }
         ExprKind::Compare { left, ops } => {
             rewrite_super_in_expr(left, parent_name, parent_methods, needed, needed_set, diags);
             for (_, r) in ops {
@@ -582,6 +598,12 @@ fn rewrite_super_in_expr(
             elt, iter, cond, ..
         }
         | ExprKind::SetComp {
+            elt, iter, cond, ..
+        }
+        | ExprKind::DictComp {
+            elt, iter, cond, ..
+        }
+        | ExprKind::Generator {
             elt, iter, cond, ..
         } => {
             rewrite_super_in_expr(elt, parent_name, parent_methods, needed, needed_set, diags);
@@ -790,7 +812,7 @@ fn clone_pattern_fresh(p: &Pattern, next_id: &mut u32) -> Pattern {
     }
 }
 
-fn clone_expr_fresh(e: &Expr, next_id: &mut u32) -> Expr {
+pub fn clone_expr_fresh(e: &Expr, next_id: &mut u32) -> Expr {
     let kind = match &e.kind {
         ExprKind::Int(v) => ExprKind::Int(*v),
         ExprKind::Float(v) => ExprKind::Float(*v),
@@ -892,6 +914,33 @@ fn clone_expr_fresh(e: &Expr, next_id: &mut u32) -> Expr {
             target: clone_for_target_fresh(target, next_id),
             iter: Box::new(clone_expr_fresh(iter, next_id)),
             cond: cond.as_ref().map(|c| Box::new(clone_expr_fresh(c, next_id))),
+        },
+        ExprKind::DictComp {
+            elt,
+            target,
+            iter,
+            cond,
+        } => ExprKind::DictComp {
+            elt: Box::new(clone_expr_fresh(elt, next_id)),
+            target: clone_for_target_fresh(target, next_id),
+            iter: Box::new(clone_expr_fresh(iter, next_id)),
+            cond: cond.as_ref().map(|c| Box::new(clone_expr_fresh(c, next_id))),
+        },
+        ExprKind::Generator {
+            elt,
+            target,
+            iter,
+            cond,
+        } => ExprKind::Generator {
+            elt: Box::new(clone_expr_fresh(elt, next_id)),
+            target: clone_for_target_fresh(target, next_id),
+            iter: Box::new(clone_expr_fresh(iter, next_id)),
+            cond: cond.as_ref().map(|c| Box::new(clone_expr_fresh(c, next_id))),
+        },
+        ExprKind::IfElse { cond, then, other } => ExprKind::IfElse {
+            cond: Box::new(clone_expr_fresh(cond, next_id)),
+            then: Box::new(clone_expr_fresh(then, next_id)),
+            other: Box::new(clone_expr_fresh(other, next_id)),
         },
         ExprKind::Lambda { params, body } => ExprKind::Lambda {
             params: params

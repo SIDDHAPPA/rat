@@ -1,0 +1,15 @@
+high mid low
+4 3 [1, 2, 3]
+{0: 0, 2: 4, 4: 16} {'one': 3, 'three': 5}
+x y True 6
+check 1
+check 2
+True
+check 2
+check 1
+False
+False True True False
+14 3
+pi is 3.14159 bab
+3.14|   ab|cd   |{}
+done

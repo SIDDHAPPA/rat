@@ -389,6 +389,26 @@ pub enum ExprKind {
         iter: Box<Expr>,
         cond: Option<Box<Expr>>,
     },
+    /// `elt` is a tuple of the key and the value.
+    DictComp {
+        elt: Box<Expr>,
+        target: ForTarget,
+        iter: Box<Expr>,
+        cond: Option<Box<Expr>>,
+    },
+    /// `(x for x in xs)`, only as the single argument of a call.
+    Generator {
+        elt: Box<Expr>,
+        target: ForTarget,
+        iter: Box<Expr>,
+        cond: Option<Box<Expr>>,
+    },
+    /// `then if cond else other`
+    IfElse {
+        cond: Box<Expr>,
+        then: Box<Expr>,
+        other: Box<Expr>,
+    },
 }
 
 pub fn is_name_main_guard(expr: &Expr) -> bool {
@@ -434,6 +454,7 @@ impl Expr {
                 value: left,
                 index: right,
             } => vec![left, right],
+            ExprKind::IfElse { cond, then, other } => vec![cond, then, other],
             ExprKind::Compare { left, ops } => std::iter::once(left.as_ref())
                 .chain(ops.iter().map(|(_, r)| r))
                 .collect(),
@@ -455,9 +476,75 @@ impl Expr {
             }
             | ExprKind::SetComp {
                 elt, iter, cond, ..
+            }
+            | ExprKind::DictComp {
+                elt, iter, cond, ..
+            }
+            | ExprKind::Generator {
+                elt, iter, cond, ..
             } => std::iter::once(iter.as_ref())
                 .chain(cond.as_deref())
                 .chain(std::iter::once(elt.as_ref()))
+                .collect(),
+        }
+    }
+
+    /// The same as `children`, for changing them.
+    pub fn children_mut(&mut self) -> Vec<&mut Expr> {
+        match &mut self.kind {
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Str(_)
+            | ExprKind::Bool(_)
+            | ExprKind::None
+            | ExprKind::Name(_) => Vec::new(),
+            ExprKind::FString(parts) => parts
+                .iter_mut()
+                .filter_map(|p| match p {
+                    FStringPart::Expr { expr, .. } => Some(expr.as_mut()),
+                    FStringPart::Text(_) => None,
+                })
+                .collect(),
+            ExprKind::Unary { expr, .. }
+            | ExprKind::Await(expr)
+            | ExprKind::Attr { value: expr, .. }
+            | ExprKind::Lambda { body: expr, .. } => vec![expr],
+            ExprKind::Binary { left, right, .. }
+            | ExprKind::Index {
+                value: left,
+                index: right,
+            } => vec![left, right],
+            ExprKind::IfElse { cond, then, other } => vec![cond, then, other],
+            ExprKind::Compare { left, ops } => std::iter::once(left.as_mut())
+                .chain(ops.iter_mut().map(|(_, r)| r))
+                .collect(),
+            ExprKind::Call { callee, args } => std::iter::once(callee.as_mut())
+                .chain(args.iter_mut().map(|a| &mut a.value))
+                .collect(),
+            ExprKind::Slice {
+                value,
+                start,
+                stop,
+                step,
+            } => std::iter::once(value.as_mut())
+                .chain([start, stop, step].into_iter().filter_map(|e| e.as_deref_mut()))
+                .collect(),
+            ExprKind::List(es) | ExprKind::Set(es) | ExprKind::Tuple(es) => es.iter_mut().collect(),
+            ExprKind::Dict(entries) => entries.iter_mut().flat_map(|(k, v)| [k, v]).collect(),
+            ExprKind::ListComp {
+                elt, iter, cond, ..
+            }
+            | ExprKind::SetComp {
+                elt, iter, cond, ..
+            }
+            | ExprKind::DictComp {
+                elt, iter, cond, ..
+            }
+            | ExprKind::Generator {
+                elt, iter, cond, ..
+            } => std::iter::once(iter.as_mut())
+                .chain(cond.as_deref_mut())
+                .chain(std::iter::once(elt.as_mut()))
                 .collect(),
         }
     }

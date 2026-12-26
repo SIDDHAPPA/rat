@@ -4,10 +4,11 @@ pub mod calls;
 pub mod infer;
 pub mod modes;
 pub mod moves;
+pub mod rewrite;
 
 use crate::scope::original_names;
-use crate::ast::{ExprKind, CrateSpec, Expr, NodeId, Program, TypeParam};
-use crate::diagnostics::Diagnostic;
+use crate::ast::{BinOp, CrateSpec, Expr, ExprKind, NodeId, Program, Stmt, TypeParam};
+use crate::diagnostics::{Diagnostic, Span};
 use crate::types::Type;
 use std::collections::{HashMap, HashSet};
 
@@ -170,7 +171,10 @@ pub struct Typed {
     pub locals: HashMap<NodeId, HashMap<String, Type>>,
     pub call_info: HashMap<NodeId, CallInfo>,
     pub attr_info: HashMap<NodeId, AttrKind>,
+    /// Uses of a `T | None` variable where it can't be None.
     pub narrowed: HashSet<NodeId>,
+    /// Uses of a variable after `isinstance`: its own type (without `| None`) and the class.
+    pub narrowed_class: HashMap<NodeId, (Type, String)>,
     pub moved_nodes: HashSet<NodeId>,
     pub fn_values: HashMap<NodeId, String>,
     pub lambda_captures: HashMap<NodeId, Vec<(String, Type)>>,
@@ -189,6 +193,40 @@ pub struct Typed {
     pub has_toplevel_stmts: bool,
     pub has_user_main: bool,
     pub toplevel_vars: HashSet<String>,
+    /// `a + b` on classes: the method call it stands for (see `rewrite`).
+    pub operator_calls: HashMap<NodeId, Expr>,
+    /// `a += b` on classes: the assignment it stands for.
+    pub operator_stmts: HashMap<NodeId, Stmt>,
+    /// Calls of `__iadd__` and the like that stand for `a += b`.
+    pub in_place_calls: Vec<(NodeId, Span)>,
+    /// The parsed template of each `"...".format(...)` call.
+    pub formats: HashMap<NodeId, Vec<FormatPart>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum FormatPart {
+    Text(String),
+    /// `{}`, `{0}` or `{name:>5}`: which argument of the call, and the format spec.
+    Arg(usize, String),
+}
+
+/// The methods for `a op b`: the one of `a`, and the one of `b` that is asked if `a` has none.
+pub fn operator_methods(op: BinOp) -> Option<(&'static str, &'static str)> {
+    Some(match op {
+        BinOp::Add => ("__add__", "__radd__"),
+        BinOp::Sub => ("__sub__", "__rsub__"),
+        BinOp::Mul => ("__mul__", "__rmul__"),
+        BinOp::Div => ("__truediv__", "__rtruediv__"),
+        BinOp::FloorDiv => ("__floordiv__", "__rfloordiv__"),
+        BinOp::Mod => ("__mod__", "__rmod__"),
+        BinOp::Pow => ("__pow__", "__rpow__"),
+        BinOp::BitOr => ("__or__", "__ror__"),
+        BinOp::BitXor => ("__xor__", "__rxor__"),
+        BinOp::BitAnd => ("__and__", "__rand__"),
+        BinOp::Shl => ("__lshift__", "__rlshift__"),
+        BinOp::Shr => ("__rshift__", "__rrshift__"),
+        BinOp::Or | BinOp::And => return None,
+    })
 }
 
 /// Methods that decide how values of a class compare.
@@ -316,7 +354,7 @@ fn check_unique_items(program: &Program) -> Result<(), Vec<Diagnostic>> {
     }
 }
 
-pub fn check(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
+pub fn check(program: &mut Program) -> Result<Typed, Vec<Diagnostic>> {
     check_program(program).map_err(|mut diags| {
         for d in &mut diags {
             d.message = original_names(&d.message);
@@ -326,9 +364,11 @@ pub fn check(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
     })
 }
 
-fn check_program(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
+fn check_program(program: &mut Program) -> Result<Typed, Vec<Diagnostic>> {
     check_unique_items(program)?;
     let mut typed = infer::infer_program(program)?;
+    rewrite::apply_operators(program, &typed);
+    let program = &*program;
     typed.returns_self = calls::find_returns_self(program, &typed);
     modes::analyze_modes(program, &mut typed);
     moves::analyze_moves(program, &mut typed);
@@ -336,6 +376,28 @@ fn check_program(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
 
     // Definite assignment checks for every function, method, and top-level script.
     let mut diags = Vec::new();
+    for (id, span) in &typed.in_place_calls {
+        let key = match typed.call_info.get(id).map(|c| &c.kind) {
+            Some(
+                CallKind::ClassMethod {
+                    class_name: owner,
+                    method,
+                }
+                | CallKind::EnumMethod {
+                    enum_name: owner,
+                    method,
+                },
+            ) => format!("{}::{}", owner, method),
+            _ => continue,
+        };
+        if !typed.returns_self.contains(&key) {
+            let method = key.rsplit("::").next().unwrap_or_default();
+            diags.push(
+                Diagnostic::new(format!("`{}` must always end with `return self`", method), *span)
+                    .with_help("to make a new value instead, define the method without the `i`"),
+            );
+        }
+    }
     calls::check_mutation(program, &typed, &mut diags);
     for item in &program.items {
         let (owner, fns) = match item {

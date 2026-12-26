@@ -837,6 +837,11 @@ fn rewrite_expr(
             rewrite_expr(left, shadowed, own, from, aliases);
             rewrite_expr(right, shadowed, own, from, aliases);
         }
+        ExprKind::IfElse { cond, then, other } => {
+            for e in [cond, then, other] {
+                rewrite_expr(e, shadowed, own, from, aliases);
+            }
+        }
         ExprKind::Compare { left, ops } => {
             rewrite_expr(left, shadowed, own, from, aliases);
             for (_, r) in ops {
@@ -891,6 +896,18 @@ fn rewrite_expr(
             cond,
         }
         | ExprKind::SetComp {
+            elt,
+            target,
+            iter,
+            cond,
+        }
+        | ExprKind::DictComp {
+            elt,
+            target,
+            iter,
+            cond,
+        }
+        | ExprKind::Generator {
             elt,
             target,
             iter,

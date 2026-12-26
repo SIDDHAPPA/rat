@@ -1,6 +1,6 @@
 use crate::ast::*;
 use crate::check::builtins::is_mutating_builtin_method;
-use crate::check::{AttrKind, CallKind, ParamMode};
+use crate::check::{AttrKind, CallKind, FormatPart, ParamMode};
 use crate::codegen::{Codegen, FnCtx};
 use crate::types::{escape_rust_ident, escape_rust_type_name, Type};
 use std::collections::HashSet;
@@ -25,25 +25,34 @@ impl<'a> Codegen<'a> {
         }
     }
 
+    /// The place `p` of a variable, seen as what `is not None` and `isinstance` say it is.
+    pub fn narrowed_place(&self, expr: &Expr, p: String, mutable: bool) -> String {
+        let class = self.typed.narrowed_class.get(&expr.id);
+        let mut p = p;
+        if self.typed.narrowed.contains(&expr.id) {
+            let node_ty = self.typed.node_types.get(&expr.id);
+            let ty = class.map(|(t, _)| t).or(node_ty).unwrap_or(&Type::Unknown);
+            let is_boxed = matches!(ty, Type::Class(_) | Type::GenericClass(_, _));
+            let deref = if is_boxed { "**" } else { "*" };
+            let get = if mutable { "as_mut" } else { "as_ref" };
+            p = format!("({}({}).{}().unwrap())", deref, p, get);
+        }
+        if let Some((_, c)) = class {
+            let suffix = if mutable { "_mut" } else { "" };
+            p = format!("(*({}).__rat_as_{}{}())", p, escape_rust_type_name(c), suffix);
+        }
+        p
+    }
+
+    fn is_narrowed(&self, expr: &Expr) -> bool {
+        self.typed.narrowed.contains(&expr.id) || self.typed.narrowed_class.contains_key(&expr.id)
+    }
+
     pub fn emit_place(&mut self, expr: &Expr, ctx: &FnCtx) -> String {
         match &expr.kind {
             ExprKind::Name(n) => {
                 let p = self.emit_place_name(n, ctx);
-                if self.typed.narrowed.contains(&expr.id) {
-                    let ty = self
-                        .typed
-                        .node_types
-                        .get(&expr.id)
-                        .cloned()
-                        .unwrap_or(Type::Unknown);
-                    if matches!(ty, Type::Class(_) | Type::GenericClass(_, _)) {
-                        format!("(**({}).as_ref().unwrap())", p)
-                    } else {
-                        format!("(*({}).as_ref().unwrap())", p)
-                    }
-                } else {
-                    p
-                }
+                self.narrowed_place(expr, p, false)
             }
             ExprKind::Attr { value, name } => {
                 if let Some(AttrKind::MathConst(mc)) = self.typed.attr_info.get(&expr.id) {
@@ -162,18 +171,8 @@ impl<'a> Codegen<'a> {
             ExprKind::Name(n) => {
                 let rname = escape_rust_ident(n);
                 let base_place = self.emit_place_name(n, ctx);
-                if self.typed.narrowed.contains(&expr.id) {
-                    let ty = self
-                        .typed
-                        .node_types
-                        .get(&expr.id)
-                        .cloned()
-                        .unwrap_or(Type::Unknown);
-                    if matches!(ty, Type::Class(_) | Type::GenericClass(_, _)) {
-                        format!("&mut **({}).as_mut().unwrap()", base_place)
-                    } else {
-                        format!("&mut *({}).as_mut().unwrap()", base_place)
-                    }
+                if self.is_narrowed(expr) {
+                    format!("&mut {}", self.narrowed_place(expr, base_place, true))
                 } else if n == "self" && ctx.has_self {
                     "self".to_string()
                 } else if ctx.param_modes.get(n) == Some(&ParamMode::BorrowMut) {
@@ -193,7 +192,7 @@ impl<'a> Codegen<'a> {
                 let is_dyn = !is_self_base
                     && matches!(&vt, Type::Class(cn) if self.typed.dyn_classes.contains(cn));
                 let base = match &value.kind {
-                    ExprKind::Name(_) if !self.typed.narrowed.contains(&value.id) => {
+                    ExprKind::Name(_) if !self.is_narrowed(value) => {
                         self.emit_place(value, ctx)
                     }
                     _ => format!("(*({}))", self.emit_mut_ref(value, ctx)),
@@ -390,6 +389,7 @@ impl<'a> Codegen<'a> {
                 let r = self.emit_ref(expr, ctx);
                 format!("rat_file_readlines({})", r)
             }
+            Type::Tuple(_) => self.emit_items(expr, ctx),
             Type::Enumerate(_)
             | Type::Zip(_, _)
             | Type::Reversed(_)
@@ -476,7 +476,9 @@ impl<'a> Codegen<'a> {
                     return format!("{}::from((*self).clone())", e);
                 }
                 let p = self.emit_place_name(n, ctx);
-                if self.typed.narrowed.contains(&expr.id) {
+                if self.typed.narrowed_class.contains_key(&expr.id) {
+                    format!("({}).clone()", self.narrowed_place(expr, p, false))
+                } else if self.typed.narrowed.contains(&expr.id) {
                     if matches!(ty, Type::Class(_) | Type::GenericClass(_, _)) {
                         format!("(*({}).clone().unwrap())", p)
                     } else if ty.is_copy() {
@@ -676,7 +678,7 @@ impl<'a> Codegen<'a> {
                 let iv = self.emit_expr_val(inner, ctx);
                 match op {
                     UnaryOp::Neg => format!("(-({}))", iv),
-                    UnaryOp::Pos => format!("(+({}))", iv),
+                    UnaryOp::Pos => format!("({})", iv),
                     UnaryOp::BitNot => format!("(!({}))", iv),
                     UnaryOp::Not => {
                         let t = self.emit_truthy(inner, ctx);
@@ -743,118 +745,142 @@ impl<'a> Codegen<'a> {
                     stmts
                 }
             }
+            ExprKind::ListComp {
+                elt,
+                target,
+                iter,
+                cond,
+            }
+            | ExprKind::Generator {
+                elt,
+                target,
+                iter,
+                cond,
+            } => {
+                let out = self.fresh_tmp();
+                let looping = self.emit_comp_loop(target, iter, cond.as_deref(), ctx, |cg| {
+                    format!("{}.push({});", out, cg.emit_expr_val(elt, ctx))
+                });
+                format!("{{ let mut {} = Vec::new(); {} {} }}", out, looping, out)
+            }
             ExprKind::SetComp {
                 elt,
                 target,
                 iter,
                 cond,
             } => {
-                let it = self.emit_for_iter(iter, ctx);
-                let c_var = self.fresh_tmp();
-                let it_var = self.fresh_tmp();
-                let mut assign_t = String::new();
-                // Function locals are declared up front; a lambda body has no such place.
-                let decl = if ctx.in_lambda { "let mut " } else { "" };
-                match target {
-                    ForTarget::Name(n, _, _) => {
-                        assign_t.push_str(&format!("{}{} = {}; ", decl, escape_rust_ident(n), it_var));
-                    }
-                    ForTarget::Tuple(items) => {
-                        for (i, (n, _, _)) in items.iter().enumerate() {
-                            assign_t.push_str(&format!(
-                                "{}{} = {}.{}; ",
-                                decl,
-                                escape_rust_ident(n),
-                                it_var,
-                                i
-                            ));
-                        }
-                    }
-                }
-                let elt_s = self.emit_expr_val(elt, ctx);
-                if let Some(c) = cond {
-                    let cs = self.emit_truthy(c, ctx);
-                    format!(
-                        "{{ let mut {} = std::collections::BTreeSet::new(); for {} in {} {{ {}if {} {{ {}.insert({}); }} }} {} }}",
-                        c_var, it_var, it, assign_t, cs, c_var, elt_s, c_var
-                    )
-                } else {
-                    format!(
-                        "{{ let mut {} = std::collections::BTreeSet::new(); for {} in {} {{ {}{}.insert({}); }} {} }}",
-                        c_var, it_var, it, assign_t, c_var, elt_s, c_var
-                    )
-                }
+                let out = self.fresh_tmp();
+                let looping = self.emit_comp_loop(target, iter, cond.as_deref(), ctx, |cg| {
+                    format!("{}.insert({});", out, cg.emit_expr_val(elt, ctx))
+                });
+                format!(
+                    "{{ let mut {} = std::collections::BTreeSet::new(); {} {} }}",
+                    out, looping, out
+                )
             }
-            ExprKind::ListComp {
+            ExprKind::DictComp {
                 elt,
                 target,
                 iter,
                 cond,
             } => {
-                let it = self.emit_for_iter(iter, ctx);
-                let c_var = self.fresh_tmp();
-                let it_var = self.fresh_tmp();
-                let mut assign_t = String::new();
-                // Function locals are declared up front; a lambda body has no such place.
-                let decl = if ctx.in_lambda { "let mut " } else { "" };
-                match target {
-                    ForTarget::Name(n, _, _) => {
-                        assign_t.push_str(&format!("{}{} = {}; ", decl, escape_rust_ident(n), it_var));
-                    }
-                    ForTarget::Tuple(items) => {
-                        for (i, (n, _, _)) in items.iter().enumerate() {
-                            assign_t.push_str(&format!(
-                                "{}{} = {}.{}; ",
-                                decl,
-                                escape_rust_ident(n),
-                                it_var,
-                                i
-                            ));
-                        }
-                    }
-                }
-                let elt_s = self.emit_expr_val(elt, ctx);
-                if let Some(c) = cond {
-                    let cs = self.emit_truthy(c, ctx);
-                    format!(
-                        "{{ let mut {} = Vec::new(); for {} in {} {{ {}if {} {{ {}.push({}); }} }} {} }}",
-                        c_var, it_var, it, assign_t, cs, c_var, elt_s, c_var
-                    )
-                } else {
-                    format!(
-                        "{{ let mut {} = Vec::new(); for {} in {} {{ {}{}.push({}); }} {} }}",
-                        c_var, it_var, it, assign_t, c_var, elt_s, c_var
-                    )
-                }
+                let out = self.fresh_tmp();
+                let looping = self.emit_comp_loop(target, iter, cond.as_deref(), ctx, |cg| {
+                    let kv: Vec<String> =
+                        elt.children().into_iter().map(|e| cg.emit_expr_val(e, ctx)).collect();
+                    format!("{}.insert({});", out, kv.join(", "))
+                });
+                format!(
+                    "{{ let mut {} = std::collections::BTreeMap::new(); {} {} }}",
+                    out, looping, out
+                )
+            }
+            ExprKind::IfElse { cond, then, other } => {
+                let c = self.emit_truthy(cond, ctx);
+                let t = self.emit_value_coerced(then, Some(&ty), ctx);
+                let o = self.emit_value_coerced(other, Some(&ty), ctx);
+                format!("(if {} {{ {} }} else {{ {} }})", c, t, o)
             }
             ExprKind::Call { callee, args } => self.emit_call(expr.id, callee, args, ctx),
         }
     }
 
-    fn emit_fstring_expr(&mut self, expr: &Expr, spec: Option<&str>, ctx: &FnCtx) -> String {
-        let Some(spec) = spec else {
-            let r = self.emit_ref(expr, ctx);
-            return format!("({}).rat_str()", r);
-        };
-        if spec.is_empty() {
-            let r = self.emit_ref(expr, ctx);
-            return format!("({}).rat_str()", r);
-        }
-        if let Some(rest) = spec.strip_prefix('.') {
-            if let Some(digits) = rest.strip_suffix('f') {
-                let prec: usize = digits.parse().unwrap_or(2);
-                let v = self.emit_expr_val(expr, ctx);
-                return format!("rat_fixed(({}) as f64, {})", v, prec);
+    /// The loop of a comprehension; `body` emits what happens for each item that is kept.
+    fn emit_comp_loop(
+        &mut self,
+        target: &ForTarget,
+        iter: &Expr,
+        cond: Option<&Expr>,
+        ctx: &FnCtx,
+        body: impl FnOnce(&mut Self) -> String,
+    ) -> String {
+        let items = self.emit_for_iter(iter, ctx);
+        let item = self.fresh_tmp();
+        // Function locals are declared up front; a lambda body has no such place.
+        let decl = if ctx.in_lambda { "let mut " } else { "" };
+        let mut assign = String::new();
+        match target {
+            ForTarget::Name(n, _, _) => {
+                assign.push_str(&format!("{}{} = {}; ", decl, escape_rust_ident(n), item));
+            }
+            ForTarget::Tuple(names) => {
+                for (i, (n, _, _)) in names.iter().enumerate() {
+                    assign.push_str(&format!("{}{} = {}.{}; ", decl, escape_rust_ident(n), item, i));
+                }
             }
         }
-        let first = spec.chars().next().unwrap();
-        if matches!(first, '>' | '<' | '^') {
-            let width: usize = spec[1..].parse().unwrap_or(0);
-            let r = self.emit_ref(expr, ctx);
-            return format!("rat_format_value(({}).rat_str(), {:?}, {})", r, first, width);
+        let cond = cond.map(|c| self.emit_truthy(c, ctx));
+        let body = body(self);
+        match cond {
+            Some(c) => format!("for {} in {} {{ {}if {} {{ {} }} }}", item, items, assign, c, body),
+            None => format!("for {} in {} {{ {}{} }}", item, items, assign, body),
         }
+    }
+
+    fn emit_fstring_expr(&mut self, expr: &Expr, spec: Option<&str>, ctx: &FnCtx) -> String {
         let r = self.emit_ref(expr, ctx);
-        format!("({}).rat_str()", r)
+        Self::format_ref(&r, spec.unwrap_or(""))
+    }
+
+    /// The text of the value behind the reference `r`.
+    fn format_ref(r: &str, spec: &str) -> String {
+        if let Some(digits) = spec.strip_prefix('.').and_then(|s| s.strip_suffix('f')) {
+            let prec: usize = digits.parse().unwrap_or(2);
+            return format!("rat_fixed((*({})) as f64, {})", r, prec);
+        }
+        match spec.chars().next() {
+            Some(align @ ('>' | '<' | '^')) => {
+                let width: usize = spec[1..].parse().unwrap_or(0);
+                format!("rat_format_value(({}).rat_str(), {:?}, {})", r, align, width)
+            }
+            _ => format!("({}).rat_str()", r),
+        }
+    }
+
+    /// `"{} is {}".format(a, b)`: every argument runs once, in the order it is written.
+    fn emit_format(&mut self, call_id: NodeId, args: &[CallArg], ctx: &FnCtx) -> String {
+        let borrow = args.iter().all(|a| self.is_repeatable(&a.value));
+        let mut out = String::from("{ ");
+        let mut refs = Vec::new();
+        for a in args {
+            let t = self.fresh_tmp();
+            let v = if borrow {
+                self.emit_ref(&a.value, ctx)
+            } else {
+                self.emit_expr_val(&a.value, ctx)
+            };
+            out.push_str(&format!("let {} = {}; ", t, v));
+            refs.push(if borrow { t } else { format!("&{}", t) });
+        }
+        let mut pieces = vec!["String::new()".to_string()];
+        for p in self.typed.formats.get(&call_id).into_iter().flatten() {
+            pieces.push(match p {
+                FormatPart::Text(t) => format!("String::from({:?})", t),
+                FormatPart::Arg(i, spec) => Self::format_ref(&refs[*i], spec),
+            });
+        }
+        out.push_str(&format!("[{}].concat() }}", pieces.join(", ")));
+        out
     }
 
     fn emit_binary(&mut self, op: BinOp, left: &Expr, right: &Expr, ctx: &FnCtx) -> String {
@@ -1084,8 +1110,34 @@ impl<'a> Codegen<'a> {
             CmpOp::Is => return format!("({}).is_none()", self.operand_ref(a, ctx)),
             CmpOp::IsNot => return format!("({}).is_some()", self.operand_ref(a, ctx)),
             CmpOp::In | CmpOp::NotIn => {
-                let (l, r) = (self.operand_ref(a, ctx), self.operand_ref(b, ctx));
                 let neg = if op == CmpOp::NotIn { "!" } else { "" };
+                if let Type::Tuple(ts) = &b.ty {
+                    // `x in (1, 2)`: compare with each item.
+                    let (ta, tb) = (self.fresh_tmp(), self.fresh_tmp());
+                    let lets = format!(
+                        "let {} = {}; let {} = {};",
+                        ta,
+                        self.operand_val(a, ctx),
+                        tb,
+                        self.operand_val(b, ctx)
+                    );
+                    let left = Operand {
+                        ty: a.ty.clone(),
+                        is_place: true,
+                        source: OperandSource::Temp(ta),
+                    };
+                    let mut tests = vec!["false".to_string()];
+                    for (i, t) in ts.iter().enumerate() {
+                        let item = Operand {
+                            ty: t.clone(),
+                            is_place: true,
+                            source: OperandSource::Temp(format!("{}.{}", tb, i)),
+                        };
+                        tests.push(self.emit_compare_pair(CmpOp::Eq, &left, &item, ctx));
+                    }
+                    return format!("{}({{ {} {} }})", neg, lets, tests.join(" || "));
+                }
+                let (l, r) = (self.operand_ref(a, ctx), self.operand_ref(b, ctx));
                 return match b.ty {
                     Type::List(_) | Type::Set(_) => format!("{}({}).contains({})", neg, r, l),
                     Type::Dict(_, _) => format!("{}({}).contains_key({})", neg, r, l),
@@ -1145,6 +1197,30 @@ impl<'a> Codegen<'a> {
     }
 
     fn emit_call(&mut self, call_id: NodeId, callee: &Expr, args: &[CallArg], ctx: &FnCtx) -> String {
+        let call = self.emit_plain_call(call_id, callee, args, ctx);
+        // A `RatViewMut` puts the object back when it is dropped, which must happen right after
+        // the call and not at the end of the whole statement.
+        let mut has_view = false;
+        for e in std::iter::once(callee).chain(args.iter().map(|a| &a.value)) {
+            e.walk(&mut |x| {
+                let class = self.typed.narrowed_class.get(&x.id);
+                has_view |= class.is_some_and(|(_, c)| self.typed.dyn_classes.contains(c));
+            });
+        }
+        if has_view && call.contains("_mut())") {
+            let t = self.fresh_tmp();
+            return format!("{{ let {} = {}; {} }}", t, call, t);
+        }
+        call
+    }
+
+    fn emit_plain_call(
+        &mut self,
+        call_id: NodeId,
+        callee: &Expr,
+        args: &[CallArg],
+        ctx: &FnCtx,
+    ) -> String {
         let Some(cinfo) = self.typed.call_info.get(&call_id).cloned() else {
             return "()".to_string();
         };
@@ -1314,6 +1390,9 @@ impl<'a> Codegen<'a> {
                 let ExprKind::Attr { value: recv, .. } = &callee.kind else {
                     return "()".to_string();
                 };
+                if self.typed.formats.contains_key(&call_id) {
+                    return self.emit_format(call_id, args, ctx);
+                }
                 self.emit_builtin_method(recv, method, args, ctx)
             }
             CallKind::Builtin(bname) => {
@@ -1379,87 +1458,29 @@ impl<'a> Codegen<'a> {
             },
             CallKind::CallableValue => self.emit_callable_call(callee, args, ctx),
             CallKind::IsInstance { target_class } => {
-                let val_expr = &args[0].value;
-                let vt = self
-                    .typed
-                    .node_types
-                    .get(&val_expr.id)
-                    .cloned()
-                    .unwrap_or(Type::Unknown);
-                match vt {
-                    Type::Enum(en, _) => {
-                        if &en == target_class {
-                            "true".to_string()
-                        } else {
-                            "false".to_string()
-                        }
-                    }
-                    Type::Protocol(pname) => {
-                        if &pname == target_class {
-                            "true".to_string()
-                        } else {
-                            let enum_name = format!("{}ProtoDyn", escape_rust_type_name(&pname));
-                            let impls = self
-                                .typed
-                                .protocol_impls
-                                .get(&pname)
-                                .cloned()
-                                .unwrap_or_default();
-                            let mut match_arms = Vec::new();
-                            for cand in impls {
-                                if &cand == target_class || self.typed.is_subtype(&cand, target_class) {
-                                    let rv = escape_rust_type_name(&cand);
-                                    match_arms.push(format!("{}::{}(_)", enum_name, rv));
-                                }
-                            }
-                            if match_arms.is_empty() {
-                                "false".to_string()
-                            } else {
-                                let p = self.emit_place(val_expr, ctx);
-                                format!("matches!({}, {})", p, match_arms.join(" | "))
-                            }
-                        }
-                    }
-                    Type::Class(cn) if self.typed.protocols.contains_key(target_class) => {
-                        if self.typed.protocol_impls.get(target_class).map(|v| v.contains(&cn)).unwrap_or(false) {
-                            "true".to_string()
-                        } else {
-                            "false".to_string()
-                        }
-                    }
-                    Type::Class(cn) => {
-                        let is_self_base = ctx.has_self
-                            && matches!(&val_expr.kind, ExprKind::Name(n) if n == "self");
-                        if is_self_base || !self.typed.dyn_classes.contains(&cn) {
-                            if self.typed.is_subtype(&cn, target_class) {
-                                "true".to_string()
-                            } else {
-                                "false".to_string()
-                            }
-                        } else {
-                            let enum_name = format!("{}Dyn", escape_rust_type_name(&cn));
-                            let mut match_arms = Vec::new();
-                            let descs = self
-                                .typed
-                                .class_descendants
-                                .get(&cn)
-                                .cloned()
-                                .unwrap_or_default();
-                            for cand in std::iter::once(cn.clone()).chain(descs) {
-                                if self.typed.is_subtype(&cand, target_class) {
-                                    let rv = escape_rust_type_name(&cand);
-                                    match_arms.push(format!("{}::{}(_)", enum_name, rv));
-                                }
-                            }
-                            if match_arms.is_empty() {
-                                "false".to_string()
-                            } else {
-                                let p = self.emit_place(val_expr, ctx);
-                                format!("matches!({}, {})", p, match_arms.join(" | "))
-                            }
-                        }
-                    }
-                    _ => "false".to_string(),
+                let value = &args[0].value;
+                let ty = self.node_type(value);
+                if ctx.has_self && matches!(&value.kind, ExprKind::Name(n) if n == "self") {
+                    let is_it = match &ty {
+                        Type::Class(c) => self.is_instance_class(c, target_class),
+                        _ => self.instance_test(&ty, target_class, "") == "true",
+                    };
+                    return is_it.to_string();
+                }
+                let is_place = is_place_expr(value);
+                let v = if is_place {
+                    self.emit_place(value, ctx)
+                } else {
+                    self.emit_expr_val(value, ctx)
+                };
+                if self.is_repeatable(value) && is_place {
+                    return self.instance_test(&ty, target_class, &v);
+                }
+                let test = self.instance_test(&ty, target_class, "__rat_i");
+                if is_place {
+                    format!("{{ let _ = &{}; {} }}", v, self.instance_test(&ty, target_class, &v))
+                } else {
+                    format!("{{ let __rat_i = {}; {} }}", v, test)
                 }
             }
             CallKind::Spawn(fname) => {
@@ -1867,6 +1888,47 @@ impl<'a> Codegen<'a> {
             }
             _ => v.to_string(),
         }
+    }
+
+    fn is_instance_class(&self, class: &str, target: &str) -> bool {
+        self.typed.is_subtype(class, target)
+            || self.typed.protocol_impls.get(target).is_some_and(|v| v.iter().any(|c| c == class))
+    }
+
+    /// `isinstance` for the place `p` of type `ty`.
+    fn instance_test(&self, ty: &Type, target: &str, p: &str) -> String {
+        let (enum_name, mut classes) = match ty {
+            Type::Optional(t) => {
+                let is_boxed = matches!(**t, Type::Class(_) | Type::GenericClass(_, _));
+                let item = if is_boxed { "**__rat_x" } else { "*__rat_x" };
+                let test = self.instance_test(t, target, item);
+                return format!("({}).as_ref().is_some_and(|__rat_x| {})", p, test);
+            }
+            Type::Class(c) if self.typed.dyn_classes.contains(c) => {
+                let mut all = vec![c.clone()];
+                all.extend(self.typed.class_descendants.get(c).into_iter().flatten().cloned());
+                (format!("{}Dyn", escape_rust_type_name(c)), all)
+            }
+            Type::Protocol(name) if name != target => (
+                format!("{}ProtoDyn", escape_rust_type_name(name)),
+                self.typed.protocol_impls.get(name).cloned().unwrap_or_default(),
+            ),
+            Type::Protocol(_) => return "true".to_string(),
+            Type::Class(c) | Type::GenericClass(c, _) => {
+                return self.is_instance_class(c, target).to_string();
+            }
+            Type::Enum(e, _) => return (e == target).to_string(),
+            _ => return "false".to_string(),
+        };
+        classes.retain(|c| self.is_instance_class(c, target));
+        if classes.is_empty() {
+            return "false".to_string();
+        }
+        let variants: Vec<String> = classes
+            .iter()
+            .map(|c| format!("{}::{}(_)", enum_name, escape_rust_type_name(c)))
+            .collect();
+        format!("matches!({}, {})", p, variants.join(" | "))
     }
 
     fn emit_builtin_method(
@@ -2296,6 +2358,40 @@ impl<'a> Codegen<'a> {
                 }
                 s.push_str("__rat_best }");
                 s
+            }
+            "any" | "all" => {
+                let a0 = &args[0].value;
+                let is_any = name == "any";
+                let not = if is_any { "" } else { "!" };
+                if let ExprKind::Generator {
+                    elt,
+                    target,
+                    iter,
+                    cond,
+                } = &a0.kind
+                {
+                    // Stops at the first item that decides the answer, like Python.
+                    let label = self.fresh_tmp();
+                    let looping = self.emit_comp_loop(target, iter, cond.as_deref(), ctx, |cg| {
+                        let t = cg.emit_truthy(elt, ctx);
+                        format!("if {}({}) {{ break '{} {}; }}", not, t, label, is_any)
+                    });
+                    return format!("('{}: {{ {} {} }})", label, looping, !is_any);
+                }
+                let item = self.node_type(a0).iter_item_type().unwrap_or(Type::Unknown);
+                let test = match item {
+                    Type::Int => "__rat_x != 0",
+                    Type::Float => "__rat_x != 0.0",
+                    Type::Str | Type::List(_) | Type::Set(_) | Type::Dict(_, _) => {
+                        "!__rat_x.is_empty()"
+                    }
+                    Type::Optional(_) => "__rat_x.is_some()",
+                    Type::Bool => "__rat_x",
+                    // No items at all, like `all([])`.
+                    Type::None | Type::Unknown | Type::Var(_) => "false",
+                    _ => "true",
+                };
+                format!("{}.{}(|__rat_x| {})", self.emit_items(a0, ctx), name, test)
             }
             "sum" => {
                 let a0 = &args[0].value;

@@ -409,6 +409,11 @@ fn check_expr(
             check_expr(left, assigned, maybe, diags);
             check_expr(right, assigned, maybe, diags);
         }
+        ExprKind::IfElse { cond, then, other } => {
+            for e in [cond, then, other] {
+                check_expr(e, assigned, maybe, diags);
+            }
+        }
         ExprKind::Compare { left, ops } => {
             check_expr(left, assigned, maybe, diags);
             for (_, r) in ops {
@@ -486,6 +491,18 @@ fn check_expr(
             cond,
         }
         | ExprKind::SetComp {
+            elt,
+            target,
+            iter,
+            cond,
+        }
+        | ExprKind::DictComp {
+            elt,
+            target,
+            iter,
+            cond,
+        }
+        | ExprKind::Generator {
             elt,
             target,
             iter,

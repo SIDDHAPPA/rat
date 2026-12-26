@@ -1,0 +1,78 @@
+# After `isinstance(x, Dog)`, `x` is a `Dog`
+class Animal:
+    name: str
+
+    def sound(self) -> str:
+        return "..."
+
+class Dog(Animal):
+    tricks: list[str]
+
+    def sound(self) -> str:
+        return "woof"
+
+    def learn(self, t: str) -> int:
+        self.tricks.append(t)
+        return len(self.tricks)
+
+class Puppy(Dog):
+    age: int
+
+    def learn(self, t: str) -> int:
+        self.age += 1
+        self.tricks.append(t + "?")
+        return self.age
+
+class Cat(Animal):
+    lives: int
+
+def teach(d: Dog) -> None:
+    d.learn("sit")
+
+def visit(a: Animal) -> str:
+    if isinstance(a, Dog):
+        teach(a)
+        print(a.learn("roll"), len(a.tricks), a.learn("beg"))
+        a.name += "!"
+        return a.name + a.sound()
+    elif isinstance(a, Cat) and a.lives > 0:
+        a.lives -= 1
+        return a.name + str(a.lives)
+    return a.name
+
+pets: list[Animal] = [Dog("rex", []), Puppy("bit", [], 0), Cat("tom", 9), Animal("x")]
+for i in range(len(pets)):
+    print(visit(pets[i]))
+print(pets[0].name, pets[1].name)
+
+def lives(a: Animal | None) -> int:
+    if not isinstance(a, Cat):
+        return -1
+    return a.lives
+
+print(lives(None), lives(pets[0]), lives(pets[2]))
+print([p.tricks for p in pets if isinstance(p, Dog)])
+p = pets[1]
+print(p.age if isinstance(p, Puppy) else 0)
+
+class HasArea(Protocol):
+    def area(self) -> int: ...
+
+class Square:
+    side: int
+
+    def area(self) -> int:
+        return self.side * self.side
+
+class Room:
+    w: int
+
+    def area(self) -> int:
+        return self.w
+
+def grow(s: HasArea) -> int:
+    if isinstance(s, Square):
+        s.side += 1
+    return s.area()
+
+print(grow(Square(2)), grow(Room(7)))

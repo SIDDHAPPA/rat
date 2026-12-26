@@ -153,6 +153,11 @@ impl Renamer {
                 self.expr(left);
                 self.expr(right);
             }
+            ExprKind::IfElse { cond, then, other } => {
+                for e in [cond, then, other] {
+                    self.expr(e);
+                }
+            }
             ExprKind::Compare { left, ops } => {
                 self.expr(left);
                 ops.iter_mut().for_each(|(_, r)| self.expr(r));
@@ -188,6 +193,18 @@ impl Renamer {
                 cond,
             }
             | ExprKind::SetComp {
+                elt,
+                target,
+                iter,
+                cond,
+            }
+            | ExprKind::DictComp {
+                elt,
+                target,
+                iter,
+                cond,
+            }
+            | ExprKind::Generator {
                 elt,
                 target,
                 iter,

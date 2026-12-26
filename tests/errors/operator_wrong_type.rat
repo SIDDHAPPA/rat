@@ -1,0 +1,7 @@
+class V:
+    x: int
+
+    def __add__(self, o: "V") -> "V":
+        return V(self.x + o.x)
+
+print(V(1) + 2)

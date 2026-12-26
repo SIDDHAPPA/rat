@@ -254,6 +254,9 @@ impl Type {
             Type::Dict(k, _) => Some((**k).clone()),
             Type::Enumerate(t) => Some(Type::Tuple(vec![Type::Int, (**t).clone()])),
             Type::Zip(a, b) => Some(Type::Tuple(vec![(**a).clone(), (**b).clone()])),
+            Type::Tuple(ts) if !ts.is_empty() && ts.iter().all(|t| *t == ts[0]) => {
+                Some(ts[0].clone())
+            }
             Type::DictItems(k, v) => Some(Type::Tuple(vec![(**k).clone(), (**v).clone()])),
             _ => None,
         }

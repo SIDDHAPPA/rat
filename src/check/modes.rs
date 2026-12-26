@@ -483,6 +483,11 @@ fn visit_expr(
             visit_expr(left, sigs, typed, rebound, mutated);
             visit_expr(right, sigs, typed, rebound, mutated);
         }
+        ExprKind::IfElse { cond, then, other } => {
+            for e in [cond, then, other] {
+                visit_expr(e, sigs, typed, rebound, mutated);
+            }
+        }
         ExprKind::Compare { left, ops } => {
             visit_expr(left, sigs, typed, rebound, mutated);
             for (_, r) in ops {
@@ -536,6 +541,18 @@ fn visit_expr(
             cond,
         }
         | ExprKind::SetComp {
+            elt,
+            target,
+            iter,
+            cond,
+        }
+        | ExprKind::DictComp {
+            elt,
+            target,
+            iter,
+            cond,
+        }
+        | ExprKind::Generator {
             elt,
             target,
             iter,

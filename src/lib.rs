@@ -65,7 +65,7 @@ fn check_project(main_src: &str, main_path: &str) -> Result<CheckedProject, Comp
     if let Err(diags) = inherit::desugar_inheritance(&mut program) {
         return Err((diags, map));
     }
-    let typed = match check::check(&program) {
+    let typed = match check::check(&mut program) {
         Ok(t) => t,
         Err(diags) => return Err((diags, map)),
     };

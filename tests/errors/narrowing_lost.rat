@@ -1,0 +1,14 @@
+class A:
+    n: int
+
+class B(A):
+    m: int
+
+def f(a: A, c: bool) -> int:
+    if not isinstance(a, B):
+        return 0
+    if c:
+        a = A(1)
+    return a.m
+
+print(f(B(1, 2), True))

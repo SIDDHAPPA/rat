@@ -1,0 +1,60 @@
+# Operator methods
+class Vec:
+    x: int
+    y: int
+
+    def __add__(self, o: "Vec") -> "Vec":
+        return Vec(self.x + o.x, self.y + o.y)
+
+    def __sub__(self, o: "Vec") -> "Vec":
+        return Vec(self.x - o.x, self.y - o.y)
+
+    def __mul__(self, k: int) -> "Vec":
+        return Vec(self.x * k, self.y * k)
+
+    def __rmul__(self, k: int) -> "Vec":
+        return self * k
+
+    def __neg__(self) -> "Vec":
+        return Vec(-self.x, -self.y)
+
+    def __str__(self) -> str:
+        return "({}, {})".format(self.x, self.y)
+
+class Bag:
+    items: list[int]
+
+    def __iadd__(self, n: int) -> "Bag":
+        self.items.append(n)
+        return self
+
+    def __sub__(self, n: int) -> "Bag":
+        return Bag([i for i in self.items if i != n])
+
+    def __floordiv__(self, n: int) -> int:
+        return len(self.items) // n
+
+class Scaled(Vec):
+    def __add__(self, o: Vec) -> Vec:
+        return Vec(self.x * o.x, self.y * o.y)
+
+def fill(b: Bag) -> None:
+    b += 9
+
+a = Vec(1, 2)
+b = Vec(3, 4)
+print(a + b, a - b, a * 3, 3 * a, -a, (a + b).x, a + b + a * 2)
+a += b
+print(a, b)
+vs = [a, b]
+vs[0] -= b
+print(vs[0], a)
+s: Vec = Scaled(2, 3)
+print(s + b)
+
+bag = Bag([1])
+bag += 2
+fill(bag)
+print(bag.items, bag // 2)
+bag -= 1
+print(bag.items)

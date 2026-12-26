@@ -10,6 +10,8 @@ struct Parser {
     /// How many expressions, types, patterns or blocks we are inside of.
     depth: usize,
     block_depth: usize,
+    /// Statements that belong right after the one just returned.
+    more_stmts: Vec<Stmt>,
 }
 
 /// Each bracket counts three times: as an expression, a `not` operand and a unary operand.
@@ -17,6 +19,9 @@ const MAX_NESTING: usize = 600;
 const MAX_BLOCKS: usize = 100;
 /// Longest chain of operators or calls in one expression.
 const MAX_EXPR_DEPTH: usize = 1000;
+
+/// Start of the name of the hidden variable that holds the value in `a = b = value`.
+pub const CHAIN_NAME: &str = "__rat_chain";
 
 /// `expr as name` in a `with` statement.
 type WithItem = (Expr, Option<(String, NodeId, Span)>);
@@ -32,6 +37,7 @@ impl Parser {
             file,
             depth: 0,
             block_depth: 0,
+            more_stmts: Vec::new(),
         }
     }
 
@@ -151,7 +157,10 @@ impl Parser {
                 TokenKind::Use => self.parse_use_item()?,
                 _ => {
                     let s = self.parse_stmt()?;
-                    TopItem::Stmt(s)
+                    items.push(TopItem::Stmt(s));
+                    items.extend(self.more_stmts.drain(..).map(TopItem::Stmt));
+                    self.skip_newlines();
+                    continue;
                 }
             };
             items.push(item);
@@ -823,6 +832,22 @@ impl Parser {
                     })
                 }
             }
+            // `other: "Point"`, as Python needs inside `class Point` itself.
+            TokenKind::Str(text) => {
+                self.advance();
+                let bad = || Diagnostic::new("expected type annotation", tok.span);
+                let mut tokens = crate::lexer::lex(&text).map_err(|_| bad())?;
+                for t in &mut tokens {
+                    t.span = tok.span;
+                }
+                let mut inner = Parser::new(tokens, self.next_id, self.file);
+                inner.depth = self.depth;
+                let ann = inner.parse_type_ann().map_err(|_| bad())?;
+                if !matches!(inner.peek_kind(), TokenKind::Newline | TokenKind::Eof) {
+                    return Err(bad());
+                }
+                Ok(ann)
+            }
             _ => Err(Diagnostic::new("expected type annotation", tok.span)),
         }
     }
@@ -839,14 +864,28 @@ impl Parser {
             self.skip_newlines();
             while !matches!(self.peek_kind(), TokenKind::Dedent | TokenKind::Eof) {
                 stmts.push(self.parse_stmt()?);
+                stmts.append(&mut self.more_stmts);
                 self.skip_newlines();
             }
             self.block_depth -= 1;
             self.expect(&TokenKind::Dedent, "dedent")?;
             Ok(stmts)
         } else {
-            let s = self.parse_simple_stmt()?;
-            Ok(vec![s])
+            // Everything up to the end of the line: `if ok: a(); b()`.
+            let mut stmts = Vec::new();
+            loop {
+                stmts.push(self.parse_simple_stmt()?);
+                stmts.append(&mut self.more_stmts);
+                let after_semicolon = matches!(self.tokens[self.pos - 1].kind, TokenKind::Semicolon);
+                if !after_semicolon {
+                    break;
+                }
+                if matches!(self.peek_kind(), TokenKind::Newline) {
+                    self.advance();
+                    break;
+                }
+            }
+            Ok(stmts)
         }
     }
 
@@ -1581,7 +1620,17 @@ impl Parser {
                 // Plain assignment: `target = value`
                 if matches!(self.peek_kind(), TokenKind::Eq) {
                     self.advance();
-                    let value = self.parse_expr_or_tuple()?;
+                    let mut value = self.parse_expr_or_tuple()?;
+                    if matches!(self.peek_kind(), TokenKind::Eq) {
+                        let mut targets = vec![target, value];
+                        while matches!(self.peek_kind(), TokenKind::Eq) {
+                            self.advance();
+                            targets.push(self.parse_expr_or_tuple()?);
+                        }
+                        value = targets.pop().unwrap();
+                        self.expect_stmt_end()?;
+                        return Ok(self.chained_assignment(targets, value));
+                    }
                     let span = target.span.merge(value.span);
                     self.expect_stmt_end()?;
                     return Ok(Stmt {
@@ -1624,6 +1673,60 @@ impl Parser {
                 })
             }
         }
+    }
+
+    /// `a = b = value`: evaluates `value` once, then assigns it from left to right.
+    /// Returns the first statement and leaves the others in `more_stmts`.
+    fn chained_assignment(&mut self, targets: Vec<Expr>, value: Expr) -> Stmt {
+        let is_literal = matches!(
+            value.kind,
+            ExprKind::Int(_)
+                | ExprKind::Float(_)
+                | ExprKind::Str(_)
+                | ExprKind::Bool(_)
+                | ExprKind::None
+        );
+        let mut stmts = Vec::new();
+        let source = if is_literal {
+            value
+        } else {
+            let span = value.span;
+            let name = format!("{}{}", CHAIN_NAME, self.fresh_id().0);
+            let temp = Expr {
+                id: self.fresh_id(),
+                kind: ExprKind::Name(name),
+                span,
+            };
+            stmts.push(Stmt {
+                id: self.fresh_id(),
+                kind: StmtKind::Assign {
+                    target: temp.clone(),
+                    ann: None,
+                    value,
+                },
+                span,
+            });
+            temp
+        };
+        for target in targets {
+            let span = target.span.merge(source.span);
+            let value = Expr {
+                id: self.fresh_id(),
+                ..source.clone()
+            };
+            stmts.push(Stmt {
+                id: self.fresh_id(),
+                kind: StmtKind::Assign {
+                    target,
+                    ann: None,
+                    value,
+                },
+                span,
+            });
+        }
+        let first = stmts.remove(0);
+        self.more_stmts = stmts;
+        first
     }
 
     fn parse_expr_or_tuple(&mut self) -> Result<Expr, Diagnostic> {
@@ -1671,7 +1774,47 @@ impl Parser {
         if matches!(self.peek_kind(), TokenKind::Lambda) {
             return self.parse_lambda();
         }
-        self.parse_or()
+        let then = self.parse_or()?;
+        if !matches!(self.peek_kind(), TokenKind::If) {
+            return Ok(then);
+        }
+        self.advance();
+        let cond = self.parse_or()?;
+        self.expect(&TokenKind::Else, "`else` (as in `a if ok else b`)")?;
+        let other = self.parse_expr()?;
+        let span = then.span.merge(other.span);
+        Ok(Expr {
+            id: self.fresh_id(),
+            kind: ExprKind::IfElse {
+                cond: Box::new(cond),
+                then: Box::new(then),
+                other: Box::new(other),
+            },
+            span,
+        })
+    }
+
+    /// The part of a comprehension after the item: `for x in xs if ok`.
+    #[allow(clippy::type_complexity)]
+    fn parse_comp_for(&mut self) -> Result<(ForTarget, Box<Expr>, Option<Box<Expr>>), Diagnostic> {
+        self.expect(&TokenKind::For, "`for`")?;
+        let target = self.parse_for_target()?;
+        self.expect(&TokenKind::In, "`in`")?;
+        let iter = Box::new(self.parse_or()?);
+        let cond = if matches!(self.peek_kind(), TokenKind::If) {
+            self.advance();
+            Some(Box::new(self.parse_or()?))
+        } else {
+            None
+        };
+        if matches!(self.peek_kind(), TokenKind::For | TokenKind::If) {
+            return Err(Diagnostic::new(
+                "a comprehension can only have one `for` and one `if`",
+                self.peek().span,
+            )
+            .with_help("join conditions with `and`, or use a normal loop"));
+        }
+        Ok((target, iter, cond))
     }
 
     fn parse_lambda(&mut self) -> Result<Expr, Diagnostic> {
@@ -2034,7 +2177,31 @@ impl Parser {
                                 span,
                             });
                         } else {
-                            let val = self.parse_expr()?;
+                            let mut val = self.parse_expr()?;
+                            if matches!(self.peek_kind(), TokenKind::For) {
+                                let (target, iter, cond) = self.parse_comp_for()?;
+                                let end = cond.as_ref().map_or(iter.span, |c| c.span);
+                                let span = val.span.merge(end);
+                                if !args.is_empty()
+                                    || !matches!(self.peek_kind(), TokenKind::RParen)
+                                {
+                                    return Err(Diagnostic::new(
+                                        "a generator must be the only argument",
+                                        span,
+                                    )
+                                    .with_help("put `[` and `]` around it"));
+                                }
+                                val = Expr {
+                                    id: self.fresh_id(),
+                                    kind: ExprKind::Generator {
+                                        elt: Box::new(val),
+                                        target,
+                                        iter,
+                                        cond,
+                                    },
+                                    span,
+                                };
+                            }
                             let span = val.span;
                             if args.iter().any(|a: &CallArg| a.name.is_some()) {
                                 return Err(Diagnostic::new(
@@ -2252,6 +2419,11 @@ impl Parser {
                     });
                 }
                 let first = self.parse_expr()?;
+                if matches!(self.peek_kind(), TokenKind::For) {
+                    let span = tok.span.merge(first.span);
+                    return Err(Diagnostic::new("a generator isn't supported here", span)
+                        .with_help("make it a list: put `[` and `]` around it"));
+                }
                 if matches!(self.peek_kind(), TokenKind::Comma) {
                     let mut elts = vec![first];
                     while matches!(self.peek_kind(), TokenKind::Comma) {
@@ -2284,23 +2456,14 @@ impl Parser {
                 }
                 let first = self.parse_expr()?;
                 if matches!(self.peek_kind(), TokenKind::For) {
-                    self.advance();
-                    let target = self.parse_for_target()?;
-                    self.expect(&TokenKind::In, "`in`")?;
-                    let iter = self.parse_or()?;
-                    let cond = if matches!(self.peek_kind(), TokenKind::If) {
-                        self.advance();
-                        Some(Box::new(self.parse_expr()?))
-                    } else {
-                        None
-                    };
+                    let (target, iter, cond) = self.parse_comp_for()?;
                     let rb = self.expect(&TokenKind::RBracket, "`]`")?;
                     return Ok(Expr {
                         id: self.fresh_id(),
                         kind: ExprKind::ListComp {
                             elt: Box::new(first),
                             target,
-                            iter: Box::new(iter),
+                            iter,
                             cond,
                         },
                         span: tok.span.merge(rb.span),
@@ -2335,6 +2498,26 @@ impl Parser {
                 if matches!(self.peek_kind(), TokenKind::Colon) {
                     self.advance();
                     let v0 = self.parse_expr()?;
+                    if matches!(self.peek_kind(), TokenKind::For) {
+                        let (target, iter, cond) = self.parse_comp_for()?;
+                        let rb = self.expect(&TokenKind::RBrace, "`}`")?;
+                        let span = first.span.merge(v0.span);
+                        let elt = Box::new(Expr {
+                            id: self.fresh_id(),
+                            kind: ExprKind::Tuple(vec![first, v0]),
+                            span,
+                        });
+                        return Ok(Expr {
+                            id: self.fresh_id(),
+                            kind: ExprKind::DictComp {
+                                elt,
+                                target,
+                                iter,
+                                cond,
+                            },
+                            span: tok.span.merge(rb.span),
+                        });
+                    }
                     let mut entries = vec![(first, v0)];
                     while matches!(self.peek_kind(), TokenKind::Comma) {
                         self.advance();
@@ -2353,23 +2536,14 @@ impl Parser {
                         span: tok.span.merge(rb.span),
                     })
                 } else if matches!(self.peek_kind(), TokenKind::For) {
-                    self.advance();
-                    let target = self.parse_for_target()?;
-                    self.expect(&TokenKind::In, "`in`")?;
-                    let iter = self.parse_or()?;
-                    let cond = if matches!(self.peek_kind(), TokenKind::If) {
-                        self.advance();
-                        Some(Box::new(self.parse_expr()?))
-                    } else {
-                        None
-                    };
+                    let (target, iter, cond) = self.parse_comp_for()?;
                     let rb = self.expect(&TokenKind::RBrace, "`}`")?;
                     Ok(Expr {
                         id: self.fresh_id(),
                         kind: ExprKind::SetComp {
                             elt: Box::new(first),
                             target,
-                            iter: Box::new(iter),
+                            iter,
                             cond,
                         },
                         span: tok.span.merge(rb.span),

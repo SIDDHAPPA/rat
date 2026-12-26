@@ -12,6 +12,15 @@ enum VisitState {
     Done,
 }
 
+/// What a condition says about a variable.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Fact {
+    NotNone,
+    IsClass(String),
+}
+
+type Facts = HashSet<(String, Fact)>;
+
 struct Checker<'a> {
     program: &'a Program,
     store: TypeStore,
@@ -28,7 +37,11 @@ struct Checker<'a> {
     cur_local_spans: HashMap<String, Span>,
     cur_params: HashMap<String, Type>,
     cur_for_vars: HashSet<String>,
-    cur_narrowed: HashSet<String>,
+    cur_narrowed: Facts,
+    /// Types of operands that are part of an operator being checked.
+    known_types: HashMap<NodeId, Type>,
+    /// The last id given to an expression that isn't in the source.
+    next_synthetic: u32,
     cur_except_depth: usize,
     cur_finally_depth: usize,
     cur_type_params: HashSet<String>,
@@ -57,6 +70,7 @@ pub fn infer_program(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
             call_info: HashMap::new(),
             attr_info: HashMap::new(),
             narrowed: HashSet::new(),
+            narrowed_class: HashMap::new(),
             moved_nodes: HashSet::new(),
             fn_values: HashMap::new(),
             lambda_captures: HashMap::new(),
@@ -72,6 +86,10 @@ pub fn infer_program(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
             has_toplevel_stmts: false,
             has_user_main: false,
             toplevel_vars: HashSet::new(),
+            operator_calls: HashMap::new(),
+            operator_stmts: HashMap::new(),
+            in_place_calls: Vec::new(),
+            formats: HashMap::new(),
         },
         fn_defs: HashMap::new(),
         fn_state: HashMap::new(),
@@ -85,6 +103,8 @@ pub fn infer_program(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
         cur_params: HashMap::new(),
         cur_for_vars: HashSet::new(),
         cur_narrowed: HashSet::new(),
+        known_types: HashMap::new(),
+        next_synthetic: 1 << 31,
         cur_except_depth: 0,
         cur_finally_depth: 0,
         cur_type_params: HashSet::new(),
@@ -1624,7 +1644,9 @@ impl<'a> Checker<'a> {
         let spans = std::mem::take(&mut self.cur_local_spans);
         for (name, ty) in locals {
             let resolved = self.store.deep_resolve(&ty);
-            if resolved.has_unresolved_var() && !matches!(resolved, Type::Unknown) {
+            // In `a = b = []`, `a` and `b` get the error.
+            let is_hidden = name.starts_with(crate::parser::CHAIN_NAME);
+            if resolved.has_unresolved_var() && !matches!(resolved, Type::Unknown) && !is_hidden {
                 let span = spans.get(&name).copied().unwrap_or_else(Span::dummy);
                 let msg = match &resolved {
                     Type::List(_) => format!(
@@ -1715,6 +1737,7 @@ impl<'a> Checker<'a> {
     }
 
     fn bind_var(&mut self, name: &str, new_ty: Type, span: Span, is_int_lit: bool) {
+        self.cur_narrowed.retain(|(n, f)| n != name || *f == Fact::NotNone);
         if let Some(existing) = self
             .cur_params
             .get(name)
@@ -1745,9 +1768,9 @@ impl<'a> Checker<'a> {
             if let Type::Optional(inner) = &re {
                 let inner_r = self.store.deep_resolve(inner);
                 if rn != Type::None && !matches!(rn, Type::Optional(_)) && (rn == inner_r || (inner_r == Type::Float && rn == Type::Int)) {
-                    self.cur_narrowed.insert(name.to_string());
+                    self.cur_narrowed.insert((name.to_string(), Fact::NotNone));
                 } else {
-                    self.cur_narrowed.remove(name);
+                    self.cur_narrowed.remove(&(name.to_string(), Fact::NotNone));
                 }
             }
         } else {
@@ -1866,7 +1889,7 @@ impl<'a> Checker<'a> {
                 }
             }
             StmtKind::Assert { cond, msg } => {
-                self.check_condition(cond);
+                let (yes, _) = self.check_condition_facts(cond);
                 if let Some(m) = msg {
                     let mt = self.check_expr(m, Some(&Type::Str), false);
                     let rmt = self.store.deep_resolve(&mt);
@@ -1877,6 +1900,7 @@ impl<'a> Checker<'a> {
                         ));
                     }
                 }
+                self.cur_narrowed.extend(yes);
             }
             StmtKind::Delete(targets) => {
                 for t in targets {
@@ -1942,6 +1966,7 @@ impl<'a> Checker<'a> {
                         stmt.span,
                     ));
                 }
+                self.forget_classes(body);
                 let base_narrow = self.cur_narrowed.clone();
                 for s in body {
                     self.check_stmt(s);
@@ -1972,6 +1997,10 @@ impl<'a> Checker<'a> {
                     self.cur_except_depth -= 1;
                 }
                 self.cur_narrowed = base_narrow;
+                for h in handlers {
+                    self.forget_classes(&h.body);
+                }
+                self.forget_classes(else_body.as_deref().unwrap_or_default());
                 if let Some(fb) = finally_body {
                     self.cur_finally_depth += 1;
                     for s in fb {
@@ -2010,12 +2039,19 @@ impl<'a> Checker<'a> {
                             self.cur_local_spans.insert(bname, bspan);
                         }
                     }
+                    let before = self.cur_narrowed.clone();
                     if let Some(g) = &arm.guard {
                         let _ = self.check_expr(g, Some(&Type::Bool), true);
+                        let (yes, _) = self.known_facts(g);
+                        self.cur_narrowed.extend(yes);
                     }
                     for s in &arm.body {
                         self.check_stmt(s);
                     }
+                    self.cur_narrowed = before;
+                }
+                for arm in arms {
+                    self.forget_classes(&arm.body);
                 }
                 self.check_match_exhaustive(&subj_resolved, arms, stmt.span);
             }
@@ -2173,6 +2209,9 @@ impl<'a> Checker<'a> {
                 if rt == Type::Unknown || rv == Type::Unknown {
                     return;
                 }
+                if self.check_operator_assign(stmt, *op, (target, &rt), (value, &rv)) {
+                    return;
+                }
                 match (op, &rt, &rv) {
                     (AugOp::Add, Type::Str, Type::Str) => {}
                     (AugOp::Add, Type::List(a), Type::List(b)) => {
@@ -2218,45 +2257,38 @@ impl<'a> Checker<'a> {
                     }
                     return;
                 }
-                let base_narrowed = self.cur_narrowed.clone();
-                let mut false_acc = base_narrowed.clone();
-                let mut single_early_exit_narrow: Option<HashSet<String>> = None;
-
-                for (bi, (cond, body)) in branches.iter().enumerate() {
+                let mut false_acc = self.cur_narrowed.clone();
+                // What holds at the end of each branch that goes on after the `if`.
+                let mut ends: Vec<Facts> = Vec::new();
+                for (cond, body) in branches {
                     self.cur_narrowed = false_acc.clone();
                     let (t_facts, f_facts) = self.check_condition_facts(cond);
-                    let mut branch_narrow = false_acc.clone();
-                    branch_narrow.extend(t_facts);
-                    self.cur_narrowed = branch_narrow;
+                    self.cur_narrowed.extend(t_facts);
                     for s in body {
                         self.check_stmt(s);
                     }
-                    let mut next_false = false_acc.clone();
-                    next_false.extend(f_facts);
-                    if bi == 0 && branches.len() == 1 && else_body.is_none() && body_always_exits(body) {
-                        single_early_exit_narrow = Some(next_false.clone());
+                    if !body_always_exits(body) {
+                        ends.push(self.cur_narrowed.clone());
                     }
-                    false_acc = next_false;
+                    false_acc.extend(f_facts);
                 }
-                if let Some(eb) = else_body {
-                    self.cur_narrowed = false_acc;
-                    for s in eb {
-                        self.check_stmt(s);
-                    }
+                self.cur_narrowed = false_acc.clone();
+                for s in else_body.iter().flatten() {
+                    self.check_stmt(s);
                 }
-                if let Some(narrowed_after) = single_early_exit_narrow {
-                    self.cur_narrowed = narrowed_after;
-                } else {
-                    self.cur_narrowed = base_narrowed;
+                if !else_body.as_ref().is_some_and(|b| body_always_exits(b)) {
+                    ends.push(self.cur_narrowed.clone());
                 }
+                self.cur_narrowed = ends
+                    .into_iter()
+                    .reduce(|a, b| a.intersection(&b).cloned().collect())
+                    .unwrap_or(false_acc);
             }
             StmtKind::While { cond, body } => {
                 // Pre-scan: drop narrowing for any variable assigned Optional/None in the loop body.
                 let mut assigned_in_loop = HashSet::new();
                 collect_loop_assigned_vars(body, &mut assigned_in_loop);
-                for v in &assigned_in_loop {
-                    self.cur_narrowed.remove(v);
-                }
+                self.cur_narrowed.retain(|(n, _)| !assigned_in_loop.contains(n));
                 let base_narrowed = self.cur_narrowed.clone();
                 let (t_facts, _f_facts) = self.check_condition_facts(cond);
                 let mut body_narrow = base_narrowed.clone();
@@ -2269,9 +2301,11 @@ impl<'a> Checker<'a> {
             }
             StmtKind::For { target, iter, body } => {
                 let added_for_vars = self.bind_for_target(target, iter);
+                self.forget_classes(body);
                 for s in body {
                     self.check_stmt(s);
                 }
+                self.forget_classes(body);
                 for v in added_for_vars {
                     self.cur_for_vars.remove(&v);
                 }
@@ -2323,6 +2357,62 @@ impl<'a> Checker<'a> {
     }
 
     /// The type of the items a comprehension makes.
+    /// The type of a value that is `a` or `b`, such as `x if ok else y`.
+    fn either_type(&mut self, expected: Option<&Type>, a: &Type, b: &Type, span: Span) -> Type {
+        let (ra, rb) = (self.store.deep_resolve(a), self.store.deep_resolve(b));
+        if ra == Type::Unknown || rb == Type::Unknown {
+            return if ra == Type::Unknown { rb } else { ra };
+        }
+        if let Some(want) = expected.map(|t| self.store.deep_resolve(t)) {
+            let is_known = !matches!(want, Type::Unknown | Type::Var(_));
+            if is_known && self.compat(&want, &ra).is_ok() && self.compat(&want, &rb).is_ok() {
+                return self.store.deep_resolve(&want);
+            }
+        }
+        let is_number = |t: &Type| matches!(t, Type::Int | Type::Float);
+        if ra == rb {
+            return ra;
+        }
+        if !(is_number(&ra) && is_number(&rb)) {
+            let joined = match (&ra, &rb) {
+                (Type::None, t) | (t, Type::None) => match t {
+                    Type::Optional(_) => Some(t.clone()),
+                    _ => Some(Type::Optional(Box::new(t.clone()))),
+                },
+                (Type::Optional(_), _) => self.compat(&ra, &rb).ok(),
+                (_, Type::Optional(_)) => self.compat(&rb, &ra).ok(),
+                (Type::Class(x), Type::Class(y)) => {
+                    let mut base = Some(x.clone());
+                    while let Some(c) = &base {
+                        if self.typed.is_subtype(y, c) {
+                            break;
+                        }
+                        base = self.typed.class_bases.get(c).cloned().flatten();
+                    }
+                    base.map(Type::Class)
+                }
+                (_, Type::Protocol(_)) => self.compat(&rb, &ra).ok(),
+                _ => self.compat(&ra, &rb).ok(),
+            };
+            if let Some(t) = joined {
+                return self.store.deep_resolve(&t);
+            }
+        }
+        let mut d = Diagnostic::new(
+            format!(
+                "the two sides of this `if`-`else` have different types: `{}` and `{}`",
+                ra.display(),
+                rb.display()
+            ),
+            span,
+        );
+        if is_number(&ra) && is_number(&rb) {
+            d = d.with_help("make both `float`, e.g. `1.0` or `float(n)`");
+        }
+        self.diags.push(d);
+        Type::Unknown
+    }
+
     fn check_comprehension(
         &mut self,
         elt: &Expr,
@@ -2333,10 +2423,14 @@ impl<'a> Checker<'a> {
         for v in self.bind_for_target(target, iter) {
             self.cur_for_vars.remove(&v);
         }
+        let saved = self.cur_narrowed.clone();
         if let Some(c) = cond {
-            self.check_condition(c);
+            let (yes, _) = self.check_condition_facts(c);
+            self.cur_narrowed.extend(yes);
         }
-        self.check_expr(elt, None, false)
+        let ty = self.check_expr(elt, None, false);
+        self.cur_narrowed = saved;
+        ty
     }
 
     fn assign_target(&mut self, target: &Expr, val_ty: Type, span: Span, is_int_lit: bool) {
@@ -2491,7 +2585,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn check_condition_facts(&mut self, expr: &Expr) -> (HashSet<String>, HashSet<String>) {
+    fn check_condition_facts(&mut self, expr: &Expr) -> (Facts, Facts) {
         match &expr.kind {
             ExprKind::Unary {
                 op: UnaryOp::Not,
@@ -2542,9 +2636,9 @@ impl<'a> Checker<'a> {
                         Some(ty @ Type::Optional(_)) => {
                             self.typed.node_types.insert(left.id, ty);
                             if op == CmpOp::IsNot {
-                                t.insert(n.clone());
+                                t.insert((n.clone(), Fact::NotNone));
                             } else {
-                                f.insert(n.clone());
+                                f.insert((n.clone(), Fact::NotNone));
                             }
                         }
                         Some(Type::None) => {
@@ -2577,9 +2671,89 @@ impl<'a> Checker<'a> {
             }
             _ => {
                 self.check_condition(expr);
-                (HashSet::new(), HashSet::new())
+                self.known_facts(expr)
             }
         }
+    }
+
+    /// What holds if the condition `expr`, which is checked already, is true, and if it is false.
+    fn known_facts(&self, expr: &Expr) -> (Facts, Facts) {
+        let (mut yes, mut no) = (Facts::new(), Facts::new());
+        match &expr.kind {
+            ExprKind::Unary {
+                op: UnaryOp::Not,
+                expr: inner,
+            } => {
+                (no, yes) = self.known_facts(inner);
+            }
+            ExprKind::Binary { op, left, right } if matches!(op, BinOp::And | BinOp::Or) => {
+                let (lt, lf) = self.known_facts(left);
+                let (rt, rf) = self.known_facts(right);
+                if *op == BinOp::And {
+                    yes = lt.into_iter().chain(rt).collect();
+                } else {
+                    no = lf.into_iter().chain(rf).collect();
+                }
+            }
+            ExprKind::Compare { left, ops } => {
+                let optional = matches!(self.typed.node_types.get(&left.id), Some(Type::Optional(_)));
+                if let (ExprKind::Name(n), [(op, _)], true) = (&left.kind, ops.as_slice(), optional) {
+                    match op {
+                        CmpOp::IsNot => yes.insert((n.clone(), Fact::NotNone)),
+                        CmpOp::Is => no.insert((n.clone(), Fact::NotNone)),
+                        _ => false,
+                    };
+                }
+            }
+            ExprKind::Call { args, .. } => {
+                let target = match self.typed.call_info.get(&expr.id).map(|c| &c.kind) {
+                    Some(CallKind::IsInstance { target_class }) => target_class,
+                    _ => return (yes, no),
+                };
+                let name = match args.first().map(|a| &a.value.kind) {
+                    Some(ExprKind::Name(n)) if n != "self" => n,
+                    _ => return (yes, no),
+                };
+                let Some(declared) = self.lookup_declared(name) else {
+                    return (yes, no);
+                };
+                let declared = match self.store.deep_resolve(&declared) {
+                    Type::Optional(t) => {
+                        yes.insert((name.clone(), Fact::NotNone));
+                        *t
+                    }
+                    t => t,
+                };
+                if self.can_be_class(&declared, target) {
+                    yes.insert((name.clone(), Fact::IsClass(target.clone())));
+                }
+            }
+            _ => {}
+        }
+        (yes, no)
+    }
+
+    /// Can a variable of type `ty` hold an object of `class`, more specific than `ty` says?
+    fn can_be_class(&self, ty: &Type, class: &str) -> bool {
+        match ty {
+            Type::Class(c) => c != class && self.typed.is_subtype(class, c),
+            Type::Protocol(p) => {
+                let is_impl = |c: &str| {
+                    self.typed.protocol_impls.get(p).is_some_and(|v| v.iter().any(|x| x == c))
+                };
+                let subclasses = self.typed.class_descendants.get(class);
+                is_impl(class) && subclasses.into_iter().flatten().all(|c| is_impl(c))
+            }
+            _ => false,
+        }
+    }
+
+    /// Drops what `isinstance` told about the variables that `stmts` assign.
+    fn forget_classes(&mut self, stmts: &[Stmt]) {
+        let mut assigned = HashSet::new();
+        collect_loop_assigned_vars(stmts, &mut assigned);
+        self.cur_narrowed
+            .retain(|(n, f)| *f == Fact::NotNone || !assigned.contains(n));
     }
 
     fn check_condition(&mut self, expr: &Expr) {
@@ -2594,6 +2768,9 @@ impl<'a> Checker<'a> {
     }
 
     fn check_expr(&mut self, expr: &Expr, expected: Option<&Type>, in_cond: bool) -> Type {
+        if let Some(t) = self.known_types.get(&expr.id) {
+            return t.clone();
+        }
         let ty = match &expr.kind {
             ExprKind::Int(_) => {
                 if matches!(expected.map(|t| self.store.resolve(t)), Some(Type::Float)) {
@@ -2661,6 +2838,9 @@ impl<'a> Checker<'a> {
                     _ => (None, None),
                 };
                 let mut saved_entries: Vec<(String, Option<Type>)> = Vec::new();
+                let narrowed_outside = self.cur_narrowed.clone();
+                self.cur_narrowed
+                    .retain(|(n, _)| params.iter().all(|p| p.name != *n));
                 let mut param_tys = Vec::new();
                 for (i, p) in params.iter().enumerate() {
                     let pty = if let Some(ann) = &p.ann {
@@ -2688,6 +2868,7 @@ impl<'a> Checker<'a> {
                         ));
                     }
                 }
+                self.cur_narrowed = narrowed_outside;
                 for (name, prev) in saved_entries {
                     match prev {
                         Some(t) => {
@@ -2725,6 +2906,17 @@ impl<'a> Checker<'a> {
             ExprKind::Unary { op, expr: inner } => {
                 let it = self.check_expr(inner, None, *op == UnaryOp::Not && in_cond);
                 let ri = self.store.deep_resolve(&it);
+                let method = match op {
+                    UnaryOp::Neg => "__neg__",
+                    UnaryOp::Pos => "__pos__",
+                    UnaryOp::BitNot => "__invert__",
+                    UnaryOp::Not => "",
+                };
+                if self.defines_method(&ri, method) {
+                    let ty =
+                        self.check_operator_call(expr.id, (inner, &ri), method, None, expr.span);
+                    return self.record_type(expr.id, ty);
+                }
                 match op {
                     UnaryOp::Not => {
                         if !in_cond && ri != Type::Bool && ri != Type::Unknown {
@@ -2782,7 +2974,7 @@ impl<'a> Checker<'a> {
                 }
             }
             ExprKind::Binary { op, left, right } => {
-                self.check_binary(*op, left, right, expr.span, in_cond)
+                self.check_binary(expr.id, *op, left, right, expr.span, in_cond)
             }
             ExprKind::Compare { left, ops } => {
                 let mut prev_ty = self.check_expr(left, None, false);
@@ -2840,6 +3032,18 @@ impl<'a> Checker<'a> {
                                     self.diags.push(Diagnostic::new(
                                         format!("`in str` requires `str`, not `{}`", lp.display()),
                                         left.span,
+                                    ));
+                                }
+                            }
+                            Type::Tuple(ts) => {
+                                if let Some(t) = ts.iter().find(|t| !self.can_compare(&lp, t)) {
+                                    self.diags.push(Diagnostic::new(
+                                        format!(
+                                            "can't compare `{}` and `{}`",
+                                            lp.display(),
+                                            t.display()
+                                        ),
+                                        rhs.span,
                                     ));
                                 }
                             }
@@ -3062,6 +3266,47 @@ impl<'a> Checker<'a> {
                     }
                 }
                 Type::Set(Box::new(self.store.deep_resolve(&elem)))
+            }
+            ExprKind::DictComp {
+                elt,
+                target,
+                iter,
+                cond,
+            } => {
+                let et = self.check_comprehension(elt, target, iter, cond.as_deref());
+                let Type::Tuple(kv) = self.store.deep_resolve(&et) else {
+                    unreachable!("the parser builds a tuple");
+                };
+                if kv[0] != Type::Unknown && !kv[0].is_valid_dict_key() {
+                    self.diags.push(Diagnostic::new(
+                        format!(
+                            "dict key must be `int`, `str`, `bool`, or a tuple of keys, not `{}`",
+                            kv[0].display()
+                        ),
+                        elt.children()[0].span,
+                    ));
+                }
+                Type::Dict(Box::new(kv[0].clone()), Box::new(kv[1].clone()))
+            }
+            ExprKind::Generator {
+                elt,
+                target,
+                iter,
+                cond,
+            } => {
+                let et = self.check_comprehension(elt, target, iter, cond.as_deref());
+                Type::List(Box::new(et))
+            }
+            ExprKind::IfElse { cond, then, other } => {
+                let (yes, no) = self.check_condition_facts(cond);
+                let saved = self.cur_narrowed.clone();
+                self.cur_narrowed.extend(yes);
+                let t = self.check_expr(then, expected, false);
+                self.cur_narrowed = saved.clone();
+                self.cur_narrowed.extend(no);
+                let o = self.check_expr(other, expected, false);
+                self.cur_narrowed = saved;
+                self.either_type(expected, &t, &o, expr.span)
             }
             ExprKind::SetComp {
                 elt,
@@ -3331,14 +3576,35 @@ impl<'a> Checker<'a> {
 
     fn check_name(&mut self, name: &str, node_id: NodeId, span: Span) -> Type {
         if let Some(t) = self.lookup_declared(name) {
-            let resolved = self.store.deep_resolve(&t);
-            if self.cur_narrowed.contains(name) {
-                if let Type::Optional(inner) = resolved {
+            let mut ty = self.store.deep_resolve(&t);
+            self.typed.narrowed.remove(&node_id);
+            self.typed.narrowed_class.remove(&node_id);
+            if self.cur_narrowed.contains(&(name.to_string(), Fact::NotNone)) {
+                if let Type::Optional(inner) = ty {
                     self.typed.narrowed.insert(node_id);
-                    return *inner;
+                    ty = *inner;
                 }
             }
-            return resolved;
+            // The most specific class that fits. Sorted, so that it is always the same one.
+            let mut classes: Vec<&String> = self
+                .cur_narrowed
+                .iter()
+                .filter_map(|(n, f)| match f {
+                    Fact::IsClass(c) if n == name => Some(c),
+                    _ => None,
+                })
+                .filter(|c| self.can_be_class(&ty, c))
+                .collect();
+            classes.sort();
+            let best = classes
+                .iter()
+                .find(|c| !classes.iter().any(|d| d != *c && self.typed.is_subtype(d, c)))
+                .map(|c| c.to_string());
+            if let Some(class) = best {
+                self.typed.narrowed_class.insert(node_id, (ty, class.clone()));
+                return Type::Class(class);
+            }
+            return ty;
         }
         if let Some(math_item) = self.typed.imports.math_from.get(name) {
             if MATH_CONSTANTS.contains(&math_item.as_str()) {
@@ -3424,8 +3690,198 @@ impl<'a> Checker<'a> {
         let _ = self.store.unify(var, &pinned);
     }
 
+    /// Does a value of type `ty` have a method `name` that the program defines?
+    fn defines_method(&self, ty: &Type, name: &str) -> bool {
+        let in_protocol = |p: &String| {
+            self.typed
+                .protocols
+                .get(p)
+                .is_some_and(|p| p.methods.iter().any(|m| m.name == name))
+        };
+        match ty {
+            Type::Class(c) | Type::GenericClass(c, _) | Type::Enum(c, _) => {
+                self.typed.has_method(c, name)
+            }
+            Type::Protocol(p) => in_protocol(p),
+            Type::Param(t) => self.cur_type_param_bounds.get(t).is_some_and(in_protocol),
+            _ => false,
+        }
+    }
+
+    fn synthetic_id(&mut self) -> NodeId {
+        self.next_synthetic += 1;
+        NodeId(self.next_synthetic)
+    }
+
+    /// Checks `recv.method(arg)` written as an operator. `known` are the operands' types.
+    fn check_operator_call(
+        &mut self,
+        id: NodeId,
+        (recv, recv_ty): (&Expr, &Type),
+        method: &str,
+        arg: Option<(&Expr, &Type)>,
+        span: Span,
+    ) -> Type {
+        let callee = Expr {
+            id: self.synthetic_id(),
+            kind: ExprKind::Attr {
+                value: Box::new(recv.clone()),
+                name: method.to_string(),
+            },
+            span,
+        };
+        let args: Vec<CallArg> = arg
+            .iter()
+            .map(|(a, _)| CallArg {
+                name: None,
+                value: (*a).clone(),
+                span: a.span,
+            })
+            .collect();
+        // The operands are checked already; doing it again for every level of `a + b + c`
+        // would take exponential time.
+        let operands = std::iter::once((recv, recv_ty)).chain(arg);
+        let ids: Vec<NodeId> = operands
+            .map(|(e, t)| {
+                self.known_types.insert(e.id, t.clone());
+                e.id
+            })
+            .collect();
+        let ty = self.check_call(id, &callee, &args, span);
+        for i in ids {
+            self.known_types.remove(&i);
+        }
+        let kind = ExprKind::Call {
+            callee: Box::new(callee),
+            args,
+        };
+        self.typed.operator_calls.insert(id, Expr { id, kind, span });
+        ty
+    }
+
+    /// Checks `left op right` if one of them defines the operator.
+    fn check_operator(
+        &mut self,
+        id: NodeId,
+        op: BinOp,
+        left: (&Expr, &Type),
+        right: (&Expr, &Type),
+        span: Span,
+    ) -> Option<Type> {
+        let (method, reflected) = crate::check::operator_methods(op)?;
+        let has_reflected = self.defines_method(right.1, reflected);
+        if self.defines_method(left.1, method) {
+            let fits = match left.1 {
+                Type::Class(c) => {
+                    let sig = self.typed.func_sigs.get(&format!("{}::{}", c, method));
+                    let want = sig.and_then(|s| s.params.first()).map(|p| p.ty.clone());
+                    want.is_none_or(|w| self.compat(&w, right.1).is_ok())
+                }
+                _ => true,
+            };
+            if fits || !has_reflected {
+                return Some(self.check_operator_call(id, left, method, Some(right), span));
+            }
+        }
+        if !has_reflected {
+            return None;
+        }
+        let has_call = |e: &Expr| {
+            let mut found = false;
+            e.walk(&mut |x| found |= matches!(x.kind, ExprKind::Call { .. } | ExprKind::Await(_)));
+            found
+        };
+        if has_call(left.0) && has_call(right.0) {
+            self.diags.push(
+                Diagnostic::new(
+                    format!("can't tell which side of `{}` to run first", reflected),
+                    span,
+                )
+                .with_help("store the left side in a variable first"),
+            );
+            return Some(Type::Unknown);
+        }
+        Some(self.check_operator_call(id, right, reflected, Some(left), span))
+    }
+
+    /// Checks `target op= value` if the class of one of them defines the operator.
+    fn check_operator_assign(
+        &mut self,
+        stmt: &Stmt,
+        op: AugOp,
+        (target, target_ty): (&Expr, &Type),
+        (value, value_ty): (&Expr, &Type),
+    ) -> bool {
+        let (in_place, op) = match op {
+            AugOp::Add => ("__iadd__", BinOp::Add),
+            AugOp::Sub => ("__isub__", BinOp::Sub),
+            AugOp::Mul => ("__imul__", BinOp::Mul),
+            AugOp::Div => ("__itruediv__", BinOp::Div),
+            AugOp::FloorDiv => ("__ifloordiv__", BinOp::FloorDiv),
+            AugOp::Mod => ("__imod__", BinOp::Mod),
+        };
+        let (method, reflected) = crate::check::operator_methods(op).unwrap();
+        let is_in_place = self.defines_method(target_ty, in_place);
+        if !is_in_place
+            && !self.defines_method(target_ty, method)
+            && !self.defines_method(value_ty, reflected)
+        {
+            return false;
+        }
+        let mut has_call = false;
+        target.walk(&mut |e| has_call |= matches!(e.kind, ExprKind::Call { .. } | ExprKind::Await(_)));
+        if has_call {
+            self.diags.push(
+                Diagnostic::new("this target can't contain a call", target.span)
+                    .with_help("store the result of the call in a variable first"),
+            );
+            return true;
+        }
+        let read = crate::inherit::clone_expr_fresh(target, &mut self.next_synthetic);
+        let read_ty = self.check_expr(&read, None, false);
+        let read_ty = self.store.deep_resolve(&read_ty);
+        let id = self.synthetic_id();
+        let (left, right) = ((&read, &read_ty), (value, value_ty));
+        if is_in_place {
+            // `a.__iadd__(b)` changes `a` itself, also when `a` belongs to the caller.
+            // `check_program` makes sure that the method gives back `self`.
+            self.check_operator_call(id, left, in_place, Some(right), stmt.span);
+            if let Some(call) = self.typed.operator_calls.get(&id).cloned() {
+                self.typed.in_place_calls.push((id, stmt.span));
+                self.typed.operator_stmts.insert(
+                    stmt.id,
+                    Stmt {
+                        id: stmt.id,
+                        kind: StmtKind::Expr(call),
+                        span: stmt.span,
+                    },
+                );
+            }
+            return true;
+        }
+        let new_ty = self.check_operator(id, op, left, right, stmt.span);
+        let Some(call) = self.typed.operator_calls.get(&id).cloned() else {
+            return true;
+        };
+        let new = Stmt {
+            id: stmt.id,
+            kind: StmtKind::Assign {
+                target: target.clone(),
+                ann: None,
+                value: call,
+            },
+            span: stmt.span,
+        };
+        self.known_types.insert(id, new_ty.unwrap_or(Type::Unknown));
+        self.check_stmt(&new);
+        self.known_types.remove(&id);
+        self.typed.operator_stmts.insert(stmt.id, new);
+        true
+    }
+
     fn check_binary(
         &mut self,
+        id: NodeId,
         op: BinOp,
         left: &Expr,
         right: &Expr,
@@ -3433,7 +3889,13 @@ impl<'a> Checker<'a> {
         in_cond: bool,
     ) -> Type {
         let lt = self.check_expr(left, None, in_cond && matches!(op, BinOp::And | BinOp::Or));
+        let saved = self.cur_narrowed.clone();
+        if matches!(op, BinOp::And | BinOp::Or) {
+            let (yes, no) = self.known_facts(left);
+            self.cur_narrowed.extend(if op == BinOp::And { yes } else { no });
+        }
         let rt = self.check_expr(right, None, in_cond && matches!(op, BinOp::And | BinOp::Or));
+        self.cur_narrowed = saved;
         self.pin_unknown_operand(op, &lt, &rt);
         let rl = self.store.deep_resolve(&lt);
         let rr = self.store.deep_resolve(&rt);
@@ -3459,6 +3921,9 @@ impl<'a> Checker<'a> {
             } else {
                 Type::Unknown
             };
+        }
+        if let Some(t) = self.check_operator(id, op, (left, &rl), (right, &rr), span) {
+            return t;
         }
 
         match op {
@@ -3647,6 +4112,26 @@ impl<'a> Checker<'a> {
     ) -> Type {
         let errors_before = self.diags.len();
         let ty = self.check_call_kind(call_id, callee, args, span);
+        if let [CallArg { value, .. }] = args {
+            if matches!(value.kind, ExprKind::Generator { .. }) {
+                let reads_items = match self.typed.call_info.get(&call_id).map(|c| &c.kind) {
+                    Some(CallKind::Builtin(f)) => matches!(
+                        f.as_str(),
+                        "sum" | "min" | "max" | "sorted" | "list" | "set" | "any" | "all"
+                    ),
+                    Some(CallKind::BuiltinMethod { method }) => {
+                        matches!(method.as_str(), "join" | "extend")
+                    }
+                    _ => false,
+                };
+                if !reads_items && self.diags.len() == errors_before {
+                    self.diags.push(
+                        Diagnostic::new("a generator isn't supported here", value.span)
+                            .with_help("make it a list: put `[` and `]` around it"),
+                    );
+                }
+            }
+        }
         let positional_only = match self.typed.call_info.get(&call_id).map(|c| &c.kind) {
             Some(CallKind::Builtin(f)) => {
                 matches!(f.as_str(), "map" | "filter" | "gather" | "sleep_ms")
@@ -3719,6 +4204,10 @@ impl<'a> Checker<'a> {
                         }
                     }
                 }
+            }
+            if let (ExprKind::Str(template), "format") = (&value.kind, name.as_str()) {
+                self.check_expr(value, None, false);
+                return self.check_format_call(call_id, template, value.span, args);
             }
             let recv_ty = self.check_expr(value, None, false);
             let rr = self.store.deep_resolve(&recv_ty);
@@ -5603,6 +6092,58 @@ impl<'a> Checker<'a> {
         self.check_assign_compat(want, &got, &arg.value, None);
     }
 
+    /// `"{} is {}".format(a, b)`
+    fn check_format_call(
+        &mut self,
+        call_id: NodeId,
+        template: &str,
+        span: Span,
+        args: &[CallArg],
+    ) -> Type {
+        let tys: Vec<Type> = args
+            .iter()
+            .map(|a| {
+                let t = self.check_expr(&a.value, None, false);
+                self.store.deep_resolve(&t)
+            })
+            .collect();
+        self.typed.call_info.insert(
+            call_id,
+            CallInfo {
+                kind: CallKind::BuiltinMethod {
+                    method: "format".to_string(),
+                },
+                arg_map: (0..args.len()).map(Some).collect(),
+            },
+        );
+        match parse_format(template, args) {
+            Err(msg) => self.diags.push(Diagnostic::new(msg, span)),
+            Ok(parts) => {
+                for p in &parts {
+                    let FormatPart::Arg(i, spec) = p else {
+                        continue;
+                    };
+                    let is_number = tys[*i].is_numeric() || tys[*i] == Type::Unknown;
+                    if !is_valid_format_spec(spec) {
+                        self.diags
+                            .push(Diagnostic::new(format!("unsupported format spec `{}`", spec), span));
+                    } else if spec.starts_with('.') && !is_number {
+                        self.diags.push(Diagnostic::new(
+                            format!(
+                                "format spec `{}` requires a number, not `{}`",
+                                spec,
+                                tys[*i].display()
+                            ),
+                            args[*i].value.span,
+                        ));
+                    }
+                }
+                self.typed.formats.insert(call_id, parts);
+            }
+        }
+        Type::Str
+    }
+
     fn check_builtin_method_call(
         &mut self,
         call_id: NodeId,
@@ -5639,6 +6180,17 @@ impl<'a> Checker<'a> {
                     .with_help(format!("supported {} methods: {}", kind, known.join(", "))),
             );
             return Type::Unknown;
+        }
+
+        if (kind, method) == ("str", "format") {
+            for a in args {
+                self.check_expr(&a.value, None, false);
+            }
+            self.diags.push(
+                Diagnostic::new("`format` needs the text written right before it", span)
+                    .with_help("write `\"{} is {}\".format(a, b)`, or use an f-string"),
+            );
+            return Type::Str;
         }
 
         let (params, required): (&[&str], usize) = match (kind, method) {
@@ -5859,12 +6411,12 @@ impl<'a> Checker<'a> {
         if let Some(t) = r.iter_item_type() {
             return t;
         }
+        if let Type::Tuple(ts) = &r {
+            return self.tuple_as_items(ts, span);
+        }
         if !matches!(r, Type::Unknown | Type::Var(_)) {
-            let mut d = Diagnostic::new(format!("`{}` is not iterable", r.display()), span);
-            if matches!(r, Type::Tuple(_)) {
-                d = d.with_help("looping over a tuple isn't supported yet; use a list");
-            }
-            self.diags.push(d);
+            self.diags
+                .push(Diagnostic::new(format!("`{}` is not iterable", r.display()), span));
         }
         Type::Unknown
     }
@@ -6070,7 +6622,7 @@ impl<'a> Checker<'a> {
             "range" => Type::Range,
             "str" | "input" => Type::Str,
             "float" => Type::Float,
-            "bool" => Type::Bool,
+            "bool" | "any" | "all" => Type::Bool,
             "open" => Type::File,
             _ => Type::Unknown,
         };
@@ -6096,7 +6648,7 @@ impl<'a> Checker<'a> {
         }
 
         let (params, required): (&[&str], usize) = match name {
-            "len" | "abs" | "reversed" => (&[""], 1),
+            "len" | "abs" | "reversed" | "any" | "all" => (&[""], 1),
             "int" | "float" => (&[""], 1),
             "range" => (&["", "", ""], 1),
             "str" | "bool" | "input" | "list" | "set" => (&[""], 0),
@@ -6200,6 +6752,18 @@ impl<'a> Checker<'a> {
                         Type::Unknown
                     }
                 }
+            }
+            "any" | "all" => {
+                let (a, t) = first.unwrap();
+                let item = self.iter_item(&t, a.value.span);
+                let item = self.store.deep_resolve(&item);
+                if !is_condition_type(&item) {
+                    self.diags.push(Diagnostic::new(
+                        format!("can't use `{}` as a condition", item.display()),
+                        a.value.span,
+                    ));
+                }
+                Type::Bool
             }
             "sum" => {
                 let (a, t) = first.unwrap();
@@ -6473,9 +7037,37 @@ fn collect_stmt_assigned_vars(stmt: &Stmt, out: &mut HashSet<String>) {
                 }
             }
         }
-        StmtKind::While { body, .. } | StmtKind::For { body, .. } => {
-            for s in body {
-                collect_stmt_assigned_vars(s, out);
+        StmtKind::While { body, .. } => collect_loop_assigned_vars(body, out),
+        StmtKind::For { target, body, .. } => {
+            match target {
+                ForTarget::Name(n, _, _) => {
+                    out.insert(n.clone());
+                }
+                ForTarget::Tuple(items) => out.extend(items.iter().map(|(n, _, _)| n.clone())),
+            }
+            collect_loop_assigned_vars(body, out);
+        }
+        StmtKind::With { var, body, .. } => {
+            out.extend(var.iter().map(|(n, _, _)| n.clone()));
+            collect_loop_assigned_vars(body, out);
+        }
+        StmtKind::Try {
+            body,
+            handlers,
+            else_body,
+            finally_body,
+        } => {
+            collect_loop_assigned_vars(body, out);
+            for h in handlers {
+                collect_loop_assigned_vars(&h.body, out);
+            }
+            for b in [else_body, finally_body].into_iter().flatten() {
+                collect_loop_assigned_vars(b, out);
+            }
+        }
+        StmtKind::Match { arms, .. } => {
+            for a in arms {
+                collect_loop_assigned_vars(&a.body, out);
             }
         }
         _ => {}
@@ -6560,6 +7152,11 @@ fn collect_free_vars_expr(e: &Expr, out: &mut HashSet<String>) {
             collect_free_vars_expr(left, out);
             collect_free_vars_expr(right, out);
         }
+        ExprKind::IfElse { cond, then, other } => {
+            for e in [cond, then, other] {
+                collect_free_vars_expr(e, out);
+            }
+        }
         ExprKind::Compare { left, ops } => {
             collect_free_vars_expr(left, out);
             for (_, r) in ops {
@@ -6607,6 +7204,18 @@ fn collect_free_vars_expr(e: &Expr, out: &mut HashSet<String>) {
             cond,
         }
         | ExprKind::SetComp {
+            elt,
+            target,
+            iter,
+            cond,
+        }
+        | ExprKind::DictComp {
+            elt,
+            target,
+            iter,
+            cond,
+        }
+        | ExprKind::Generator {
             elt,
             target,
             iter,
@@ -6703,6 +7312,71 @@ fn const_int_expr(expr: &Expr) -> Option<i64> {
         }
         _ => None,
     }
+}
+
+/// Splits the text of `"...".format(args)` into plain text and arguments.
+fn parse_format(template: &str, args: &[CallArg]) -> Result<Vec<FormatPart>, String> {
+    let positional = args.iter().filter(|a| a.name.is_none()).count();
+    let mut parts = Vec::new();
+    let mut text = String::new();
+    let (mut next_auto, mut numbered) = (0, false);
+    let mut chars = template.chars().peekable();
+    while let Some(c) = chars.next() {
+        if (c == '{' || c == '}') && chars.peek() == Some(&c) {
+            chars.next();
+            text.push(c);
+            continue;
+        }
+        if c == '}' {
+            return Err("single `}` in this format text (use `}}` for a literal brace)".into());
+        }
+        if c != '{' {
+            text.push(c);
+            continue;
+        }
+        let mut field = String::new();
+        loop {
+            match chars.next() {
+                Some('}') => break,
+                Some('{') => return Err("`{` inside `{}` isn't supported in `format`".into()),
+                Some(c) => field.push(c),
+                None => return Err("unclosed `{` in this format text".into()),
+            }
+        }
+        let (name, spec) = field.split_once(':').unwrap_or((&field, ""));
+        let index = if name.is_empty() {
+            next_auto += 1;
+            next_auto - 1
+        } else if name.chars().all(|c| c.is_ascii_digit()) {
+            numbered = true;
+            name.parse().unwrap_or(usize::MAX)
+        } else if name.chars().all(|c| c.is_alphanumeric() || c == '_') {
+            args.iter()
+                .position(|a| a.name.as_deref() == Some(name))
+                .ok_or_else(|| format!("`format` got no argument named `{}`", name))?
+        } else {
+            return Err(format!("`{{{}}}` isn't supported in `format`; use an f-string", name));
+        };
+        if numbered && next_auto > 0 {
+            return Err("can't mix `{}` and `{0}` in one format text".into());
+        }
+        let by_name = name.starts_with(|c: char| !c.is_ascii_digit());
+        if !by_name && index >= positional {
+            return Err(format!(
+                "this format text needs argument number {}, but `format` got {}",
+                index.saturating_add(1),
+                positional
+            ));
+        }
+        if !text.is_empty() {
+            parts.push(FormatPart::Text(std::mem::take(&mut text)));
+        }
+        parts.push(FormatPart::Arg(index, spec.to_string()));
+    }
+    if !text.is_empty() {
+        parts.push(FormatPart::Text(text));
+    }
+    Ok(parts)
 }
 
 fn is_valid_format_spec(spec: &str) -> bool {
