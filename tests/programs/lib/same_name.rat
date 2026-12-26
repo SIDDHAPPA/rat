@@ -1,0 +1,8 @@
+SIZE = 4
+def foo(n: int) -> int:
+    return n + SIZE
+def twice(n: int) -> int:
+    return foo(n) * 2
+def local(n: int) -> int:
+    twice = foo(n)
+    return twice

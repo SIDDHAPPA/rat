@@ -1,0 +1,7 @@
+def i(n: int) -> int:
+    print("i", n)
+    return n
+xs = [1, 2, 3]
+xs[i(1)] **= i(2)
+xs[i(0)] <<= i(3)
+print(xs)

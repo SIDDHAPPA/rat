@@ -1,0 +1,4 @@
+def foo(n: int) -> int:
+    return n + 1
+foo = 5
+print(foo(1))

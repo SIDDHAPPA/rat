@@ -258,7 +258,7 @@ pub(super) fn holds_enum(ty: &Type) -> bool {
 pub(super) fn body_always_exits(stmts: &[Stmt]) -> bool {
     let exits = |b: &Option<Vec<Stmt>>| b.as_ref().is_some_and(|b| body_always_exits(b));
     match stmts.last().map(|s| &s.kind) {
-        Some(StmtKind::Return(_) | StmtKind::Raise(_) | StmtKind::Break | StmtKind::Continue) => {
+        Some(StmtKind::Return(_) | StmtKind::Raise(..) | StmtKind::Break | StmtKind::Continue) => {
             true
         }
         Some(StmtKind::If { branches, else_body }) => {
@@ -308,7 +308,7 @@ pub(super) fn const_int_expr(expr: &Expr) -> Option<i64> {
             expr: inner,
         } => {
             if let ExprKind::Int(v) = inner.kind {
-                Some(-v)
+                v.checked_neg()
             } else {
                 None
             }
@@ -390,6 +390,12 @@ pub(super) fn aug_op_str(op: AugOp) -> &'static str {
         AugOp::Div => "/=",
         AugOp::FloorDiv => "//=",
         AugOp::Mod => "%=",
+        AugOp::Pow => "**=",
+        AugOp::BitOr => "|=",
+        AugOp::BitXor => "^=",
+        AugOp::BitAnd => "&=",
+        AugOp::Shl => "<<=",
+        AugOp::Shr => ">>=",
     }
 }
 

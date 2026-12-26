@@ -1,0 +1,7 @@
+def foo(n: int) -> int:
+    return n + 1
+def g() -> int:
+    x = foo(1)
+    foo = 3
+    return x + foo
+print(g())

@@ -360,7 +360,7 @@ fn visit_stmt(
             match &target.kind {
                 ExprKind::Name(n) => {
                     let ty = typed.node_types.get(&target.id);
-                    if matches!(ty, Some(Type::List(_))) && *op == AugOp::Add {
+                    if ty.is_some_and(|t| t.changes_in_place(*op)) {
                         mutated.insert(n.clone());
                     } else {
                         rebound.insert(n.clone());
@@ -475,8 +475,8 @@ fn visit_stmt(
                 }
             }
         }
-        StmtKind::Raise(opt) => {
-            if let Some(e) = opt {
+        StmtKind::Raise(e, cause) => {
+            for e in e.iter().chain(cause) {
                 visit_expr(e, sigs, typed, rebound, mutated);
             }
         }

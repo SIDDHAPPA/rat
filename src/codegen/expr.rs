@@ -586,7 +586,9 @@ impl<'a> Codegen<'a> {
         match &expr.kind {
             ExprKind::Int(v) => {
                 if ty == Type::Float {
-                    format!("({} as f64)", v)
+                    format!("({}i64 as f64)", v)
+                } else if *v < 0 {
+                    format!("({}i64)", v)
                 } else {
                     format!("{}i64", v)
                 }
@@ -1285,8 +1287,8 @@ impl<'a> Codegen<'a> {
                     format!("(({}) & ({}))", lv, rv)
                 }
             }
-            BinOp::Shl => format!("(({}) << ({}))", lv, rv),
-            BinOp::Shr => format!("(({}) >> ({}))", lv, rv),
+            BinOp::Shl => self.emit_checked(id, "rat_shl", &format!("{}, {}", lv, rv)),
+            BinOp::Shr => self.emit_checked(id, "rat_shr", &format!("{}, {}", lv, rv)),
             BinOp::Div | BinOp::And | BinOp::Or => unreachable!(),
         }
     }

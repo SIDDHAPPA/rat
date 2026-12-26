@@ -218,8 +218,9 @@ fn collect_all_vars_in_stmt(stmt: &Stmt, out: &mut HashSet<String>) {
             collect_reads_expr(target, out);
             collect_reads_expr(value, out);
         }
-        StmtKind::Expr(e) | StmtKind::Return(Some(e)) | StmtKind::Raise(Some(e)) => {
-            collect_reads_expr(e, out);
+        StmtKind::Expr(e) | StmtKind::Return(Some(e)) => collect_reads_expr(e, out),
+        StmtKind::Raise(e, cause) => {
+            e.iter().chain(cause).for_each(|e| collect_reads_expr(e, out));
         }
         StmtKind::Assert { cond, msg } => {
             collect_reads_expr(cond, out);
@@ -353,11 +354,14 @@ fn liveness_stmt(
         StmtKind::Pass => live_after.clone(),
         StmtKind::Break => break_live.clone(),
         StmtKind::Continue => continue_live.clone(),
-        StmtKind::Return(opt) | StmtKind::Raise(opt) => {
+        StmtKind::Return(opt) => {
             let mut l = HashSet::new();
-            if let Some(e) = opt {
-                collect_reads_expr(e, &mut l);
-            }
+            opt.iter().for_each(|e| collect_reads_expr(e, &mut l));
+            l
+        }
+        StmtKind::Raise(e, cause) => {
+            let mut l = HashSet::new();
+            e.iter().chain(cause).for_each(|e| collect_reads_expr(e, &mut l));
             l
         }
         StmtKind::Expr(e) => {
@@ -610,7 +614,7 @@ fn mark_block(
             | StmtKind::Break
             | StmtKind::Continue
             | StmtKind::Return(None)
-            | StmtKind::Raise(_)
+            | StmtKind::Raise(..)
             | StmtKind::Assert { .. } => {}
         }
     }

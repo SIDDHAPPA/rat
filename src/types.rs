@@ -36,6 +36,15 @@ pub enum Type {
 }
 
 impl Type {
+    /// Does `x op= y` change the value of `x` itself, which others may hold too?
+    pub fn changes_in_place(&self, op: crate::ast::AugOp) -> bool {
+        match self {
+            Type::List(_) => op == crate::ast::AugOp::Add,
+            Type::Set(_) => true,
+            _ => false,
+        }
+    }
+
     /// Values a function can modify in place, so that its caller sees the change.
     pub fn is_mutable_value(&self) -> bool {
         match self {
@@ -329,10 +338,11 @@ pub fn subst_type_params_pub(ty: &Type, subst: &HashMap<String, Type>) -> Type {
 }
 
 pub fn unmangle_display(name: &str) -> String {
+    let name = crate::scope::original_names(name);
     if !name.starts_with("__") && name.contains("__") {
         name.replace("__", ".")
     } else {
-        name.to_string()
+        name
     }
 }
 

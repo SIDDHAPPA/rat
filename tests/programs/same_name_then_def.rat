@@ -1,0 +1,5 @@
+foo = 3
+print(foo)
+def foo() -> int:
+    return 2
+print(foo())

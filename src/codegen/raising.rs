@@ -187,16 +187,20 @@ impl<'a> Scan<'a> {
     fn stmt(&mut self, s: &'a Stmt, in_try: bool) {
         match &s.kind {
             StmtKind::Assign { target, value, .. } | StmtKind::AugAssign { target, value, .. } => {
+                self.raises |= matches!(&s.kind, StmtKind::AugAssign { op, .. }
+                    if !matches!(op, AugOp::Add | AugOp::Sub | AugOp::Mul));
                 self.root(value, in_try);
                 self.root(target, in_try);
             }
             StmtKind::Expr(e) | StmtKind::Return(Some(e)) => self.root(e, in_try),
-            StmtKind::Raise(e) => {
+            StmtKind::Raise(e, cause) => {
                 self.raises = true;
                 // The exception itself isn't a call.
-                if let Some(ExprKind::Call { args, .. }) = e.as_ref().map(|e| &e.kind) {
-                    for a in args {
-                        self.root(&a.value, in_try);
+                for e in e.iter().chain(cause) {
+                    if let ExprKind::Call { args, .. } = &e.kind {
+                        for a in args {
+                            self.root(&a.value, in_try);
+                        }
                     }
                 }
             }
@@ -267,7 +271,7 @@ impl<'a> Scan<'a> {
             }
             ExprKind::Binary { op, .. } => {
                 self.raises |=
-                    matches!(op, BinOp::Div | BinOp::FloorDiv | BinOp::Mod | BinOp::Pow);
+                    matches!(op, BinOp::Div | BinOp::FloorDiv | BinOp::Mod | BinOp::Pow | BinOp::Shl | BinOp::Shr);
             }
             ExprKind::Slice { step, .. } => self.raises |= step.is_some(),
             ExprKind::Call { args, .. } => {

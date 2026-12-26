@@ -12,6 +12,7 @@ pub mod lift;
 pub mod lexer;
 pub mod lsp;
 pub mod modules;
+pub mod names;
 pub mod parser;
 pub mod scope;
 pub mod types;
@@ -39,7 +40,8 @@ fn rust_items(p: &CheckedProject) -> Vec<RustItem> {
         let (path, span, message) = match item {
             ast::TopItem::ExternFunc(f) => {
                 let path = f.rust_target.as_ref().unwrap_or(&f.name);
-                let msg = format!("`extern def {}` doesn't match the Rust function `{}`", f.name, path);
+                let name = scope::original_names(&f.name);
+                let msg = format!("`extern def {}` doesn't match the Rust function `{}`", name, path);
                 (path.clone(), f.span, msg)
             }
             ast::TopItem::RustUse { path, span, .. } => {
@@ -113,6 +115,9 @@ fn check_project(
     }
     if run_main {
         add_main_call(&mut program);
+    }
+    if let Err(diags) = names::separate(&mut program) {
+        return Err((diags, map));
     }
     if let Err(diags) = inherit::desugar_inheritance(&mut program) {
         return Err((diags, map));

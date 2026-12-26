@@ -1,0 +1,20 @@
+import lib.same_name as m
+from lib.same_name import foo, twice, SIZE
+
+
+class Q:
+    v: int = 7
+
+    def foo(self, n: int) -> int:
+        return n * self.v
+
+
+def call() -> int:
+    return foo(1)
+
+
+SIZE = SIZE + call()
+foo = foo(1) + twice(1)
+print(SIZE, foo, m.foo(2), m.twice(3), m.local(1))
+m = Q()
+print(m.foo(2))

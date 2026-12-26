@@ -198,8 +198,8 @@ fn check_stmt(
             flow.reachable = false;
             flow
         }
-        StmtKind::Raise(opt) => {
-            if let Some(e) = opt {
+        StmtKind::Raise(e, cause) => {
+            for e in e.iter().chain(cause) {
                 if let ExprKind::Call { args, .. } = &e.kind {
                     for a in args {
                         check_expr(&a.value, &flow.assigned, maybe, diags);

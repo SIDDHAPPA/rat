@@ -220,7 +220,8 @@ fn own_exprs(s: &Stmt) -> Vec<&Expr> {
     match &s.kind {
         StmtKind::Assign { target, value, .. } | StmtKind::AugAssign { target, value, .. } => vec![value, target],
         StmtKind::Expr(e) => vec![e],
-        StmtKind::Return(e) | StmtKind::Raise(e) => e.iter().collect(),
+        StmtKind::Return(e) => e.iter().collect(),
+        StmtKind::Raise(e, cause) => e.iter().chain(cause).collect(),
         StmtKind::If { branches, .. } => branches.iter().map(|(c, _)| c).collect(),
         StmtKind::While { cond, .. } => vec![cond],
         StmtKind::For { iter, .. } => vec![iter],
@@ -1468,7 +1469,8 @@ impl Codegen<'_> {
     pub fn has_changing_operators(&self) -> bool {
         let known = [
             "__init__", "__enter__", "__exit__", "__iadd__", "__isub__", "__imul__", "__itruediv__",
-            "__ifloordiv__", "__imod__",
+            "__ifloordiv__", "__imod__", "__ipow__", "__ior__", "__ixor__",
+            "__iand__", "__ilshift__", "__irshift__",
         ];
         self.typed.func_sigs.iter().any(|(key, sig)| {
             let method = key.split_once("::").map_or("", |(_, m)| m);

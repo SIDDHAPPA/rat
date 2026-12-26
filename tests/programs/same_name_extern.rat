@@ -1,0 +1,7 @@
+use std::cmp::max as mx
+extern def mx(a: int, b: int) -> int
+mx = mx(1, 2)
+print(mx)
+extern def top(a: int, b: int) -> int = "std::cmp::max"
+top = top(1, 2)
+print(top)

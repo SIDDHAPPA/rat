@@ -254,7 +254,8 @@ pub enum StmtKind {
         var: Option<(String, NodeId, Span)>,
         body: Vec<Stmt>,
     },
-    Raise(Option<Expr>),
+    /// `raise exception from cause`
+    Raise(Option<Expr>, Option<Expr>),
     Assert {
         cond: Expr,
         msg: Option<Expr>,
@@ -273,6 +274,12 @@ pub enum AugOp {
     Div,
     FloorDiv,
     Mod,
+    Pow,
+    BitOr,
+    BitXor,
+    BitAnd,
+    Shl,
+    Shr,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -706,11 +713,8 @@ pub fn walk_stmts<'a>(stmts: &'a [Stmt], f: &mut dyn FnMut(&'a Expr)) {
                 target.walk(f);
             }
             StmtKind::Expr(e) => e.walk(f),
-            StmtKind::Return(e) | StmtKind::Raise(e) => {
-                if let Some(e) = e {
-                    e.walk(f);
-                }
-            }
+            StmtKind::Return(e) => e.iter().for_each(|e| e.walk(f)),
+            StmtKind::Raise(e, cause) => e.iter().chain(cause).for_each(|e| e.walk(f)),
             StmtKind::If {
                 branches,
                 else_body,

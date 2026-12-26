@@ -309,7 +309,7 @@ impl<'a> Codegen<'a> {
                     self.line("return;");
                 }
             }
-            StmtKind::Raise(opt) => match opt {
+            StmtKind::Raise(opt, cause) => match opt {
                 None => {
                     if let Some(ev) = self.exc_var_stack.last().cloned() {
                         self.line(&format!("{};", self.raise_again(&format!("{}.clone()", ev))));
@@ -319,6 +319,7 @@ impl<'a> Codegen<'a> {
                 }
                 Some(e) => match &e.kind {
                     ExprKind::Name(n) => {
+                        self.emit_cause(cause.as_ref(), ctx);
                         self.line(&format!("{};", self.raise_new(n, "String::new()")));
                     }
                     ExprKind::Call { callee, args } => {
@@ -336,6 +337,14 @@ impl<'a> Codegen<'a> {
                             }
                         } else {
                             "String::new()".to_string()
+                        };
+                        let msg = if matches!(cause, Some(Expr { kind: ExprKind::Call { .. }, .. })) {
+                            let first = self.fresh_tmp();
+                            self.line(&format!("let {} = {};", first, msg));
+                            self.emit_cause(cause.as_ref(), ctx);
+                            first
+                        } else {
+                            msg
                         };
                         self.line(&format!("{};", self.raise_new(kind, &msg)));
                     }
@@ -761,6 +770,17 @@ impl<'a> Codegen<'a> {
         }
     }
 
+    /// Rat shows only the last exception, so all that is left of `from X(message)` is what
+    /// computing the message does.
+    fn emit_cause(&mut self, cause: Option<&Expr>, ctx: &FnCtx) {
+        if let Some(Expr { kind: ExprKind::Call { args, .. }, .. }) = cause {
+            for a in args {
+                let v = self.emit_expr_val(&a.value, ctx);
+                self.line(&format!("let _ = {};", v));
+            }
+        }
+    }
+
     /// `place = name(place, rhs)`, where `name` can raise.
     fn emit_aug_checked(&mut self, target: &Expr, name: &str, place: &str, rhs: &str) {
         let v = self.emit_checked(target.id, name, &format!("{}, {}", place, rhs));
@@ -786,7 +806,8 @@ impl<'a> Codegen<'a> {
         let place = self.emit_mut_place_with_temps(target, ctx, &mut temps);
         let is_list = matches!(tgt_ty, Type::List(_));
         // `self.n += self.f()` adds to what `self.n` was before the call.
-        let old = (!is_list && !matches!(target.kind, ExprKind::Name(_)) && !self.is_repeatable(value))
+        let in_place = tgt_ty.changes_in_place(op);
+        let old = (!in_place && !matches!(target.kind, ExprKind::Name(_)) && !self.is_repeatable(value))
             .then(|| self.fresh_tmp());
         let rhs = if is_list && !matches!(val_ty, Type::List(_)) {
             format!("{}.collect::<Vec<_>>()", self.emit_items(value, ctx))
@@ -812,6 +833,9 @@ impl<'a> Codegen<'a> {
                 self.line(&format!("({}).push_str(&{});", place, rhs_tmp))
             }
             AugOp::Add => self.line(&format!("{} += {};", place, rhs_tmp)),
+            AugOp::Sub if in_place => {
+                self.line(&format!("({}).retain(|x| !{}.contains(x));", place, rhs_tmp))
+            }
             AugOp::Sub => self.line(&format!("{} -= {};", place, rhs_tmp)),
             AugOp::Mul => self.line(&format!("{} *= {};", place, rhs_tmp)),
             AugOp::Div => self.emit_aug_checked(target, "rat_div", &place, &rhs_tmp),
@@ -829,6 +853,22 @@ impl<'a> Codegen<'a> {
                     self.emit_aug_checked(target, "rat_mod", &place, &rhs_tmp);
                 }
             }
+            AugOp::Pow => {
+                let name = if tgt_ty == Type::Float { "rat_fpow" } else { "rat_ipow" };
+                self.emit_aug_checked(target, name, &place, &rhs_tmp);
+            }
+            AugOp::BitOr if in_place => self.line(&format!("({}).extend({});", place, rhs_tmp)),
+            AugOp::BitXor if in_place => {
+                self.line(&format!("{} = &({}) ^ &{};", place, place, rhs_tmp))
+            }
+            AugOp::BitAnd if in_place => {
+                self.line(&format!("({}).retain(|x| {}.contains(x));", place, rhs_tmp))
+            }
+            AugOp::BitOr => self.line(&format!("{} |= {};", place, rhs_tmp)),
+            AugOp::BitXor => self.line(&format!("{} ^= {};", place, rhs_tmp)),
+            AugOp::BitAnd => self.line(&format!("{} &= {};", place, rhs_tmp)),
+            AugOp::Shl => self.emit_aug_checked(target, "rat_shl", &place, &rhs_tmp),
+            AugOp::Shr => self.emit_aug_checked(target, "rat_shr", &place, &rhs_tmp),
         }
         self.indent -= 1;
         self.line("};");

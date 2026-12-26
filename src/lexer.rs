@@ -24,6 +24,8 @@ pub enum TokenKind {
     // Literals & identifiers
     Ident(String),
     Int(i64),
+    /// 9223372036854775808, which is only an `int` with a `-` before it.
+    MinInt,
     Float(f64),
     Str(String),
     FString(Vec<FStringRawPart>),
@@ -113,6 +115,12 @@ pub enum TokenKind {
     SlashEq,
     SlashSlashEq,
     PercentEq,
+    StarStarEq,
+    PipeEq,
+    AmpEq,
+    CaretEq,
+    ShlEq,
+    ShrEq,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -126,6 +134,64 @@ impl Token {
         Self { kind, span }
     }
 }
+
+/// The words that have a meaning of their own. `use` only has one at the start of a line.
+static KEYWORDS: &[(&str, TokenKind)] = &[
+    ("def", TokenKind::Def),
+    ("class", TokenKind::Class),
+    ("return", TokenKind::Return),
+    ("if", TokenKind::If),
+    ("elif", TokenKind::Elif),
+    ("else", TokenKind::Else),
+    ("while", TokenKind::While),
+    ("for", TokenKind::For),
+    ("in", TokenKind::In),
+    ("not", TokenKind::Not),
+    ("and", TokenKind::And),
+    ("or", TokenKind::Or),
+    ("break", TokenKind::Break),
+    ("continue", TokenKind::Continue),
+    ("pass", TokenKind::Pass),
+    ("import", TokenKind::Import),
+    ("from", TokenKind::From),
+    ("as", TokenKind::As),
+    ("use", TokenKind::Use),
+    ("extern", TokenKind::Extern),
+    ("True", TokenKind::True),
+    ("False", TokenKind::False),
+    ("None", TokenKind::None),
+    ("try", TokenKind::Try),
+    ("except", TokenKind::Except),
+    ("finally", TokenKind::Finally),
+    ("raise", TokenKind::Raise),
+    ("with", TokenKind::With),
+    ("lambda", TokenKind::Lambda),
+    ("yield", TokenKind::Yield),
+    ("async", TokenKind::Async),
+    ("await", TokenKind::Await),
+    ("global", TokenKind::Global),
+    ("nonlocal", TokenKind::Nonlocal),
+    ("is", TokenKind::Is),
+    ("del", TokenKind::Del),
+    ("assert", TokenKind::Assert),
+];
+
+/// The text of `kind` if it is a keyword.
+pub fn keyword_text(kind: &TokenKind) -> Option<&'static str> {
+    KEYWORDS.iter().find(|(_, k)| k == kind).map(|(name, _)| *name)
+}
+
+/// Does the next token start a line?
+fn is_line_start(tokens: &[Token]) -> bool {
+    tokens.last().is_none_or(|t| {
+        matches!(t.kind, TokenKind::Newline | TokenKind::Indent | TokenKind::Dedent | TokenKind::Semicolon)
+    })
+}
+
+pub const INT_TOO_LARGE: &str = "integer literal is too large for `int`";
+
+/// The number that only fits in an `int` with a `-` before it.
+const MIN_INT_DIGITS: u64 = 1 << 63;
 
 struct Lexer<'a> {
     src: &'a str,
@@ -346,14 +412,14 @@ impl<'a> Lexer<'a> {
                     tokens.push(tok);
                 }
                 b'a'..=b'z' | b'A'..=b'Z' | b'_' => {
-                    let tok = self.lex_ident_or_keyword();
+                    let tok = self.lex_ident_or_keyword(is_line_start(&tokens));
                     tokens.push(tok);
                 }
                 _ => {
                     // Check non-ASCII identifier start
                     if let Some(ch) = self.src[self.pos..].chars().next() {
                         if ch.is_alphabetic() {
-                            let tok = self.lex_ident_or_keyword();
+                            let tok = self.lex_ident_or_keyword(is_line_start(&tokens));
                             tokens.push(tok);
                             continue;
                         }
@@ -382,7 +448,7 @@ impl<'a> Lexer<'a> {
         Ok(tokens)
     }
 
-    fn lex_ident_or_keyword(&mut self) -> Token {
+    fn lex_ident_or_keyword(&mut self, line_start: bool) -> Token {
         let s_abs = self.abs_pos();
         let s_line = self.line;
         let s_col = self.col;
@@ -395,47 +461,37 @@ impl<'a> Lexer<'a> {
             }
         }
         let text = &self.src[start..self.pos];
-        let kind = match text {
-            "def" => TokenKind::Def,
-            "class" => TokenKind::Class,
-            "return" => TokenKind::Return,
-            "if" => TokenKind::If,
-            "elif" => TokenKind::Elif,
-            "else" => TokenKind::Else,
-            "while" => TokenKind::While,
-            "for" => TokenKind::For,
-            "in" => TokenKind::In,
-            "not" => TokenKind::Not,
-            "and" => TokenKind::And,
-            "or" => TokenKind::Or,
-            "break" => TokenKind::Break,
-            "continue" => TokenKind::Continue,
-            "pass" => TokenKind::Pass,
-            "import" => TokenKind::Import,
-            "from" => TokenKind::From,
-            "as" => TokenKind::As,
-            "use" => TokenKind::Use,
-            "extern" => TokenKind::Extern,
-            "True" => TokenKind::True,
-            "False" => TokenKind::False,
-            "None" => TokenKind::None,
-            "try" => TokenKind::Try,
-            "except" => TokenKind::Except,
-            "finally" => TokenKind::Finally,
-            "raise" => TokenKind::Raise,
-            "with" => TokenKind::With,
-            "lambda" => TokenKind::Lambda,
-            "yield" => TokenKind::Yield,
-            "async" => TokenKind::Async,
-            "await" => TokenKind::Await,
-            "global" => TokenKind::Global,
-            "nonlocal" => TokenKind::Nonlocal,
-            "is" => TokenKind::Is,
-            "del" => TokenKind::Del,
-            "assert" => TokenKind::Assert,
-            _ => TokenKind::Ident(text.to_string()),
+        let starts_use_line = line_start && self.is_name_next();
+        let keyword = KEYWORDS.iter().find(|(name, _)| *name == text);
+        let kind = match keyword {
+            Some((_, TokenKind::Use)) if !starts_use_line => TokenKind::Ident(text.to_string()),
+            Some((_, kind)) => kind.clone(),
+            None => TokenKind::Ident(text.to_string()),
         };
         Token::new(kind, self.span_from(s_abs, s_line, s_col))
+    }
+
+    /// Is there a name after the spaces, as in `use std::cmp::max`? An operator such as `in` isn't.
+    fn is_name_next(&self) -> bool {
+        let rest = &self.src[self.pos..];
+        let next = rest.trim_start_matches([' ', '\t']);
+        let word = next.split(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap_or("");
+        next.len() < rest.len()
+            && word.starts_with(|c: char| c.is_alphabetic() || c == '_')
+            && !matches!(word, "if" | "in" | "is" | "and" | "or" | "not")
+    }
+
+    /// An integer written as `digits`, without underscores.
+    fn int_token(digits: &str, radix: u32, span: Span) -> Result<Token, Diagnostic> {
+        let kind = match u64::from_str_radix(digits, radix) {
+            Ok(MIN_INT_DIGITS) => TokenKind::MinInt,
+            Ok(v) if v < MIN_INT_DIGITS => TokenKind::Int(v as i64),
+            _ if digits.is_empty() => {
+                return Err(Diagnostic::new("expected digits after the number's prefix", span));
+            }
+            _ => return Err(Diagnostic::new(INT_TOO_LARGE, span)),
+        };
+        Ok(Token::new(kind, span))
     }
 
     fn lex_number(&mut self) -> Result<Token, Diagnostic> {
@@ -462,9 +518,7 @@ impl<'a> Lexer<'a> {
                         .filter(|&c| c != '_')
                         .collect();
                     let span = self.span_from(s_abs, s_line, s_col);
-                    let val = i64::from_str_radix(&digits, 16)
-                        .map_err(|_| Diagnostic::new("invalid hex integer literal", span))?;
-                    return Ok(Token::new(TokenKind::Int(val), span));
+                    return Self::int_token(&digits, 16, span);
                 }
                 Some(b'b' | b'B') => {
                     self.advance_char();
@@ -481,9 +535,7 @@ impl<'a> Lexer<'a> {
                         .filter(|&c| c != '_')
                         .collect();
                     let span = self.span_from(s_abs, s_line, s_col);
-                    let val = i64::from_str_radix(&digits, 2)
-                        .map_err(|_| Diagnostic::new("invalid binary integer literal", span))?;
-                    return Ok(Token::new(TokenKind::Int(val), span));
+                    return Self::int_token(&digits, 2, span);
                 }
                 Some(b'o' | b'O') => {
                     self.advance_char();
@@ -500,9 +552,7 @@ impl<'a> Lexer<'a> {
                         .filter(|&c| c != '_')
                         .collect();
                     let span = self.span_from(s_abs, s_line, s_col);
-                    let val = i64::from_str_radix(&digits, 8)
-                        .map_err(|_| Diagnostic::new("invalid octal integer literal", span))?;
-                    return Ok(Token::new(TokenKind::Int(val), span));
+                    return Self::int_token(&digits, 8, span);
                 }
                 _ => {}
             }
@@ -555,10 +605,7 @@ impl<'a> Lexer<'a> {
                 .map_err(|_| Diagnostic::new("invalid float literal", span))?;
             Ok(Token::new(TokenKind::Float(val), span))
         } else {
-            let val: i64 = cleaned
-                .parse()
-                .map_err(|_| Diagnostic::new("integer literal is too large for `int`", span))?;
-            Ok(Token::new(TokenKind::Int(val), span))
+            Self::int_token(&cleaned, 10, span)
         }
     }
 
@@ -834,6 +881,16 @@ impl<'a> Lexer<'a> {
         ))
     }
 
+    /// `assign` if a `=` comes next, else `op`.
+    fn or_assign(&mut self, op: TokenKind, assign: TokenKind) -> TokenKind {
+        if self.peek() == Some(b'=') {
+            self.advance_char();
+            assign
+        } else {
+            op
+        }
+    }
+
     fn lex_punct(&mut self) -> Result<Token, Diagnostic> {
         let s_abs = self.abs_pos();
         let s_line = self.line;
@@ -884,9 +941,9 @@ impl<'a> Lexer<'a> {
             }
             ';' => TokenKind::Semicolon,
             '~' => TokenKind::Tilde,
-            '&' => TokenKind::Amp,
-            '|' => TokenKind::Pipe,
-            '^' => TokenKind::Caret,
+            '&' => self.or_assign(TokenKind::Amp, TokenKind::AmpEq),
+            '|' => self.or_assign(TokenKind::Pipe, TokenKind::PipeEq),
+            '^' => self.or_assign(TokenKind::Caret, TokenKind::CaretEq),
             '+' => {
                 if self.peek() == Some(b'=') {
                     self.advance_char();
@@ -909,7 +966,7 @@ impl<'a> Lexer<'a> {
             '*' => {
                 if self.peek() == Some(b'*') {
                     self.advance_char();
-                    TokenKind::StarStar
+                    self.or_assign(TokenKind::StarStar, TokenKind::StarStarEq)
                 } else if self.peek() == Some(b'=') {
                     self.advance_char();
                     TokenKind::StarEq
@@ -963,7 +1020,7 @@ impl<'a> Lexer<'a> {
             '<' => {
                 if self.peek() == Some(b'<') {
                     self.advance_char();
-                    TokenKind::Shl
+                    self.or_assign(TokenKind::Shl, TokenKind::ShlEq)
                 } else if self.peek() == Some(b'=') {
                     self.advance_char();
                     TokenKind::LtEq
@@ -974,7 +1031,7 @@ impl<'a> Lexer<'a> {
             '>' => {
                 if self.peek() == Some(b'>') {
                     self.advance_char();
-                    TokenKind::Shr
+                    self.or_assign(TokenKind::Shr, TokenKind::ShrEq)
                 } else if self.peek() == Some(b'=') {
                     self.advance_char();
                     TokenKind::GtEq

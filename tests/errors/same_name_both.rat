@@ -1,0 +1,7 @@
+def foo(n: int) -> int:
+    return n + 1
+def h(n: int) -> int:
+    return foo(n) * 2
+print(h(1))
+foo = 5
+print(h(1))

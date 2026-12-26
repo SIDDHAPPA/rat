@@ -985,6 +985,33 @@ impl<'a> Checker<'a> {
         ty
     }
 
+    /// Explains why the variable `name` can't be read here, if it is one.
+    pub(super) fn report_unreadable(&mut self, name: &str, span: Span) -> bool {
+        if self.cur_fn_id != TOPLEVEL_ID && self.typed.toplevel_vars.contains(name) {
+            let found = crate::constants::find(self.program);
+            let reason = found.not_constant.get(name).map_or("it can change", |r| r.as_str());
+            self.diags.push(
+                Diagnostic::new(
+                    format!("functions can only read global constants, and `{}` isn't one", name),
+                    span,
+                )
+                .with_help(format!("{}; pass it as a parameter instead", reason)),
+            );
+            return true;
+        }
+        if self.typed.func_sigs.contains_key(&crate::scope::function_name(name)) {
+            self.diags.push(
+                Diagnostic::new(
+                    format!("`{}` is a variable here, not the function, and it has no value yet", name),
+                    span,
+                )
+                .with_help("give the variable another name to use both"),
+            );
+            return true;
+        }
+        false
+    }
+
     pub(super) fn check_name(&mut self, name: &str, node_id: NodeId, span: Span) -> Type {
         if let Some(t) = self.lookup_declared(name) {
             let mut ty = self.store.deep_resolve(&t);
@@ -1059,16 +1086,7 @@ impl<'a> Checker<'a> {
                 return Type::Fn(ptys, Box::new(eff_ret));
             }
         }
-        if self.cur_fn_id != TOPLEVEL_ID && self.typed.toplevel_vars.contains(name) {
-            let found = crate::constants::find(self.program);
-            let reason = found.not_constant.get(name).map_or("it can change", |r| r.as_str());
-            self.diags.push(
-                Diagnostic::new(
-                    format!("functions can only read global constants, and `{}` isn't one", name),
-                    span,
-                )
-                .with_help(format!("{}; pass it as a parameter instead", reason)),
-            );
+        if self.report_unreadable(name, span) {
             return Type::Unknown;
         }
         let mut cands: Vec<String> = Vec::new();

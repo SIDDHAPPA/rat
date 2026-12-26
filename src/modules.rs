@@ -1,3 +1,4 @@
+use crate::names;
 use crate::ast::*;
 use crate::constants;
 use crate::diagnostics::{Diagnostic, SourceMap};
@@ -112,6 +113,18 @@ pub fn load_project(
         return Err((diags, map));
     }
 
+    let is_class = |full: &str| {
+        merged_items.iter().any(|i| match i {
+            TopItem::Class(c) => c.name == full,
+            TopItem::Enum(e) => e.name == full,
+            _ => false,
+        })
+    };
+    let separated = names::separate_imported(&mut kept_main_items, &mut main_from, &is_class)
+        .and_then(|()| names::separate_imported(&mut kept_main_items, &mut main_aliases, &|_| false));
+    if let Err(diags) = separated {
+        return Err((diags, map));
+    }
     rewrite_items(
         &mut kept_main_items,
         &HashMap::new(),
@@ -659,22 +672,24 @@ fn rewrite_stmt(
         StmtKind::Expr(e) | StmtKind::Return(Some(e)) => {
             rewrite_expr(e, shadowed, own, from, aliases);
         }
-        StmtKind::Raise(Some(e)) => {
-            match &mut e.kind {
-                ExprKind::Name(n) => {
-                    *n = rewrite_type_name(n, own, from, aliases);
-                }
-                ExprKind::Call { callee, args } => {
-                    if let ExprKind::Name(n) = &mut callee.kind {
+        StmtKind::Raise(e, cause) => {
+            for e in e.iter_mut().chain(cause) {
+                match &mut e.kind {
+                    ExprKind::Name(n) => {
                         *n = rewrite_type_name(n, own, from, aliases);
-                    } else {
-                        rewrite_expr(callee, shadowed, own, from, aliases);
                     }
-                    for a in args {
-                        rewrite_expr(&mut a.value, shadowed, own, from, aliases);
+                    ExprKind::Call { callee, args } => {
+                        if let ExprKind::Name(n) = &mut callee.kind {
+                            *n = rewrite_type_name(n, own, from, aliases);
+                        } else {
+                            rewrite_expr(callee, shadowed, own, from, aliases);
+                        }
+                        for a in args {
+                            rewrite_expr(&mut a.value, shadowed, own, from, aliases);
+                        }
                     }
+                    _ => rewrite_expr(e, shadowed, own, from, aliases),
                 }
-                _ => rewrite_expr(e, shadowed, own, from, aliases),
             }
         }
         StmtKind::Assert { cond, msg } => {
