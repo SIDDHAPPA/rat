@@ -503,7 +503,8 @@ impl Stmt {
                 vec![value, target]
             }
             StmtKind::Expr(e) => vec![e],
-            StmtKind::Return(e) | StmtKind::Raise(e) => e.iter_mut().collect(),
+            StmtKind::Return(e) => e.iter_mut().collect(),
+            StmtKind::Raise(e, cause) => e.iter_mut().chain(cause).collect(),
             StmtKind::If { branches, .. } => branches.iter_mut().map(|(c, _)| c).collect(),
             StmtKind::While { cond, .. } => vec![cond],
             StmtKind::For { iter, .. } => vec![iter],
