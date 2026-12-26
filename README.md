@@ -35,15 +35,15 @@ def main():
 ## How It Works
 
 ```text
-  app.rat  ──►  Lexer  ──►  Parser  ──►  Type & Mode Checker  ──►  Rust Codegen  ──►  rustc -O  ──►  native binary
+  app.rat  ──►  Modules & Inheritance  ──►  Type & Mode Checker  ──►  Rust Codegen  ──►  rustc -O  ──►  native binary
 ```
 
-Rat compiles `.rat` source into clean, self-contained Rust code and builds it with `rustc --edition 2021 -O -C overflow-checks=on`.
+Rat loads any local `.rat` modules, desugars inheritance, infers types and ownership modes, emits clean self-contained Rust code, and compiles it with `rustc --edition 2021 -O -C overflow-checks=on`.
 
 - **Speed:** native machine code optimized by LLVM via `rustc`.
 - **Safety:** Rust's type system, borrow checker, and overflow checks verify every program.
-- **Ease of use:** Rat infers local types and parameter passing modes (`&T`, `&mut T`, owned) so you never write lifetimes, `&`, `mut`, or `.clone()`.
-- **Friendly errors:** compile and runtime errors are reported in plain Rat terms pointing at your `.rat` file.
+- **Ease of use:** Rat infers local types, `None` narrowing, and parameter passing modes (`&T`, `&mut T`, owned) so you never write lifetimes, `&`, `mut`, or `.clone()`.
+- **Friendly errors:** compile and runtime errors are reported in plain Rat terms pointing at the exact `.rat` file, line, and column.
 
 ## Install
 
@@ -75,16 +75,57 @@ Recursive `fib(35)` (`examples/fib.rat`), measured on this machine with `/usr/bi
 | **Rat** (`rustc -O -C overflow-checks=on`) | `9227465` | `0.02s` | `0.02s` |
 | **Python 3.14.8** | `9227465` | `0.50s` | `0.49s` |
 
-## Quick Tour (Milestone 1)
+## Language Tour (Milestones 1 & 2)
 
-- **Types:** `int` (`i64`), `float` (`f64`), `bool`, `str`, `None`, `list[T]`, `dict[K, V]`, `tuple[A, B, ...]`, classes (`List`/`Dict`/`Tuple` aliases accepted).
+- **Types:** `int` (`i64`), `float` (`f64`), `bool`, `str`, `None`, `T | None` / `Optional[T]`, `list[T]`, `dict[K, V]` (sorted keys), `tuple[A, B, ...]`, classes (`List`/`Dict`/`Tuple` aliases accepted).
 - **Control flow:** `if`/`elif`/`else`, `while`, `for`, `break`, `continue`, `pass`, `return`.
-- **Functions:** inferred return types, default parameter values, keyword arguments, automatic `&T`/`&mut T`/owned parameter inference.
-- **Classes:** typed fields with optional defaults, positional/keyword construction, `__init__`, `__str__`, inferred `&self` vs `&mut self` methods.
+- **Functions:** inferred return types, default parameter values, keyword arguments, automatic `&T`/`&mut T`/owned parameter inference, and **generic functions** (`def largest[T](xs: list[T]) -> T:`).
+- **Classes & inheritance:** typed fields with optional defaults, positional/keyword construction, `__init__`, `__str__`, inferred `&self` vs `&mut self`, single inheritance (`class Dog(Animal):`), `super()`, dynamic dispatch across polymorphic lists, and `isinstance(x, ClassName)`.
+- **Optional & `None` narrowing:** recursive classes (`next: Node | None = None` lowered to `Option<Box<Node>>`), `is None` / `is not None`, flow-sensitive narrowing through `if`/`elif`/`while`/`and`/`or`/early-exit guards, and `dict.get(k)` returning `V | None`.
+- **Exceptions:** `try`/`except`/`else`/`finally`, `except (A, B) as e:`, bare `except:`, `raise`, bare re-`raise`, `assert`, and user exception subclasses (`class AppError(Exception): pass`). Built-in runtime errors (`IndexError`, `KeyError`, `ValueError`, `ZeroDivisionError`, `OverflowError`, `AssertionError`) are catchable.
+- **Modules:** multi-file local imports (`import geometry as geo`, `from geometry import add`, dotted paths for subdirectories) with exact multi-file error spans.
 - **Expressions:** f-strings (`{expr}`, `{x:.2f}`, `{x:>10}`, `{x:<5}`, `{x:^7}`, `{{ }}`), slicing (`a[i:j:k]`), negative indexing, list comprehensions, tuple unpacking/swap (`a, b = b, a`), chained comparisons, right-associative `**`.
-- **Builtins:** `print`, `len`, `range`, `str`, `int`, `float`, `bool`, `abs`, `min`, `max`, `sum`, `sorted`, `reversed`, `enumerate`, `zip`, `input`, `list`, `round`.
-- **Methods:** common `list`, `str`, and `dict` methods.
-- **Math:** `import math` / `from math import sqrt, floor, ceil, sin, cos, tan, log, exp, pow, pi, e, inf`.
+- **Builtins & math:** `print`, `len`, `range`, `str`, `int`, `float`, `bool`, `abs`, `min`, `max`, `sum`, `sorted`, `reversed`, `enumerate`, `zip`, `input`, `list`, `round`, `isinstance`; common `list`/`str`/`dict` methods; `math` module (`sqrt`, `floor`, `ceil`, `sin`, `cos`, `tan`, `log`, `exp`, `pow`, `pi`, `e`, `inf`).
+
+### Optional & Linked List
+```python
+class Node:
+    value: int
+    next: Node | None = None
+
+cur: Node | None = Node(1, Node(2, Node(3)))
+total = 0
+while cur is not None:
+    total += cur.value
+    cur = cur.next
+```
+
+### Exceptions
+```python
+try:
+    port = int("abc")
+except ValueError as e:
+    print(f"bad port: {e}")
+finally:
+    print("done")
+```
+
+### Inheritance & Polymorphism
+```python
+shapes: list[Shape] = [Circle("c", 1.0), Rectangle("r", 3.0, 5.0)]
+for s in shapes:
+    print(s.describe(), isinstance(s, Circle))
+```
+
+### Generic Functions
+```python
+def largest[T](xs: list[T]) -> T:
+    best = xs[0]
+    for x in xs:
+        if x > best:
+            best = x
+    return best
+```
 
 ## Friendly Diagnostics
 
@@ -97,15 +138,19 @@ error: can't add `int` and `str`
    = help: convert with str(...)
 ```
 
-Runtime errors print `RatError: ...` and exit with status `1` without Rust stack traces or internal file paths.
+Uncaught exceptions print `RatError: Kind: message` (or `RatError: Kind` when empty) and exit with status `1` without Rust stack traces or internal file paths.
 
 ## Differences from Python
 
 - **Static types:** every variable keeps one type; function parameters (except `self`) need type annotations. Local variable types, non-empty list/dict literals, and non-recursive return types are inferred.
+- **Unions limited to `T | None`:** general unions (like `int | str`) are not supported yet.
 - **Value semantics:** assigning or passing a `list`, `str`, `dict`, or object makes an independent copy. The exception is a function parameter mutated in place, which updates the caller's value just like Python.
+- **Single inheritance & invariant containers:** classes support single inheritance (no multiple inheritance or field redeclaration). A `Dog` works where `Animal` is expected, while `list[Dog]` is not a subtype of `list[Animal]`.
+- **Exceptions via unwinding:** `try`/`except`/`else`/`finally` uses Rust unwinding (`catch_unwind` / `resume_unwind`), giving zero cost on the non-error path and letting built-in runtime errors be caught. `return`/`break`/`continue` inside `finally` is not supported yet.
 - **Sorted dicts:** `dict` uses `BTreeMap`, so iteration order is sorted by key. Dict keys must be `int`, `str`, or `bool`.
+- **Modules:** imported `.rat` files may only contain `def`, `class`, and `import` (no top-level script statements).
 - **Truthiness in conditions only:** `if`/`while`/`not` and `and`/`or` inside conditions support truthiness; `x = a or b` outside conditions requires `bool` operands.
-- **Not in Milestone 1:** `try`/`except`/`raise`, `with`, `lambda`, `yield`, `async`/`await`, `global`, `is`, `Optional`, generics, inheritance, user modules, and importing arbitrary crates.
+- **Not yet supported:** `with`, `lambda`, `yield`, `async`/`await`, `global`, protocols/traits, generic classes/methods, and importing arbitrary Rust crates.
 
 ## Examples
 
@@ -115,11 +160,15 @@ Runtime errors print `RatError: ...` and exit with status `1` without Rust stack
 - [`examples/collections.rat`](examples/collections.rat)
 - [`examples/primes.rat`](examples/primes.rat)
 - [`examples/strings.rat`](examples/strings.rat)
+- [`examples/optional.rat`](examples/optional.rat)
+- [`examples/exceptions.rat`](examples/exceptions.rat)
+- [`examples/shapes.rat`](examples/shapes.rat)
+- [`examples/generics.rat`](examples/generics.rat)
+- [`examples/modules_demo.rat`](examples/modules_demo.rat) (imports [`examples/geometry.rat`](examples/geometry.rat))
 
 ## Roadmap
 
-- **Milestone 2:** `Optional` / `None` narrowing, `try`/`except` compiled to `Result` & `?`, generics, traits expressed as Python-style protocols, class inheritance, user modules.
-- **Milestone 3:** direct Rust crate imports (`use`) via Cargo integration, move inference to eliminate unnecessary clones, runtime errors mapped back to Rat line numbers, threads & `async`/`await`, and an LSP server.
+- **Milestone 3:** protocols/traits, generic classes and methods, direct Rust crate imports (`use`) via Cargo integration, move inference to eliminate unnecessary clones, runtime errors mapped back to Rat line numbers, threads & `async`/`await`, and an LSP server.
 
 ## License
 

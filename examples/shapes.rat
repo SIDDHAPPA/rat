@@ -1,0 +1,43 @@
+from math import pi
+
+class Shape:
+    name: str
+
+    def __init__(self, name: str):
+        self.name = name
+
+    def area(self) -> float:
+        return 0.0
+
+    def describe(self) -> str:
+        return f"{self.name}: area = {self.area():.2f}"
+
+class Circle(Shape):
+    radius: float
+
+    def __init__(self, name: str, radius: float):
+        super().__init__(name)
+        self.radius = radius
+
+    def area(self) -> float:
+        return pi * self.radius * self.radius
+
+class Rectangle(Shape):
+    width: float
+    height: float
+
+    def __init__(self, name: str, width: float, height: float):
+        super().__init__(name)
+        self.width = width
+        self.height = height
+
+    def area(self) -> float:
+        return self.width * self.height
+
+def main():
+    shapes: list[Shape] = [
+        Circle("unit circle", 1.0),
+        Rectangle("card", 3.0, 5.0),
+    ]
+    for s in shapes:
+        print(s.describe(), "is_circle:", isinstance(s, Circle))

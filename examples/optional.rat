@@ -1,0 +1,23 @@
+class Node:
+    value: int
+    next: Node | None = None
+
+def find_index(xs: list[int], target: int) -> int | None:
+    for i in range(len(xs)):
+        if xs[i] == target:
+            return i
+    return None
+
+def main():
+    nums = [10, 20, 30, 40]
+    idx = find_index(nums, 30)
+    if idx is not None:
+        print(f"Found 30 at index {idx}")
+
+    head = Node(1, Node(2, Node(3, Node(4))))
+    cur: Node | None = head
+    total = 0
+    while cur is not None:
+        total += cur.value
+        cur = cur.next
+    print(f"Linked list sum: {total}")

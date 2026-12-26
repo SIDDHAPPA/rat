@@ -1,0 +1,9 @@
+class Vec2:
+    x: float
+    y: float
+
+    def length_sq(self) -> float:
+        return self.x * self.x + self.y * self.y
+
+def add(a: Vec2, b: Vec2) -> Vec2:
+    return Vec2(a.x + b.x, a.y + b.y)

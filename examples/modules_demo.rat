@@ -1,0 +1,8 @@
+import geometry as geo
+from geometry import add
+
+def main():
+    a = geo.Vec2(1.0, 2.0)
+    b = geo.Vec2(3.0, 4.0)
+    c = add(a, b)
+    print(f"c = {c}, length_sq = {c.length_sq()}")
