@@ -5,6 +5,7 @@ pub mod diagnostics;
 pub mod driver;
 pub mod inherit;
 pub mod lexer;
+pub mod lsp;
 pub mod modules;
 pub mod parser;
 pub mod types;

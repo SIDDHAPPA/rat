@@ -9,4 +9,4 @@
 - [x] Phase C — Protocols (traits) and generic classes/methods
 - [x] Phase D — Threads (`spawn`, `Mutex`, `sleep_ms`) and `async`/`await`
 - [x] Phase E — Direct Rust imports (`use`, `extern def`, Cargo integration)
-- [ ] Phase F — Built-in LSP server (`rat lsp`), examples, README, and final verification
+- [x] Phase F — Built-in LSP server (`rat lsp`), examples, README, and final verification

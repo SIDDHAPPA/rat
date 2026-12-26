@@ -1,0 +1,14 @@
+class Box[T]:
+    value: T
+
+    def get(self) -> T:
+        return self.value
+
+    def map_to[U](self, fallback: U) -> U:
+        return fallback
+
+num = Box[int](42)
+word = Box[str]("rat")
+print(num.get())
+print(word.get())
+print(num.map_to("ok"))

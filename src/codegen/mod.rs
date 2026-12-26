@@ -965,7 +965,7 @@ impl<'a> Codegen<'a> {
             self.line("RatTask::from_future(async move {");
             self.indent += 1;
             self.emit_hoisted_locals(f.id, &ctx);
-            self.line(&format!("'rat_body: {{"));
+            self.line("'rat_body: {");
             self.indent += 1;
             for s in &f.body {
                 self.emit_stmt(s, &ctx);

@@ -1,0 +1,23 @@
+class Drawable(Protocol):
+    def draw(self) -> str:
+        ...
+
+class Circle:
+    r: float
+
+    def draw(self) -> str:
+        return f"Circle(r={self.r:.1f})"
+
+class Square(Drawable):
+    side: float
+
+    def draw(self) -> str:
+        return f"Square(side={self.side:.1f})"
+
+def render[T: Drawable](item: T) -> str:
+    return f"[rendered] {item.draw()}"
+
+items: list[Drawable] = [Circle(2.0), Square(3.5)]
+for it in items:
+    print(it.draw(), isinstance(it, Drawable))
+print(render(Circle(1.0)))

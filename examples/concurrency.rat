@@ -1,0 +1,25 @@
+def square_sum(start: int, stop: int) -> int:
+    total = 0
+    for i in range(start, stop):
+        total += i * i
+    return total
+
+def bump(counter: Mutex[int], delta: int) -> int:
+    cur = counter.get()
+    counter.set(cur + delta)
+    return counter.get()
+
+async def fetch_value(x: int) -> int:
+    return x * 10
+
+t1 = spawn(square_sum, 1, 6)
+t2 = spawn(square_sum, 6, 11)
+print(f"threaded sum of squares = {t1.join() + t2.join()}")
+
+shared = Mutex(10)
+w = spawn(bump, shared, 5)
+w.join()
+print(f"shared counter = {shared.get()}")
+
+tasks = [fetch_value(1), fetch_value(2), fetch_value(3)]
+print(f"gathered = {gather(tasks)}")

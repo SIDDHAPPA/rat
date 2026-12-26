@@ -1,0 +1,7 @@
+use std::cmp::max as rust_max
+
+extern def rust_max(a: int, b: int) -> int
+extern def rust_min(a: int, b: int) -> int = "std::cmp::min"
+
+print(f"max = {rust_max(42, 17)}")
+print(f"min = {rust_min(42, 17)}")

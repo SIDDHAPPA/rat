@@ -62,6 +62,7 @@ rat run examples/hello.rat          # compile (cached) and run
 rat build examples/fib.rat -o fib   # build a standalone native binary
 rat emit examples/classes.rat       # inspect the generated Rust code
 rat check examples/primes.rat       # type-check without compiling
+rat lsp                             # start the built-in LSP server over stdio
 rat --version
 rat help
 ```
@@ -75,17 +76,20 @@ Recursive `fib(35)` (`examples/fib.rat`), measured on this machine with `/usr/bi
 | **Rat** (`rustc -O -C overflow-checks=on`) | `9227465` | `0.02s` | `0.02s` |
 | **Python 3.14.8** | `9227465` | `0.50s` | `0.49s` |
 
-## Language Tour (Milestones 1 & 2)
+## Language Tour (Milestones 1–3)
 
-- **Types:** `int` (`i64`), `float` (`f64`), `bool`, `str`, `None`, `T | None` / `Optional[T]`, `list[T]`, `dict[K, V]` (sorted keys), `tuple[A, B, ...]`, classes (`List`/`Dict`/`Tuple` aliases accepted).
+- **Types:** `int` (`i64`), `float` (`f64`), `bool`, `str`, `None`, `T | None` / `Optional[T]`, `list[T]`, `dict[K, V]` (sorted keys), `tuple[A, B, ...]`, `Task[T]`, `Mutex[T]`, classes, protocols (`List`/`Dict`/`Tuple` aliases accepted).
 - **Control flow:** `if`/`elif`/`else`, `while`, `for`, `break`, `continue`, `pass`, `return`.
-- **Functions:** inferred return types, default parameter values, keyword arguments, automatic `&T`/`&mut T`/owned parameter inference, and **generic functions** (`def largest[T](xs: list[T]) -> T:`).
-- **Classes & inheritance:** typed fields with optional defaults, positional/keyword construction, `__init__`, `__str__`, inferred `&self` vs `&mut self`, single inheritance (`class Dog(Animal):`), `super()`, dynamic dispatch across polymorphic lists, and `isinstance(x, ClassName)`.
+- **Functions:** inferred return types, default parameter values, keyword arguments, automatic `&T`/`&mut T`/owned parameter inference, **move inference** (eliding unnecessary `.clone()` calls on last-use values), and **generic functions** (`def largest[T](xs: list[T]) -> T:`).
+- **Classes, inheritance, protocols & generics:** typed fields with optional defaults, positional/keyword construction, `__init__`, `__str__`, inferred `&self` vs `&mut self`, single inheritance (`class Dog(Animal):`), `super()`, dynamic dispatch across polymorphic lists, `isinstance(x, ClassName)`, structural **protocols** (`class Drawable(Protocol):`), bounded type parameters (`[T: Drawable]`), **generic classes** (`class Box[T]:`), and **generic methods** (`def map_to[U](self, ...) -> U:`).
+- **Concurrency:** OS threads via `spawn(fn, args...)` returning `Task[T]`, shared mutable state via `Mutex[T]` (`.get()` / `.set()`), `sleep_ms(ms)`, and `async def` / `await` / `gather(tasks)`.
+- **Rust interop & Cargo integration:** import Rust stdlib or crate items directly with `use std::cmp::max as rust_max`, declare Cargo crate dependencies with `use mycrate = "1.0"` or `use mycrate = { path = "../mycrate" }` (or in `rat.toml` under `[dependencies]`), and bind typed callables via `extern def name(p: T) -> R [= "rust::path"]`.
+- **Built-in LSP server:** `rat lsp` provides zero-dependency stdio LSP support with live diagnostics (`publishDiagnostics`), `hover`, go-to-`definition` (including cross-module jumps), and `documentSymbol`.
 - **Optional & `None` narrowing:** recursive classes (`next: Node | None = None` lowered to `Option<Box<Node>>`), `is None` / `is not None`, flow-sensitive narrowing through `if`/`elif`/`while`/`and`/`or`/early-exit guards, and `dict.get(k)` returning `V | None`.
-- **Exceptions:** `try`/`except`/`else`/`finally`, `except (A, B) as e:`, bare `except:`, `raise`, bare re-`raise`, `assert`, and user exception subclasses (`class AppError(Exception): pass`). Built-in runtime errors (`IndexError`, `KeyError`, `ValueError`, `ZeroDivisionError`, `OverflowError`, `AssertionError`) are catchable.
+- **Exceptions:** `try`/`except`/`else`/`finally`, `except (A, B) as e:`, bare `except:`, `raise`, bare re-`raise`, `assert`, and user exception subclasses (`class AppError(Exception): pass`). Built-in runtime errors (`IndexError`, `KeyError`, `ValueError`, `ZeroDivisionError`, `OverflowError`, `AssertionError`) are catchable and report exact `.rat` file and line numbers.
 - **Modules:** multi-file local imports (`import geometry as geo`, `from geometry import add`, dotted paths for subdirectories) with exact multi-file error spans.
 - **Expressions:** f-strings (`{expr}`, `{x:.2f}`, `{x:>10}`, `{x:<5}`, `{x:^7}`, `{{ }}`), slicing (`a[i:j:k]`), negative indexing, list comprehensions, tuple unpacking/swap (`a, b = b, a`), chained comparisons, right-associative `**`.
-- **Builtins & math:** `print`, `len`, `range`, `str`, `int`, `float`, `bool`, `abs`, `min`, `max`, `sum`, `sorted`, `reversed`, `enumerate`, `zip`, `input`, `list`, `round`, `isinstance`; common `list`/`str`/`dict` methods; `math` module (`sqrt`, `floor`, `ceil`, `sin`, `cos`, `tan`, `log`, `exp`, `pow`, `pi`, `e`, `inf`).
+- **Builtins & math:** `print`, `len`, `range`, `str`, `int`, `float`, `bool`, `abs`, `min`, `max`, `sum`, `sorted`, `reversed`, `enumerate`, `zip`, `input`, `list`, `round`, `isinstance`, `spawn`, `gather`, `sleep_ms`, `Mutex`; common `list`/`str`/`dict` methods; `math` module (`sqrt`, `floor`, `ceil`, `sin`, `cos`, `tan`, `log`, `exp`, `pow`, `pi`, `e`, `inf`).
 
 ### Optional & Linked List
 ```python
@@ -127,6 +131,44 @@ def largest[T](xs: list[T]) -> T:
     return best
 ```
 
+### Protocols & Generic Classes
+```python
+class Drawable(Protocol):
+    def draw(self) -> str:
+        ...
+
+class Box[T]:
+    value: T
+
+    def get(self) -> T:
+        return self.value
+
+def render[T: Drawable](item: T) -> str:
+    return item.draw()
+```
+
+### Threads & `async` / `await`
+```python
+async def fetch(x: int) -> int:
+    return x * 10
+
+shared = Mutex(10)
+worker = spawn(bump, shared, 5)
+worker.join()
+results = gather([fetch(1), fetch(2), fetch(3)])
+```
+
+### Direct Rust Imports
+```python
+use std::cmp::max as rust_max
+use rat_math_crate = { path = "../fixtures/rat_math_crate" }
+
+extern def rust_max(a: int, b: int) -> int
+extern def triple_add(a: int, b: int) -> int = "rat_math_crate::triple_add"
+```
+
+Programs using only Rust's standard library still compile through the fast cached `rustc` path; programs with external Cargo crate dependencies automatically build through `cargo build --release`.
+
 ## Friendly Diagnostics
 
 ```text
@@ -138,7 +180,7 @@ error: can't add `int` and `str`
    = help: convert with str(...)
 ```
 
-Uncaught exceptions print `RatError: Kind: message` (or `RatError: Kind` when empty) and exit with status `1` without Rust stack traces or internal file paths.
+Uncaught exceptions print `RatError: Kind: message` followed by `  --> file:line` and exit with status `1` without Rust stack traces or internal paths.
 
 ## Differences from Python
 
@@ -150,7 +192,7 @@ Uncaught exceptions print `RatError: Kind: message` (or `RatError: Kind` when em
 - **Sorted dicts:** `dict` uses `BTreeMap`, so iteration order is sorted by key. Dict keys must be `int`, `str`, or `bool`.
 - **Modules:** imported `.rat` files may only contain `def`, `class`, and `import` (no top-level script statements).
 - **Truthiness in conditions only:** `if`/`while`/`not` and `and`/`or` inside conditions support truthiness; `x = a or b` outside conditions requires `bool` operands.
-- **Not yet supported:** `with`, `lambda`, `yield`, `async`/`await`, `global`, protocols/traits, generic classes/methods, and importing arbitrary Rust crates.
+- **Not yet supported:** `with`, `lambda`, `yield`, `global`, `nonlocal`, `del`, `async` methods inside classes, `await` directly inside `try` in `async def`, generic protocols, inheritance with generic classes, and LSP autocompletion/formatting.
 
 ## Examples
 
@@ -164,11 +206,16 @@ Uncaught exceptions print `RatError: Kind: message` (or `RatError: Kind` when em
 - [`examples/exceptions.rat`](examples/exceptions.rat)
 - [`examples/shapes.rat`](examples/shapes.rat)
 - [`examples/generics.rat`](examples/generics.rat)
+- [`examples/protocols.rat`](examples/protocols.rat)
+- [`examples/generic_box.rat`](examples/generic_box.rat)
+- [`examples/concurrency.rat`](examples/concurrency.rat)
+- [`examples/rust_interop.rat`](examples/rust_interop.rat)
 - [`examples/modules_demo.rat`](examples/modules_demo.rat) (imports [`examples/geometry.rat`](examples/geometry.rat))
 
 ## Roadmap
 
-- **Milestone 3:** protocols/traits, generic classes and methods, direct Rust crate imports (`use`) via Cargo integration, move inference to eliminate unnecessary clones, runtime errors mapped back to Rat line numbers, threads & `async`/`await`, and an LSP server.
+- **Milestone 3 (Complete):** runtime error file:line tracebacks, static move inference, protocols & generic classes/methods, threads (`spawn`, `Mutex`) & `async`/`await`/`gather`, direct Rust imports (`use`, `extern def`, `rat.toml`) with Cargo integration, and a built-in zero-dependency LSP server (`rat lsp`).
+- **Milestone 4 (Ideas):** pattern matching (`match`/`case`), `with` context managers, closures/`lambda`, generators/`yield`, `async` methods, generic protocols, LSP completion/inlay hints, and package publishing.
 
 ## License
 

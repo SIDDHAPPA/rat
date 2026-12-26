@@ -13,6 +13,7 @@ Usage:
     rat build <file.rat> [-o out]    Compile a Rat program to a native binary
     rat emit <file.rat>              Print the generated Rust source
     rat check <file.rat>             Type-check without compiling
+    rat lsp                          Start the built-in LSP server (stdio)
     rat --version                    Print version
     rat help                         Show this message
 ";
@@ -65,6 +66,13 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         }
+        "lsp" => match rat_lang::lsp::run_stdio() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(msg) => {
+                eprintln!("error: {}", msg);
+                ExitCode::FAILURE
+            }
+        },
         "emit" => {
             let Some(file) = args.get(1) else {
                 eprintln!("error: missing input file");
