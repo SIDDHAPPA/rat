@@ -1,0 +1,85 @@
+class Shape(Enum):
+    Circle(r: float)
+    Rect(w: float, h: float)
+    Empty
+
+    def area(self) -> float:
+        match self:
+            case Shape.Circle(r):
+                return 3.14 * r * r
+            case Shape.Rect(w=w, h=h):
+                return w * h
+            case Shape.Empty:
+                return 0.0
+
+class Maybe[T](Enum):
+    Some(val: T)
+    Nothing
+
+class Expr(Enum):
+    Num(int)
+    Add(left: Expr, right: Expr)
+    Neg(inner: Expr)
+
+class Point:
+    x: int
+    y: int
+
+def eval_expr(e: Expr) -> int:
+    match e:
+        case Expr.Num(n):
+            return n
+        case Expr.Add(l, r):
+            return eval_expr(l) + eval_expr(r)
+        case Expr.Neg(inner):
+            return -eval_expr(inner)
+
+def unwrap_or(m: Maybe[int], fallback: int) -> int:
+    match m:
+        case Maybe.Some(v):
+            return v
+        case Maybe.Nothing:
+            return fallback
+
+def classify(p: Point) -> str:
+    match p:
+        case Point(0, 0):
+            return "origin"
+        case Point(x, y) if x == y:
+            return "diag"
+        case Point(x, _):
+            return f"x={x}"
+
+def flag(b: bool) -> int:
+    match b:
+        case True:
+            return 1
+        case False:
+            return 0
+
+def pair_tag(t: tuple[int, int]) -> str:
+    match t:
+        case (0, 0) | (1, 1):
+            return "same-unit"
+        case (a, b):
+            return f"{a},{b}"
+
+s1 = Shape.Circle(2.0)
+s2 = Shape.Rect(w=3.0, h=4.0)
+s3 = Shape.Empty
+print(f"{s1.area():.2f}")
+print(f"{s2.area():.1f}")
+print(f"{s3.area():.1f}")
+print(isinstance(s1, Shape))
+
+print(unwrap_or(Maybe[int].Some(42), -1))
+print(unwrap_or(Maybe[int].Nothing, -1))
+
+ast = Expr.Add(Expr.Num(10), Expr.Neg(Expr.Num(3)))
+print(eval_expr(ast))
+
+print(classify(Point(0, 0)))
+print(classify(Point(5, 5)))
+print(classify(Point(7, 2)))
+print(flag(True), flag(False))
+print(pair_tag((1, 1)), pair_tag((2, 3)))

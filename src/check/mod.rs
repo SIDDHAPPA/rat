@@ -91,12 +91,29 @@ pub struct ProtocolInfo {
 }
 
 #[derive(Clone, Debug)]
+pub struct EnumVariantInfo {
+    pub name: String,
+    pub fields: Vec<(String, Type, bool)>, // (field_name, ty, is_boxed)
+}
+
+#[derive(Clone, Debug)]
+pub struct EnumInfo {
+    pub name: String,
+    pub type_params: Vec<TypeParam>,
+    pub variants: Vec<EnumVariantInfo>,
+    pub methods: Vec<String>,
+    pub has_str: bool,
+}
+
+#[derive(Clone, Debug)]
 pub enum CallKind {
     UserFn(String),
     ExternFn { rust_path: String },
     ClassInit(String),     // has __init__
     ClassFieldInit(String), // direct field construction
     ClassMethod { class_name: String, method: String },
+    EnumVariant { enum_name: String, variant: String },
+    EnumMethod { enum_name: String, method: String },
     ProtocolMethod { protocol: String, method: String },
     BuiltinMethod { method: String },
     Builtin(String),
@@ -120,6 +137,7 @@ pub struct CallInfo {
 pub enum AttrKind {
     Field,
     MathConst(String),
+    EnumUnitVariant { enum_name: String, variant: String },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -133,6 +151,7 @@ pub struct Typed {
     pub node_types: HashMap<NodeId, Type>,
     pub func_sigs: HashMap<String, FuncSig>,
     pub classes: HashMap<String, ClassInfo>,
+    pub enums: HashMap<String, EnumInfo>,
     pub locals: HashMap<NodeId, HashMap<String, Type>>,
     pub call_info: HashMap<NodeId, CallInfo>,
     pub attr_info: HashMap<NodeId, AttrKind>,
@@ -182,6 +201,12 @@ pub fn check(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
                     continue;
                 }
                 for m in &c.methods {
+                    let init: HashSet<String> = m.params.iter().map(|p| p.name.clone()).collect();
+                    assign::check_definite_assignment(&m.body, init, &mut diags);
+                }
+            }
+            crate::ast::TopItem::Enum(e) => {
+                for m in &e.methods {
                     let init: HashSet<String> = m.params.iter().map(|p| p.name.clone()).collect();
                     assign::check_definite_assignment(&m.body, init, &mut diags);
                 }

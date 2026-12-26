@@ -44,6 +44,11 @@ pub fn analyze_modes(program: &Program, typed: &mut Typed) {
                     fn_bodies.push((format!("{}::{}", c.name, m.name), m));
                 }
             }
+            TopItem::Enum(e) => {
+                for m in &e.methods {
+                    fn_bodies.push((format!("{}::{}", e.name, m.name), m));
+                }
+            }
             _ => {}
         }
     }
@@ -239,6 +244,25 @@ fn merge_mode(a: ParamMode, b: ParamMode) -> ParamMode {
     }
 }
 
+fn collect_pat_rebound(pat: &Pattern, out: &mut HashSet<String>) {
+    match &pat.kind {
+        PatternKind::Bind(n) => {
+            out.insert(n.clone());
+        }
+        PatternKind::Tuple(ps) | PatternKind::Or(ps) => {
+            for p in ps {
+                collect_pat_rebound(p, out);
+            }
+        }
+        PatternKind::Variant { args, .. } | PatternKind::Class { args, .. } => {
+            for (_, p) in args {
+                collect_pat_rebound(p, out);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn root_name(expr: &Expr) -> Option<&str> {
     match &expr.kind {
         ExprKind::Name(n) => Some(n.as_str()),
@@ -367,6 +391,18 @@ fn visit_stmt(
             }
             if let Some(fb) = finally_body {
                 for s in fb {
+                    visit_stmt(s, sigs, typed, rebound, mutated);
+                }
+            }
+        }
+        StmtKind::Match { subject, arms } => {
+            visit_expr(subject, sigs, typed, rebound, mutated);
+            for arm in arms {
+                collect_pat_rebound(&arm.pattern, rebound);
+                if let Some(g) = &arm.guard {
+                    visit_expr(g, sigs, typed, rebound, mutated);
+                }
+                for s in &arm.body {
                     visit_stmt(s, sigs, typed, rebound, mutated);
                 }
             }
@@ -512,7 +548,11 @@ fn visit_expr(
                             }
                         }
                     }
-                    CallKind::ClassMethod { class_name, method } => {
+                    CallKind::ClassMethod { class_name, method }
+                    | CallKind::EnumMethod {
+                        enum_name: class_name,
+                        method,
+                    } => {
                         if let ExprKind::Attr { value: recv, .. } = &callee.kind {
                             visit_expr(recv, sigs, typed, rebound, mutated);
                             let key = format!("{}::{}", class_name, method);
@@ -590,6 +630,7 @@ fn visit_expr(
                         }
                     }
                     CallKind::ClassFieldInit(_)
+                    | CallKind::EnumVariant { .. }
                     | CallKind::ExternFn { .. }
                     | CallKind::Builtin(_)
                     | CallKind::IsInstance { .. }

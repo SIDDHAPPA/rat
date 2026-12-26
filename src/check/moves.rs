@@ -24,6 +24,13 @@ pub fn analyze_moves(program: &Program, typed: &mut Typed) {
                     analyze_body(&m.body, candidates, typed, &mut moved);
                 }
             }
+            TopItem::Enum(e) => {
+                for m in &e.methods {
+                    let key = format!("{}::{}", e.name, m.name);
+                    let candidates = collect_candidates(m.id, Some(&key), typed);
+                    analyze_body(&m.body, candidates, typed, &mut moved);
+                }
+            }
             _ => {}
         }
     }
@@ -133,6 +140,18 @@ fn collect_vars_in_try(stmt: &Stmt, out: &mut HashSet<String>) {
                 }
             }
         }
+        StmtKind::Match { subject, arms } => {
+            collect_reads_expr(subject, out);
+            for arm in arms {
+                collect_pat_binds_moves(&arm.pattern, out);
+                if let Some(g) = &arm.guard {
+                    collect_reads_expr(g, out);
+                }
+                for s in &arm.body {
+                    collect_all_vars_in_stmt(s, out);
+                }
+            }
+        }
         StmtKind::If {
             branches,
             else_body,
@@ -151,6 +170,25 @@ fn collect_vars_in_try(stmt: &Stmt, out: &mut HashSet<String>) {
         StmtKind::While { body, .. } | StmtKind::For { body, .. } => {
             for s in body {
                 collect_vars_in_try(s, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_pat_binds_moves(pat: &Pattern, out: &mut HashSet<String>) {
+    match &pat.kind {
+        PatternKind::Bind(n) => {
+            out.insert(n.clone());
+        }
+        PatternKind::Tuple(ps) | PatternKind::Or(ps) => {
+            for p in ps {
+                collect_pat_binds_moves(p, out);
+            }
+        }
+        PatternKind::Variant { args, .. } | PatternKind::Class { args, .. } => {
+            for (_, p) in args {
+                collect_pat_binds_moves(p, out);
             }
         }
         _ => {}
@@ -238,6 +276,18 @@ fn collect_all_vars_in_stmt(stmt: &Stmt, out: &mut HashSet<String>) {
             }
             if let Some(fb) = finally_body {
                 for s in fb {
+                    collect_all_vars_in_stmt(s, out);
+                }
+            }
+        }
+        StmtKind::Match { subject, arms } => {
+            collect_reads_expr(subject, out);
+            for arm in arms {
+                collect_pat_binds_moves(&arm.pattern, out);
+                if let Some(g) = &arm.guard {
+                    collect_reads_expr(g, out);
+                }
+                for s in &arm.body {
                     collect_all_vars_in_stmt(s, out);
                 }
             }
@@ -336,6 +386,29 @@ fn liveness_stmt(
                 out.extend(b_in);
                 collect_reads_expr(cond, &mut out);
             }
+            out
+        }
+        StmtKind::Match { subject, arms } => {
+            let mut out = HashSet::new();
+            for arm in arms {
+                let mut a_in = liveness_block(
+                    &arm.body,
+                    live_after,
+                    break_live,
+                    continue_live,
+                    stmt_live_after,
+                );
+                if let Some(g) = &arm.guard {
+                    collect_reads_expr(g, &mut a_in);
+                }
+                let mut binds = HashSet::new();
+                collect_pat_binds_moves(&arm.pattern, &mut binds);
+                for b in binds {
+                    a_in.remove(&b);
+                }
+                out.extend(a_in);
+            }
+            collect_reads_expr(subject, &mut out);
             out
         }
         StmtKind::While { cond, body } => {
@@ -452,6 +525,11 @@ fn mark_block(
             }
             StmtKind::While { body, .. } => {
                 mark_block(body, candidates, stmt_live_after, typed, moved);
+            }
+            StmtKind::Match { arms, .. } => {
+                for arm in arms {
+                    mark_block(&arm.body, candidates, stmt_live_after, typed, moved);
+                }
             }
             StmtKind::For { iter, body, .. } => {
                 if matches!(typed.node_types.get(&iter.id), Some(Type::List(_))) {
@@ -581,7 +659,9 @@ fn try_mark_owned_subexprs(
                         }
                     }
                 }
-                CallKind::ClassFieldInit(_) | CallKind::ExternFn { .. } => {
+                CallKind::ClassFieldInit(_)
+                | CallKind::ExternFn { .. }
+                | CallKind::EnumVariant { .. } => {
                     for a in args {
                         try_mark_owned_expr(
                             &a.value, candidates, live_after, counts, mutated, typed, moved,
@@ -594,6 +674,29 @@ fn try_mark_owned_subexprs(
                         for (pi, opt_ai) in cinfo.arg_map.iter().enumerate() {
                             if let Some(ai) = opt_ai {
                                 let mode = sig.param_modes.get(pi).copied().unwrap_or(ParamMode::Owned);
+                                if mode == ParamMode::Owned {
+                                    try_mark_owned_expr(
+                                        &args[*ai].value,
+                                        candidates,
+                                        live_after,
+                                        counts,
+                                        mutated,
+                                        typed,
+                                        moved,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    let _ = callee;
+                }
+                CallKind::EnumMethod { enum_name, method } => {
+                    let key = format!("{}::{}", enum_name, method);
+                    if let Some(sig) = typed.func_sigs.get(&key) {
+                        for (pi, opt_ai) in cinfo.arg_map.iter().enumerate() {
+                            if let Some(ai) = opt_ai {
+                                let mode =
+                                    sig.param_modes.get(pi).copied().unwrap_or(ParamMode::Owned);
                                 if mode == ParamMode::Owned {
                                     try_mark_owned_expr(
                                         &args[*ai].value,

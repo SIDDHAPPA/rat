@@ -12,13 +12,16 @@ pub fn desugar_inheritance(program: &mut Program) -> Result<(), Vec<Diagnostic>>
     let mut diags = Vec::new();
     let mut next_id = program.next_id;
 
-    // 1. Identify user exception classes and Protocol definitions so we leave them untouched.
+    // 1. Identify user exception classes, Protocol definitions, and Enums so we leave them untouched.
     let mut protocols: HashSet<String> = HashSet::new();
+    let mut enum_names: HashSet<String> = HashSet::new();
     for item in &program.items {
         if let TopItem::Class(c) = item {
             if c.base.as_ref().map(|(b, _)| b.as_str()) == Some("Protocol") {
                 protocols.insert(c.name.clone());
             }
+        } else if let TopItem::Enum(e) = item {
+            enum_names.insert(e.name.clone());
         }
     }
 
@@ -87,6 +90,11 @@ pub fn desugar_inheritance(program: &mut Program) -> Result<(), Vec<Diagnostic>>
             } else if BUILTIN_TYPE_NAMES.contains(&bname.as_str()) {
                 diags.push(Diagnostic::new(
                     format!("can't inherit from `{}`", bname),
+                    *bspan,
+                ));
+            } else if enum_names.contains(bname) {
+                diags.push(Diagnostic::new(
+                    format!("can't inherit from enum `{}`", bname),
                     *bspan,
                 ));
             } else if !class_indices.contains_key(bname) {
@@ -299,6 +307,15 @@ fn check_no_super_in_stmts(stmts: &[Stmt], diags: &mut Vec<Diagnostic>) {
                 }
                 if let Some(fb) = finally_body {
                     check_no_super_in_stmts(fb, diags);
+                }
+            }
+            StmtKind::Match { subject, arms } => {
+                check_no_super_in_expr(subject, diags);
+                for arm in arms {
+                    if let Some(g) = &arm.guard {
+                        check_no_super_in_expr(g, diags);
+                    }
+                    check_no_super_in_stmts(&arm.body, diags);
                 }
             }
             _ => {}
@@ -680,11 +697,67 @@ fn clone_stmt_fresh(s: &Stmt, next_id: &mut u32) -> Stmt {
         StmtKind::Break => StmtKind::Break,
         StmtKind::Continue => StmtKind::Continue,
         StmtKind::Pass => StmtKind::Pass,
+        StmtKind::Match { subject, arms } => StmtKind::Match {
+            subject: clone_expr_fresh(subject, next_id),
+            arms: arms
+                .iter()
+                .map(|a| MatchArm {
+                    pattern: clone_pattern_fresh(&a.pattern, next_id),
+                    guard: a.guard.as_ref().map(|g| clone_expr_fresh(g, next_id)),
+                    body: a.body.iter().map(|st| clone_stmt_fresh(st, next_id)).collect(),
+                    span: a.span,
+                })
+                .collect(),
+        },
     };
     Stmt {
         id: fresh(next_id),
         kind,
         span: s.span,
+    }
+}
+
+fn clone_pattern_fresh(p: &Pattern, next_id: &mut u32) -> Pattern {
+    let kind = match &p.kind {
+        PatternKind::Wildcard => PatternKind::Wildcard,
+        PatternKind::Bind(n) => PatternKind::Bind(n.clone()),
+        PatternKind::Int(v) => PatternKind::Int(*v),
+        PatternKind::Float(v) => PatternKind::Float(*v),
+        PatternKind::Str(s) => PatternKind::Str(s.clone()),
+        PatternKind::Bool(b) => PatternKind::Bool(*b),
+        PatternKind::None => PatternKind::None,
+        PatternKind::Tuple(ps) => PatternKind::Tuple(
+            ps.iter().map(|x| clone_pattern_fresh(x, next_id)).collect(),
+        ),
+        PatternKind::Or(ps) => {
+            PatternKind::Or(ps.iter().map(|x| clone_pattern_fresh(x, next_id)).collect())
+        }
+        PatternKind::Variant {
+            enum_path,
+            variant,
+            args,
+            is_paren,
+        } => PatternKind::Variant {
+            enum_path: enum_path.clone(),
+            variant: variant.clone(),
+            args: args
+                .iter()
+                .map(|(k, x)| (k.clone(), clone_pattern_fresh(x, next_id)))
+                .collect(),
+            is_paren: *is_paren,
+        },
+        PatternKind::Class { class_name, args } => PatternKind::Class {
+            class_name: class_name.clone(),
+            args: args
+                .iter()
+                .map(|(k, x)| (k.clone(), clone_pattern_fresh(x, next_id)))
+                .collect(),
+        },
+    };
+    Pattern {
+        id: fresh(next_id),
+        kind,
+        span: p.span,
     }
 }
 

@@ -46,6 +46,7 @@ pub fn infer_program(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
             node_types: HashMap::new(),
             func_sigs: HashMap::new(),
             classes: HashMap::new(),
+            enums: HashMap::new(),
             locals: HashMap::new(),
             call_info: HashMap::new(),
             attr_info: HashMap::new(),
@@ -86,6 +87,7 @@ pub fn infer_program(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
 
     checker.collect_imports();
     checker.collect_classes();
+    checker.collect_enums();
     checker.check_class_cycles();
     checker.collect_functions();
     checker.compute_protocol_impls();
@@ -795,6 +797,22 @@ impl<'a> Checker<'a> {
                     self.cur_type_params = saved_tps;
                     self.cur_type_param_bounds = saved_bounds;
                 }
+                TopItem::Enum(e) => {
+                    let saved_tps = std::mem::take(&mut self.cur_type_params);
+                    let saved_bounds = std::mem::take(&mut self.cur_type_param_bounds);
+                    for tp in &e.type_params {
+                        self.cur_type_params.insert(tp.name.clone());
+                        if let Some((b, _)) = &tp.bound {
+                            self.cur_type_param_bounds.insert(tp.name.clone(), b.clone());
+                        }
+                    }
+                    for m in &e.methods {
+                        let key = format!("{}::{}", e.name, m.name);
+                        self.register_func(&key, m, Some(&e.name));
+                    }
+                    self.cur_type_params = saved_tps;
+                    self.cur_type_param_bounds = saved_bounds;
+                }
                 _ => {}
             }
         }
@@ -885,6 +903,88 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn collect_enums(&mut self) {
+        // Pre-register enum names so variants can reference themselves or mutually recursive enums.
+        for item in &self.program.items {
+            if let TopItem::Enum(e) = item {
+                if self.typed.enums.contains_key(&e.name) {
+                    self.diags.push(Diagnostic::new(
+                        format!("enum `{}` is already defined", e.name),
+                        e.name_span,
+                    ));
+                    continue;
+                }
+                self.typed.enums.insert(
+                    e.name.clone(),
+                    EnumInfo {
+                        name: e.name.clone(),
+                        type_params: e.type_params.clone(),
+                        variants: Vec::new(),
+                        methods: e.methods.iter().map(|m| m.name.clone()).collect(),
+                        has_str: e.methods.iter().any(|m| m.name == "__str__"),
+                    },
+                );
+            }
+        }
+
+        // Resolve variant field types and auto-box recursive enum fields.
+        let mut resolved_enums: Vec<(String, Vec<EnumVariantInfo>)> = Vec::new();
+        for item in &self.program.items {
+            if let TopItem::Enum(e) = item {
+                let saved_tps = std::mem::take(&mut self.cur_type_params);
+                let saved_bounds = std::mem::take(&mut self.cur_type_param_bounds);
+                for tp in &e.type_params {
+                    self.cur_type_params.insert(tp.name.clone());
+                    if let Some((b, _)) = &tp.bound {
+                        self.cur_type_param_bounds.insert(tp.name.clone(), b.clone());
+                    }
+                }
+                let mut seen_vars = HashSet::new();
+                let mut vinfos = Vec::new();
+                for v in &e.variants {
+                    if !seen_vars.insert(v.name.clone()) {
+                        self.diags.push(Diagnostic::new(
+                            format!("duplicate variant `{}` in enum `{}`", v.name, e.name),
+                            v.name_span,
+                        ));
+                        continue;
+                    }
+                    let mut fields = Vec::new();
+                    for (fname, fann, _) in &v.fields {
+                        let fty = self.resolve_type_ann(fann);
+                        let is_boxed = matches!(fty, Type::Enum(_, _));
+                        fields.push((fname.clone(), fty, is_boxed));
+                    }
+                    vinfos.push(EnumVariantInfo {
+                        name: v.name.clone(),
+                        fields,
+                    });
+                }
+                if !vinfos.is_empty()
+                    && !vinfos
+                        .iter()
+                        .any(|vi| vi.fields.iter().all(|(_, _, boxed)| !boxed))
+                {
+                    self.diags.push(Diagnostic::new(
+                        format!(
+                            "recursive enum `{}` needs at least one non-recursive variant",
+                            e.name
+                        ),
+                        e.name_span,
+                    ));
+                }
+                self.cur_type_params = saved_tps;
+                self.cur_type_param_bounds = saved_bounds;
+                resolved_enums.push((e.name.clone(), vinfos));
+            }
+        }
+        for (name, variants) in resolved_enums {
+            if let Some(ei) = self.typed.enums.get_mut(&name) {
+                ei.variants = variants;
+            }
+        }
+    }
+
     fn resolve_type_ann(&mut self, ann: &TypeAnn) -> Type {
         match &ann.kind {
             TypeAnnKind::None => Type::None,
@@ -944,6 +1044,26 @@ impl<'a> Checker<'a> {
                 other if self.cur_type_params.contains(other) => Type::Param(other.to_string()),
                 other if self.typed.protocols.contains_key(other) => {
                     Type::Protocol(other.to_string())
+                }
+                other if self.typed.enums.contains_key(other) => {
+                    let tp_len = self
+                        .typed
+                        .enums
+                        .get(other)
+                        .map(|e| e.type_params.len())
+                        .unwrap_or(0);
+                    if tp_len > 0 {
+                        self.diags.push(Diagnostic::new(
+                            format!(
+                                "`{}` expects {} type argument(s), e.g. `{}[int]`",
+                                other, tp_len, other
+                            ),
+                            ann.span,
+                        ));
+                        Type::Unknown
+                    } else {
+                        Type::Enum(other.to_string(), Vec::new())
+                    }
                 }
                 other if self.typed.classes.contains_key(other) => {
                     let tp_len = self
@@ -1056,6 +1176,36 @@ impl<'a> Checker<'a> {
                         return Type::Unknown;
                     }
                     Type::Mutex(Box::new(self.resolve_type_ann(&args[0])))
+                }
+                other if self.typed.enums.contains_key(other) => {
+                    let e_tps = self
+                        .typed
+                        .enums
+                        .get(other)
+                        .map(|e| e.type_params.clone())
+                        .unwrap_or_default();
+                    if e_tps.is_empty() {
+                        self.diags.push(Diagnostic::new(
+                            format!("`{}` is not a generic enum", other),
+                            ann.span,
+                        ));
+                        return Type::Unknown;
+                    }
+                    if args.len() != e_tps.len() {
+                        self.diags.push(Diagnostic::new(
+                            format!(
+                                "`{}` expects {} type argument(s), got {}",
+                                other,
+                                e_tps.len(),
+                                args.len()
+                            ),
+                            ann.span,
+                        ));
+                        return Type::Unknown;
+                    }
+                    let resolved_args: Vec<Type> =
+                        args.iter().map(|a| self.resolve_type_ann(a)).collect();
+                    Type::Enum(other.to_string(), resolved_args)
                 }
                 other if self.typed.classes.contains_key(other) => {
                     let c_tps = self
@@ -1177,19 +1327,29 @@ impl<'a> Checker<'a> {
 
         if sig.has_self {
             if let Some(cn) = &sig.class_name {
-                let c_tps = self
-                    .typed
-                    .classes
-                    .get(cn)
-                    .map(|c| c.type_params.clone())
-                    .unwrap_or_default();
-                let self_ty = if c_tps.is_empty() {
-                    Type::Class(cn.clone())
-                } else {
-                    Type::GenericClass(
+                let self_ty = if let Some(ei) = self.typed.enums.get(cn) {
+                    Type::Enum(
                         cn.clone(),
-                        c_tps.iter().map(|tp| Type::Param(tp.name.clone())).collect(),
+                        ei.type_params
+                            .iter()
+                            .map(|tp| Type::Param(tp.name.clone()))
+                            .collect(),
                     )
+                } else {
+                    let c_tps = self
+                        .typed
+                        .classes
+                        .get(cn)
+                        .map(|c| c.type_params.clone())
+                        .unwrap_or_default();
+                    if c_tps.is_empty() {
+                        Type::Class(cn.clone())
+                    } else {
+                        Type::GenericClass(
+                            cn.clone(),
+                            c_tps.iter().map(|tp| Type::Param(tp.name.clone())).collect(),
+                        )
+                    }
                 };
                 self.cur_params.insert("self".to_string(), self_ty);
             }
@@ -1557,6 +1717,45 @@ impl<'a> Checker<'a> {
                     }
                     self.cur_finally_depth -= 1;
                 }
+            }
+            StmtKind::Match { subject, arms } => {
+                let subj_ty = self.check_expr(subject, None, false);
+                let subj_resolved = self.store.deep_resolve(&subj_ty);
+                for arm in arms {
+                    let mut binds = Vec::new();
+                    let mut seen_binds = HashSet::new();
+                    self.check_pattern(
+                        &arm.pattern,
+                        &subj_resolved,
+                        &mut binds,
+                        &mut seen_binds,
+                    );
+                    for (bname, bty, bspan) in binds {
+                        if let Some(existing) = self.cur_locals.get(&bname).cloned() {
+                            if let Err((a, b)) = self.compat(&existing, &bty) {
+                                self.diags.push(Diagnostic::new(
+                                    format!(
+                                        "pattern binding `{}` has type `{}`, expected `{}`",
+                                        bname,
+                                        self.store.deep_resolve(&b).display(),
+                                        self.store.deep_resolve(&a).display()
+                                    ),
+                                    bspan,
+                                ));
+                            }
+                        } else {
+                            self.cur_locals.insert(bname.clone(), bty);
+                            self.cur_local_spans.insert(bname, bspan);
+                        }
+                    }
+                    if let Some(g) = &arm.guard {
+                        let _ = self.check_expr(g, Some(&Type::Bool), true);
+                    }
+                    for s in &arm.body {
+                        self.check_stmt(s);
+                    }
+                }
+                self.check_match_exhaustive(&subj_resolved, arms, stmt.span);
             }
             StmtKind::Expr(e) => {
                 // Bare string literal is a docstring and ignored.
@@ -2558,6 +2757,31 @@ impl<'a> Checker<'a> {
                         ));
                         return self.record_type(expr.id, Type::Unknown);
                     }
+                    if self.lookup_declared(obj_name).is_none() {
+                        if let Some(ei) = self.typed.enums.get(obj_name).cloned() {
+                            return self.check_enum_unit_variant(expr.id, &ei, None, name, expr.span);
+                        }
+                    }
+                } else if let ExprKind::Index { value: ev, index } = &value.kind {
+                    if let ExprKind::Name(ename) = &ev.kind {
+                        if self.lookup_declared(ename).is_none() {
+                            if let Some(ei) = self.typed.enums.get(ename).cloned() {
+                                let raw: Vec<&Expr> = match &index.kind {
+                                    ExprKind::Tuple(elts) => elts.iter().collect(),
+                                    _ => vec![index.as_ref()],
+                                };
+                                let targs: Vec<Type> =
+                                    raw.iter().map(|a| self.expr_to_type(a)).collect();
+                                return self.check_enum_unit_variant(
+                                    expr.id,
+                                    &ei,
+                                    Some(targs),
+                                    name,
+                                    expr.span,
+                                );
+                            }
+                        }
+                    }
                 }
                 let vt = self.check_expr(value, None, false);
                 let rv = self.store.deep_resolve(&vt);
@@ -2858,11 +3082,37 @@ impl<'a> Checker<'a> {
         args: &[CallArg],
         span: Span,
     ) -> Type {
-        // Method call or math.fn call
+        // Method call, math.fn call, or Enum.Variant(...) constructor call
         if let ExprKind::Attr { value, name } = &callee.kind {
             if let ExprKind::Name(obj_name) = &value.kind {
                 if self.typed.imports.math_alias.as_deref() == Some(obj_name.as_str()) {
                     return self.check_math_call(call_id, name, args, span);
+                }
+                if self.lookup_declared(obj_name).is_none() {
+                    if let Some(ei) = self.typed.enums.get(obj_name).cloned() {
+                        return self.check_enum_variant_call(call_id, &ei, None, name, args, span);
+                    }
+                }
+            } else if let ExprKind::Index { value: ev, index } = &value.kind {
+                if let ExprKind::Name(ename) = &ev.kind {
+                    if self.lookup_declared(ename).is_none() {
+                        if let Some(ei) = self.typed.enums.get(ename).cloned() {
+                            let raw: Vec<&Expr> = match &index.kind {
+                                ExprKind::Tuple(elts) => elts.iter().collect(),
+                                _ => vec![index.as_ref()],
+                            };
+                            let targs: Vec<Type> =
+                                raw.iter().map(|a| self.expr_to_type(a)).collect();
+                            return self.check_enum_variant_call(
+                                call_id,
+                                &ei,
+                                Some(targs),
+                                name,
+                                args,
+                                span,
+                            );
+                        }
+                    }
                 }
             }
             let recv_ty = self.check_expr(value, None, false);
@@ -2880,6 +3130,9 @@ impl<'a> Checker<'a> {
                         args,
                         span,
                     );
+                }
+                Type::Enum(en, targs) => {
+                    return self.check_enum_method_call(call_id, &en, &targs, name, args, span);
                 }
                 Type::Protocol(pname) => {
                     return self.check_protocol_method_call(call_id, &pname, name, args, span);
@@ -3110,6 +3363,7 @@ impl<'a> Checker<'a> {
             match cls_name {
                 Some(cn)
                     if self.typed.classes.contains_key(&cn)
+                        || self.typed.enums.contains_key(&cn)
                         || self.typed.protocols.contains_key(&cn) =>
                 {
                     self.typed.call_info.insert(
@@ -3479,6 +3733,693 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn check_enum_unit_variant(
+        &mut self,
+        expr_id: NodeId,
+        ei: &EnumInfo,
+        explicit_targs: Option<Vec<Type>>,
+        variant: &str,
+        span: Span,
+    ) -> Type {
+        let Some(vi) = ei.variants.iter().find(|v| v.name == variant) else {
+            self.diags.push(Diagnostic::new(
+                format!("enum `{}` has no variant `{}`", ei.name, variant),
+                span,
+            ));
+            return self.record_type(expr_id, Type::Unknown);
+        };
+        if !vi.fields.is_empty() {
+            self.diags.push(Diagnostic::new(
+                format!(
+                    "variant `{}.{}` expects {} argument(s)",
+                    ei.name,
+                    variant,
+                    vi.fields.len()
+                ),
+                span,
+            ));
+            return self.record_type(expr_id, Type::Unknown);
+        }
+        let targs = if let Some(et) = explicit_targs {
+            if et.len() != ei.type_params.len() {
+                self.diags.push(Diagnostic::new(
+                    format!(
+                        "`{}` expects {} type argument(s), got {}",
+                        ei.name,
+                        ei.type_params.len(),
+                        et.len()
+                    ),
+                    span,
+                ));
+                return self.record_type(expr_id, Type::Unknown);
+            }
+            et
+        } else {
+            ei.type_params
+                .iter()
+                .map(|_| self.store.fresh_var())
+                .collect()
+        };
+        self.typed.attr_info.insert(
+            expr_id,
+            AttrKind::EnumUnitVariant {
+                enum_name: ei.name.clone(),
+                variant: variant.to_string(),
+            },
+        );
+        self.record_type(expr_id, Type::Enum(ei.name.clone(), targs))
+    }
+
+    fn check_enum_variant_call(
+        &mut self,
+        call_id: NodeId,
+        ei: &EnumInfo,
+        explicit_targs: Option<Vec<Type>>,
+        variant: &str,
+        args: &[CallArg],
+        span: Span,
+    ) -> Type {
+        let Some(vi) = ei.variants.iter().find(|v| v.name == variant).cloned() else {
+            self.diags.push(Diagnostic::new(
+                format!("enum `{}` has no variant `{}`", ei.name, variant),
+                span,
+            ));
+            return Type::Unknown;
+        };
+        let targs = if let Some(et) = explicit_targs {
+            if et.len() != ei.type_params.len() {
+                self.diags.push(Diagnostic::new(
+                    format!(
+                        "`{}` expects {} type argument(s), got {}",
+                        ei.name,
+                        ei.type_params.len(),
+                        et.len()
+                    ),
+                    span,
+                ));
+                return Type::Unknown;
+            }
+            et
+        } else {
+            ei.type_params
+                .iter()
+                .map(|_| self.store.fresh_var())
+                .collect()
+        };
+        let subst: HashMap<String, Type> = ei
+            .type_params
+            .iter()
+            .zip(targs.iter())
+            .map(|(tp, t)| (tp.name.clone(), t.clone()))
+            .collect();
+        let params: Vec<ParamInfo> = vi
+            .fields
+            .iter()
+            .map(|(fn_name, fty, _)| ParamInfo {
+                name: fn_name.clone(),
+                ty: subst_type_params(fty, &subst),
+                default: None,
+            })
+            .collect();
+        let label = format!("{}.{}", ei.name, variant);
+        let arg_map = self.match_args(&label, &params, args, span);
+        self.typed.call_info.insert(
+            call_id,
+            CallInfo {
+                kind: CallKind::EnumVariant {
+                    enum_name: ei.name.clone(),
+                    variant: variant.to_string(),
+                },
+                arg_map,
+            },
+        );
+        self.store.deep_resolve(&Type::Enum(ei.name.clone(), targs))
+    }
+
+    fn check_enum_method_call(
+        &mut self,
+        call_id: NodeId,
+        enum_name: &str,
+        enum_targs: &[Type],
+        method: &str,
+        args: &[CallArg],
+        span: Span,
+    ) -> Type {
+        let key = format!("{}::{}", enum_name, method);
+        if !self.typed.func_sigs.contains_key(&key) {
+            let methods: Vec<String> = self
+                .typed
+                .enums
+                .get(enum_name)
+                .map(|e| e.methods.clone())
+                .unwrap_or_default();
+            let mut d = Diagnostic::new(
+                format!("`{}` has no method `{}`", enum_name, method),
+                span,
+            );
+            if let Some(s) = find_similar(method, methods.iter().map(|s| s.as_str())) {
+                d = d.with_help(format!("did you mean `{}`?", s));
+            }
+            self.diags.push(d);
+            return Type::Unknown;
+        }
+        self.ensure_checked(&key, span);
+        let sig = self.typed.func_sigs.get(&key).unwrap().clone();
+        let mut subst: HashMap<String, Type> = HashMap::new();
+        if let Some(ei) = self.typed.enums.get(enum_name) {
+            for (tp, t) in ei.type_params.iter().zip(enum_targs.iter()) {
+                subst.insert(tp.name.clone(), t.clone());
+            }
+        }
+        for tp in &sig.type_params {
+            subst.insert(tp.name.clone(), self.store.fresh_var());
+        }
+        let inst_params: Vec<ParamInfo> = if subst.is_empty() {
+            sig.params.clone()
+        } else {
+            sig.params
+                .iter()
+                .map(|p| ParamInfo {
+                    name: p.name.clone(),
+                    ty: subst_type_params(&p.ty, &subst),
+                    default: p.default.clone(),
+                })
+                .collect()
+        };
+        let inst_ret = if subst.is_empty() {
+            sig.ret.clone()
+        } else {
+            subst_type_params(&sig.ret, &subst)
+        };
+        let arg_map = self.match_args(method, &inst_params, args, span);
+        self.check_type_param_bounds(&sig.type_params, &subst, span);
+        self.typed.call_info.insert(
+            call_id,
+            CallInfo {
+                kind: CallKind::EnumMethod {
+                    enum_name: enum_name.to_string(),
+                    method: method.to_string(),
+                },
+                arg_map,
+            },
+        );
+        self.store.deep_resolve(&inst_ret)
+    }
+
+    fn check_pattern(
+        &mut self,
+        pat: &Pattern,
+        expected: &Type,
+        binds: &mut Vec<(String, Type, Span)>,
+        seen: &mut HashSet<String>,
+    ) {
+        let exp = self.store.deep_resolve(expected);
+        self.record_type(pat.id, exp.clone());
+        match &pat.kind {
+            PatternKind::Wildcard => {}
+            PatternKind::Bind(name) => {
+                if !seen.insert(name.clone()) {
+                    self.diags.push(Diagnostic::new(
+                        format!("duplicate pattern binding `{}`", name),
+                        pat.span,
+                    ));
+                } else {
+                    binds.push((name.clone(), exp, pat.span));
+                }
+            }
+            PatternKind::None => {
+                if !matches!(exp, Type::None | Type::Optional(_) | Type::Unknown) {
+                    self.diags.push(Diagnostic::new(
+                        format!("pattern `None` does not match `{}`", exp.display()),
+                        pat.span,
+                    ));
+                }
+            }
+            PatternKind::Int(_) => {
+                if let Type::Optional(inner) = &exp {
+                    self.check_pattern(pat, inner, binds, seen);
+                    return;
+                }
+                if !matches!(exp, Type::Int | Type::Unknown) {
+                    self.diags.push(Diagnostic::new(
+                        format!("integer pattern does not match `{}`", exp.display()),
+                        pat.span,
+                    ));
+                }
+            }
+            PatternKind::Float(_) => {
+                if let Type::Optional(inner) = &exp {
+                    self.check_pattern(pat, inner, binds, seen);
+                    return;
+                }
+                if !matches!(exp, Type::Float | Type::Unknown) {
+                    self.diags.push(Diagnostic::new(
+                        format!("float pattern does not match `{}`", exp.display()),
+                        pat.span,
+                    ));
+                }
+            }
+            PatternKind::Str(_) => {
+                if let Type::Optional(inner) = &exp {
+                    self.check_pattern(pat, inner, binds, seen);
+                    return;
+                }
+                if !matches!(exp, Type::Str | Type::Unknown) {
+                    self.diags.push(Diagnostic::new(
+                        format!("string pattern does not match `{}`", exp.display()),
+                        pat.span,
+                    ));
+                }
+            }
+            PatternKind::Bool(_) => {
+                if let Type::Optional(inner) = &exp {
+                    self.check_pattern(pat, inner, binds, seen);
+                    return;
+                }
+                if !matches!(exp, Type::Bool | Type::Unknown) {
+                    self.diags.push(Diagnostic::new(
+                        format!("boolean pattern does not match `{}`", exp.display()),
+                        pat.span,
+                    ));
+                }
+            }
+            PatternKind::Or(alts) => {
+                for alt in alts {
+                    let mut alt_binds = Vec::new();
+                    let mut alt_seen = HashSet::new();
+                    self.check_pattern(alt, &exp, &mut alt_binds, &mut alt_seen);
+                    if !alt_binds.is_empty() {
+                        self.diags.push(Diagnostic::new(
+                            "bindings aren't allowed inside `|` patterns",
+                            alt.span,
+                        ));
+                    }
+                }
+            }
+            PatternKind::Tuple(elts) => {
+                if let Type::Optional(inner) = &exp {
+                    self.check_pattern(pat, inner, binds, seen);
+                    return;
+                }
+                match &exp {
+                    Type::Tuple(tys) => {
+                        if elts.len() != tys.len() {
+                            self.diags.push(Diagnostic::new(
+                                format!(
+                                    "tuple pattern has {} elements, expected {}",
+                                    elts.len(),
+                                    tys.len()
+                                ),
+                                pat.span,
+                            ));
+                        } else {
+                            for (p, t) in elts.iter().zip(tys.iter()) {
+                                self.check_pattern(p, t, binds, seen);
+                            }
+                        }
+                    }
+                    Type::Unknown => {
+                        for p in elts {
+                            self.check_pattern(p, &Type::Unknown, binds, seen);
+                        }
+                    }
+                    other => {
+                        self.diags.push(Diagnostic::new(
+                            format!("tuple pattern does not match `{}`", other.display()),
+                            pat.span,
+                        ));
+                    }
+                }
+            }
+            PatternKind::Variant {
+                enum_path,
+                variant,
+                args,
+                ..
+            } => {
+                if let Type::Optional(inner) = &exp {
+                    self.check_pattern(pat, inner, binds, seen);
+                    return;
+                }
+                let Some(ei) = self.typed.enums.get(enum_path).cloned() else {
+                    self.diags.push(Diagnostic::new(
+                        format!("unknown enum `{}`", enum_path),
+                        pat.span,
+                    ));
+                    return;
+                };
+                let targs = match &exp {
+                    Type::Enum(en, ts) if en == enum_path => ts.clone(),
+                    Type::Unknown => ei
+                        .type_params
+                        .iter()
+                        .map(|_| self.store.fresh_var())
+                        .collect(),
+                    other => {
+                        self.diags.push(Diagnostic::new(
+                            format!(
+                                "pattern `{}.{}` does not match `{}`",
+                                enum_path,
+                                variant,
+                                other.display()
+                            ),
+                            pat.span,
+                        ));
+                        return;
+                    }
+                };
+                let Some(vi) = ei.variants.iter().find(|v| v.name == *variant) else {
+                    self.diags.push(Diagnostic::new(
+                        format!("enum `{}` has no variant `{}`", enum_path, variant),
+                        pat.span,
+                    ));
+                    return;
+                };
+                let subst: HashMap<String, Type> = ei
+                    .type_params
+                    .iter()
+                    .zip(targs.iter())
+                    .map(|(tp, t)| (tp.name.clone(), t.clone()))
+                    .collect();
+                let has_kw = args.iter().any(|(k, _)| k.is_some());
+                if !has_kw {
+                    if args.len() != vi.fields.len() {
+                        self.diags.push(Diagnostic::new(
+                            format!(
+                                "variant `{}.{}` expects {} field pattern(s), got {}",
+                                enum_path,
+                                variant,
+                                vi.fields.len(),
+                                args.len()
+                            ),
+                            pat.span,
+                        ));
+                        return;
+                    }
+                    for ((_, p), (_, fty, _)) in args.iter().zip(vi.fields.iter()) {
+                        let resolved = subst_type_params(fty, &subst);
+                        self.check_pattern(p, &resolved, binds, seen);
+                    }
+                } else {
+                    for (kw, p) in args {
+                        let Some(kname) = kw else {
+                            self.diags.push(Diagnostic::new(
+                                "mix of positional and keyword field patterns isn't supported",
+                                p.span,
+                            ));
+                            continue;
+                        };
+                        if let Some((_, fty, _)) = vi.fields.iter().find(|(fn_n, _, _)| fn_n == kname)
+                        {
+                            let resolved = subst_type_params(fty, &subst);
+                            self.check_pattern(p, &resolved, binds, seen);
+                        } else {
+                            self.diags.push(Diagnostic::new(
+                                format!(
+                                    "variant `{}.{}` has no field `{}`",
+                                    enum_path, variant, kname
+                                ),
+                                p.span,
+                            ));
+                        }
+                    }
+                }
+            }
+            PatternKind::Class { class_name, args } => {
+                if let Type::Optional(inner) = &exp {
+                    self.check_pattern(pat, inner, binds, seen);
+                    return;
+                }
+                let Some(ci) = self.typed.classes.get(class_name).cloned() else {
+                    self.diags.push(Diagnostic::new(
+                        format!("unknown class `{}`", class_name),
+                        pat.span,
+                    ));
+                    return;
+                };
+                let subst: HashMap<String, Type> = match &exp {
+                    Type::Class(cn) if self.typed.is_subtype(class_name, cn) || cn == class_name => {
+                        HashMap::new()
+                    }
+                    Type::GenericClass(cn, ts) if cn == class_name => ci
+                        .type_params
+                        .iter()
+                        .zip(ts.iter())
+                        .map(|(tp, t)| (tp.name.clone(), t.clone()))
+                        .collect(),
+                    Type::Unknown => HashMap::new(),
+                    other => {
+                        self.diags.push(Diagnostic::new(
+                            format!(
+                                "class pattern `{}` does not match `{}`",
+                                class_name,
+                                other.display()
+                            ),
+                            pat.span,
+                        ));
+                        return;
+                    }
+                };
+                let has_kw = args.iter().any(|(k, _)| k.is_some());
+                if !has_kw {
+                    if args.len() > ci.fields.len() {
+                        self.diags.push(Diagnostic::new(
+                            format!(
+                                "class `{}` has {} field(s), got {} pattern(s)",
+                                class_name,
+                                ci.fields.len(),
+                                args.len()
+                            ),
+                            pat.span,
+                        ));
+                        return;
+                    }
+                    for ((_, p), fi) in args.iter().zip(ci.fields.iter()) {
+                        let resolved = subst_type_params(&fi.ty, &subst);
+                        self.check_pattern(p, &resolved, binds, seen);
+                    }
+                } else {
+                    for (kw, p) in args {
+                        let Some(kname) = kw else {
+                            self.diags.push(Diagnostic::new(
+                                "mix of positional and keyword field patterns isn't supported",
+                                p.span,
+                            ));
+                            continue;
+                        };
+                        if let Some(fi) = ci.fields.iter().find(|f| f.name == *kname) {
+                            let resolved = subst_type_params(&fi.ty, &subst);
+                            self.check_pattern(p, &resolved, binds, seen);
+                        } else {
+                            self.diags.push(Diagnostic::new(
+                                format!("class `{}` has no field `{}`", class_name, kname),
+                                p.span,
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn pattern_is_irrefutable(&self, pat: &Pattern, ty: &Type) -> bool {
+        match &pat.kind {
+            PatternKind::Wildcard | PatternKind::Bind(_) => true,
+            PatternKind::Or(alts) => alts.iter().any(|a| self.pattern_is_irrefutable(a, ty)),
+            PatternKind::Tuple(elts) => match ty {
+                Type::Tuple(tys) if tys.len() == elts.len() => elts
+                    .iter()
+                    .zip(tys.iter())
+                    .all(|(p, t)| self.pattern_is_irrefutable(p, t)),
+                _ => false,
+            },
+            PatternKind::Class { class_name, args } => {
+                let matches_exact = match ty {
+                    Type::Class(cn) => cn == class_name && !self.typed.dyn_classes.contains(cn),
+                    Type::GenericClass(cn, _) => cn == class_name,
+                    _ => false,
+                };
+                if !matches_exact {
+                    return false;
+                }
+                let Some(ci) = self.typed.classes.get(class_name) else {
+                    return false;
+                };
+                args.iter().enumerate().all(|(i, (kw, p))| {
+                    let fty = match kw {
+                        Some(k) => ci.fields.iter().find(|f| f.name == *k).map(|f| &f.ty),
+                        None => ci.fields.get(i).map(|f| &f.ty),
+                    };
+                    fty.map(|t| self.pattern_is_irrefutable(p, t))
+                        .unwrap_or(false)
+                })
+            }
+            _ => false,
+        }
+    }
+
+    fn collect_covered_variants(
+        &self,
+        pat: &Pattern,
+        enum_name: &str,
+        targs: &[Type],
+        out: &mut HashSet<String>,
+    ) {
+        match &pat.kind {
+            PatternKind::Or(alts) => {
+                for a in alts {
+                    self.collect_covered_variants(a, enum_name, targs, out);
+                }
+            }
+            PatternKind::Variant {
+                enum_path,
+                variant,
+                args,
+                ..
+            } if enum_path == enum_name => {
+                let Some(ei) = self.typed.enums.get(enum_name) else {
+                    return;
+                };
+                let Some(vi) = ei.variants.iter().find(|v| v.name == *variant) else {
+                    return;
+                };
+                let subst: HashMap<String, Type> = ei
+                    .type_params
+                    .iter()
+                    .zip(targs.iter())
+                    .map(|(tp, t)| (tp.name.clone(), t.clone()))
+                    .collect();
+                let all_irref = args.iter().enumerate().all(|(i, (kw, p))| {
+                    let fty = match kw {
+                        Some(k) => vi.fields.iter().find(|(n, _, _)| n == k).map(|(_, t, _)| t),
+                        None => vi.fields.get(i).map(|(_, t, _)| t),
+                    };
+                    fty.map(|t| {
+                        let resolved = subst_type_params(t, &subst);
+                        self.pattern_is_irrefutable(p, &resolved)
+                    })
+                    .unwrap_or(false)
+                });
+                if all_irref {
+                    out.insert(variant.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn check_match_exhaustive(&mut self, subj_ty: &Type, arms: &[MatchArm], span: Span) {
+        if matches!(subj_ty, Type::Unknown) {
+            return;
+        }
+        let unguarded: Vec<&Pattern> = arms
+            .iter()
+            .filter(|a| a.guard.is_none())
+            .map(|a| &a.pattern)
+            .collect();
+        if unguarded
+            .iter()
+            .any(|p| self.pattern_is_irrefutable(p, subj_ty))
+        {
+            return;
+        }
+        match subj_ty {
+            Type::Bool => {
+                let mut seen_t = false;
+                let mut seen_f = false;
+                fn mark_bool(p: &Pattern, t: &mut bool, f: &mut bool) {
+                    match &p.kind {
+                        PatternKind::Bool(true) => *t = true,
+                        PatternKind::Bool(false) => *f = true,
+                        PatternKind::Or(alts) => {
+                            for a in alts {
+                                mark_bool(a, t, f);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                for p in unguarded {
+                    mark_bool(p, &mut seen_t, &mut seen_f);
+                }
+                if !(seen_t && seen_f) {
+                    self.diags.push(Diagnostic::new(
+                        "non-exhaustive match on `bool`: cover both `True` and `False` or add `case _:`",
+                        span,
+                    ));
+                }
+            }
+            Type::Optional(inner) => {
+                let has_none = unguarded.iter().any(|p| {
+                    fn is_none_pat(p: &Pattern) -> bool {
+                        match &p.kind {
+                            PatternKind::None => true,
+                            PatternKind::Or(alts) => alts.iter().any(is_none_pat),
+                            _ => false,
+                        }
+                    }
+                    is_none_pat(p)
+                });
+                let has_some = if let Type::Enum(en, targs) = inner.as_ref() {
+                    let mut covered = HashSet::new();
+                    for p in &unguarded {
+                        self.collect_covered_variants(p, en, targs, &mut covered);
+                    }
+                    self.typed
+                        .enums
+                        .get(en)
+                        .map(|ei| ei.variants.iter().all(|v| covered.contains(&v.name)))
+                        .unwrap_or(false)
+                } else {
+                    false
+                };
+                if !has_none || !has_some {
+                    self.diags.push(Diagnostic::new(
+                        format!(
+                            "non-exhaustive match on `{}`: cover `None` and add a catch-all `case _:` arm",
+                            subj_ty.display()
+                        ),
+                        span,
+                    ));
+                }
+            }
+            Type::Enum(en, targs) => {
+                let Some(ei) = self.typed.enums.get(en).cloned() else {
+                    return;
+                };
+                let mut covered = HashSet::new();
+                for p in unguarded {
+                    self.collect_covered_variants(p, en, targs, &mut covered);
+                }
+                let missing: Vec<String> = ei
+                    .variants
+                    .iter()
+                    .filter(|v| !covered.contains(&v.name))
+                    .map(|v| format!("{}.{}", en, v.name))
+                    .collect();
+                if !missing.is_empty() {
+                    self.diags.push(Diagnostic::new(
+                        format!(
+                            "non-exhaustive match on `{}`: missing {}",
+                            subj_ty.display(),
+                            missing.join(", ")
+                        ),
+                        span,
+                    ));
+                }
+            }
+            other => {
+                self.diags.push(Diagnostic::new(
+                    format!(
+                        "non-exhaustive match on `{}`: add a catch-all `case _:` arm",
+                        other.display()
+                    ),
+                    span,
+                ));
+            }
+        }
+    }
+
     fn expr_to_type(&mut self, expr: &Expr) -> Type {
         match &expr.kind {
             ExprKind::None => Type::None,
@@ -3523,6 +4464,10 @@ impl<'a> Checker<'a> {
                                     span: ae.span,
                                 })
                             }
+                            Type::Enum(e, args) if args.is_empty() => anns.push(TypeAnn {
+                                kind: TypeAnnKind::Named(e),
+                                span: ae.span,
+                            }),
                             _ => {
                                 self.diags.push(Diagnostic::new(
                                     "unsupported nested type expression in constructor",
@@ -4061,6 +5006,10 @@ fn subst_type_params(ty: &Type, subst: &HashMap<String, Type>) -> Type {
             n.clone(),
             ts.iter().map(|t| subst_type_params(t, subst)).collect(),
         ),
+        Type::Enum(n, ts) => Type::Enum(
+            n.clone(),
+            ts.iter().map(|t| subst_type_params(t, subst)).collect(),
+        ),
         Type::Optional(t) => Type::Optional(Box::new(subst_type_params(t, subst))),
         other => other.clone(),
     }
@@ -4100,6 +5049,16 @@ fn stmts_contain_await(stmts: &[Stmt]) -> bool {
             }
             StmtKind::While { cond, body } => {
                 if expr_contains_await(cond) || stmts_contain_await(body) {
+                    return true;
+                }
+            }
+            StmtKind::Match { subject, arms } => {
+                if expr_contains_await(subject)
+                    || arms.iter().any(|a| {
+                        a.guard.as_ref().map(expr_contains_await).unwrap_or(false)
+                            || stmts_contain_await(&a.body)
+                    })
+                {
                     return true;
                 }
             }

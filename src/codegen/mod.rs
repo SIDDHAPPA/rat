@@ -146,6 +146,14 @@ pub fn generate(program: &Program, typed: &Typed, source_map: Option<&SourceMap>
         }
     }
 
+    // Emit algebraic enums.
+    for item in &program.items {
+        if let TopItem::Enum(e) = item {
+            cg.emit_enum(e);
+            cg.out.push('\n');
+        }
+    }
+
     // Emit flat dynamic-dispatch enums for classes that have subclasses.
     let mut dyn_names: Vec<String> = typed.dyn_classes.iter().cloned().collect();
     dyn_names.sort();
@@ -784,6 +792,147 @@ impl<'a> Codegen<'a> {
             self.line("}");
             self.indent -= 1;
             self.line("}");
+        }
+        self.indent -= 1;
+        self.line("}");
+    }
+
+    fn emit_enum(&mut self, e: &EnumDef) {
+        let ename = escape_rust_type_name(&e.name);
+        let einfo = self.typed.enums.get(&e.name).unwrap().clone();
+        let tp_decl = self.format_type_params_decl(&einfo.type_params);
+        let tp_use = self.format_type_params_use(&einfo.type_params);
+
+        self.line("#[derive(Clone, Debug, PartialEq, PartialOrd)]");
+        self.line(&format!("enum {}{} {{", ename, tp_decl));
+        self.indent += 1;
+        for v in &einfo.variants {
+            let rv = escape_rust_ident(&v.name);
+            if v.fields.is_empty() {
+                self.line(&format!("{},", rv));
+            } else {
+                let ftys: Vec<String> = v
+                    .fields
+                    .iter()
+                    .map(|(_, ty, is_boxed)| {
+                        let rt = self.rt(ty);
+                        if *is_boxed {
+                            format!("std::boxed::Box<{}>", rt)
+                        } else {
+                            rt
+                        }
+                    })
+                    .collect();
+                self.line(&format!("{}({}),", rv, ftys.join(", ")));
+            }
+        }
+        self.indent -= 1;
+        self.line("}");
+        self.out.push('\n');
+
+        // Manual Default using the first non-recursive variant.
+        let default_variant = einfo
+            .variants
+            .iter()
+            .find(|v| v.fields.iter().all(|(_, _, b)| !b))
+            .or_else(|| einfo.variants.first());
+        if let Some(dv) = default_variant {
+            self.line(&format!(
+                "impl{} Default for {}{} {{",
+                tp_decl, ename, tp_use
+            ));
+            self.indent += 1;
+            self.line("fn default() -> Self {");
+            self.indent += 1;
+            let rv = escape_rust_ident(&dv.name);
+            if dv.fields.is_empty() {
+                self.line(&format!("Self::{}", rv));
+            } else {
+                let defs: Vec<String> = dv
+                    .fields
+                    .iter()
+                    .map(|(_, _, b)| {
+                        if *b {
+                            "std::boxed::Box::new(Default::default())".to_string()
+                        } else {
+                            "Default::default()".to_string()
+                        }
+                    })
+                    .collect();
+                self.line(&format!("Self::{}({})", rv, defs.join(", ")));
+            }
+            self.indent -= 1;
+            self.line("}");
+            self.indent -= 1;
+            self.line("}");
+            self.out.push('\n');
+        }
+
+        // Methods
+        if !e.methods.is_empty() {
+            self.line(&format!("impl{} {}{} {{", tp_decl, ename, tp_use));
+            self.indent += 1;
+            for m in &e.methods {
+                let key = format!("{}::{}", e.name, m.name);
+                self.emit_func(m, &key, Some(&e.name));
+                self.out.push('\n');
+            }
+            self.indent -= 1;
+            self.line("}");
+            self.out.push('\n');
+        }
+
+        // RatShow
+        self.line(&format!(
+            "impl{} RatShow for {}{} {{",
+            tp_decl, ename, tp_use
+        ));
+        self.indent += 1;
+        self.line("fn rat_repr(&self) -> String {");
+        self.indent += 1;
+        let disp_ename = crate::types::unmangle_display(&e.name);
+        self.line("match self {");
+        self.indent += 1;
+        for v in &einfo.variants {
+            let rv = escape_rust_ident(&v.name);
+            if v.fields.is_empty() {
+                self.line(&format!(
+                    "Self::{} => {:?}.to_string(),",
+                    rv,
+                    format!("{}.{}", disp_ename, v.name)
+                ));
+            } else {
+                let binds: Vec<String> = (0..v.fields.len())
+                    .map(|i| format!("__f{}", i))
+                    .collect();
+                let parts: Vec<String> = v
+                    .fields
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (_, _, b))| {
+                        if *b {
+                            format!("(&**__f{}).rat_repr()", i)
+                        } else {
+                            format!("__f{}.rat_repr()", i)
+                        }
+                    })
+                    .collect();
+                self.line(&format!(
+                    "Self::{}({}) => format!(\"{}.{}{{}}\", format!(\"({{}})\", [{}].join(\", \"))),",
+                    rv,
+                    binds.join(", "),
+                    disp_ename,
+                    v.name,
+                    parts.join(", ")
+                ));
+            }
+        }
+        self.indent -= 1;
+        self.line("}");
+        self.indent -= 1;
+        self.line("}");
+        if einfo.has_str {
+            self.line("fn rat_str(&self) -> String { self.__str__() }");
         }
         self.indent -= 1;
         self.line("}");

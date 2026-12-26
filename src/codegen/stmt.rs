@@ -115,6 +115,9 @@ impl<'a> Codegen<'a> {
             } => {
                 self.emit_try(body, handlers, else_body.as_deref(), finally_body.as_deref(), ctx);
             }
+            StmtKind::Match { subject, arms } => {
+                self.emit_match(subject, arms, ctx);
+            }
             StmtKind::Assign { target, value, .. } => {
                 self.emit_assign(target, value, ctx);
             }
@@ -584,6 +587,272 @@ impl<'a> Codegen<'a> {
                 }
             }
             _ => self.emit_expr_val(expr, ctx),
+        }
+    }
+
+    fn emit_match(&mut self, subject: &Expr, arms: &[MatchArm], ctx: &FnCtx) {
+        let subj_ty = self
+            .typed
+            .node_types
+            .get(&subject.id)
+            .cloned()
+            .unwrap_or(Type::Unknown);
+        let subj_tmp = self.fresh_tmp();
+        let matched_flag = self.fresh_tmp();
+        let sv = self.emit_expr_val(subject, ctx);
+        self.line(&format!("let {} = {};", subj_tmp, sv));
+        self.line(&format!("let mut {} = false;", matched_flag));
+        for arm in arms {
+            self.line(&format!("if !{} {{", matched_flag));
+            self.indent += 1;
+            let mut bindings: Vec<(String, String)> = Vec::new();
+            let cond = self.emit_pat_cond(&arm.pattern, &format!("&{}", subj_tmp), &subj_ty, &mut bindings);
+            self.line(&format!("if {} {{", cond));
+            self.indent += 1;
+            for (vname, expr_str) in bindings {
+                self.line(&format!("{} = {};", escape_rust_ident(&vname), expr_str));
+            }
+            if let Some(g) = &arm.guard {
+                let gv = self.emit_truthy(g, ctx);
+                self.line(&format!("if {} {{", gv));
+                self.indent += 1;
+                self.line(&format!("{} = true;", matched_flag));
+                for s in &arm.body {
+                    self.emit_stmt(s, ctx);
+                }
+                self.indent -= 1;
+                self.line("}");
+            } else {
+                self.line(&format!("{} = true;", matched_flag));
+                for s in &arm.body {
+                    self.emit_stmt(s, ctx);
+                }
+            }
+            self.indent -= 1;
+            self.line("}");
+            self.indent -= 1;
+            self.line("}");
+        }
+    }
+
+    fn emit_pat_cond(
+        &mut self,
+        pat: &Pattern,
+        val_ref: &str,
+        ty: &Type,
+        bindings: &mut Vec<(String, String)>,
+    ) -> String {
+        // Handle matching non-None patterns against Optional<T>.
+        if !matches!(pat.kind, PatternKind::Wildcard | PatternKind::Bind(_) | PatternKind::None | PatternKind::Or(_)) {
+            if let Type::Optional(inner) = ty {
+                let inner_tmp = self.fresh_tmp();
+                let is_boxed_class = matches!(inner.as_ref(), Type::Class(_) | Type::GenericClass(_, _));
+                let inner_ref = if is_boxed_class {
+                    format!("&**{}", inner_tmp)
+                } else {
+                    inner_tmp.clone()
+                };
+                let inner_cond = self.emit_pat_cond(pat, &inner_ref, inner, bindings);
+                return format!(
+                    "match {} {{ Some({}) => ({}), None => false }}",
+                    val_ref, inner_tmp, inner_cond
+                );
+            }
+        }
+        match &pat.kind {
+            PatternKind::Wildcard => "true".to_string(),
+            PatternKind::Bind(name) => {
+                if ty.is_copy() {
+                    bindings.push((name.clone(), format!("(*({}))", val_ref)));
+                } else {
+                    bindings.push((name.clone(), format!("({}).clone()", val_ref)));
+                }
+                "true".to_string()
+            }
+            PatternKind::None => match ty {
+                Type::Optional(_) => format!("matches!({}, None)", val_ref),
+                _ => "true".to_string(),
+            },
+            PatternKind::Bool(b) => format!("(*({}) == {})", val_ref, b),
+            PatternKind::Int(v) => format!("(*({}) == {}i64)", val_ref, v),
+            PatternKind::Float(v) => format!("(*({}) == {:?}f64)", val_ref, v),
+            PatternKind::Str(s) => format!("(({}).as_str() == {:?})", val_ref, s),
+            PatternKind::Or(alts) => {
+                let parts: Vec<String> = alts
+                    .iter()
+                    .map(|a| {
+                        let mut dummy = Vec::new();
+                        self.emit_pat_cond(a, val_ref, ty, &mut dummy)
+                    })
+                    .collect();
+                format!("({})", parts.join(" || "))
+            }
+            PatternKind::Tuple(elts) => {
+                let tys = match ty {
+                    Type::Tuple(ts) => ts.clone(),
+                    _ => Vec::new(),
+                };
+                let mut conds = Vec::new();
+                for (i, p) in elts.iter().enumerate() {
+                    let elem_ty = tys.get(i).cloned().unwrap_or(Type::Unknown);
+                    let elem_ref = format!("&(({}).{})", val_ref, i);
+                    conds.push(self.emit_pat_cond(p, &elem_ref, &elem_ty, bindings));
+                }
+                if conds.is_empty() {
+                    "true".to_string()
+                } else {
+                    format!("({})", conds.join(" && "))
+                }
+            }
+            PatternKind::Variant {
+                enum_path,
+                variant,
+                args,
+                ..
+            } => {
+                let re = crate::types::escape_rust_type_name(enum_path);
+                let rv = escape_rust_ident(variant);
+                let Some(einfo) = self.typed.enums.get(enum_path).cloned() else {
+                    return "false".to_string();
+                };
+                let Some(vi) = einfo.variants.iter().find(|v| v.name == *variant).cloned() else {
+                    return "false".to_string();
+                };
+                let subst: std::collections::HashMap<String, Type> = match ty {
+                    Type::Enum(_, ts) => einfo
+                        .type_params
+                        .iter()
+                        .zip(ts.iter())
+                        .map(|(tp, t)| (tp.name.clone(), t.clone()))
+                        .collect(),
+                    _ => std::collections::HashMap::new(),
+                };
+                if vi.fields.is_empty() {
+                    return format!("matches!({}, {}::{})", val_ref, re, rv);
+                }
+                let fvars: Vec<String> = (0..vi.fields.len()).map(|_| self.fresh_tmp()).collect();
+                let mut conds = Vec::new();
+                let mut sub_binds: Vec<(String, String)> = Vec::new();
+                for (i, (kw, p)) in args.iter().enumerate() {
+                    let fidx = match kw {
+                        Some(k) => vi.fields.iter().position(|(n, _, _)| n == k).unwrap_or(i),
+                        None => i,
+                    };
+                    let (_, fty, is_boxed) = &vi.fields[fidx];
+                    let resolved = crate::types::subst_type_params_pub(fty, &subst);
+                    let fref = if *is_boxed {
+                        format!("&**{}", fvars[fidx])
+                    } else {
+                        fvars[fidx].clone()
+                    };
+                    let c = self.emit_pat_cond(p, &fref, &resolved, &mut sub_binds);
+                    conds.push(c);
+                }
+                // Hoist sub-bindings cleanly by matching once into Option<tuple> of bound values?
+                // Even simpler: return a block expression returning bool is only valid if bindings are emitted
+                // inside `if cond`. Wait: push directly only when single arm matches — actually for nested
+                // enum patterns, bind into Option via `if let`!
+                let body_expr = if conds.is_empty() {
+                    "true".to_string()
+                } else {
+                    format!("({})", conds.join(" && "))
+                };
+                let mut assign_stmts = String::new();
+                for (bn, be) in sub_binds {
+                    bindings.push((bn.clone(), format!("({}).clone()", escape_rust_ident(&bn))));
+                    // Actually assign directly right inside the match arm!
+                    assign_stmts.push_str(&format!("{} = {}; ", escape_rust_ident(&bn), be));
+                }
+                // Avoid double-assigning in outer loop by popping those we just handled directly.
+                let handled = assign_stmts.matches(" = ").count();
+                for _ in 0..handled {
+                    bindings.pop();
+                }
+                format!(
+                    "match {} {{ {}::{}({}) => {{ let __rat_ok = {}; if __rat_ok {{ {} }} __rat_ok }} _ => false }}",
+                    val_ref,
+                    re,
+                    rv,
+                    fvars.join(", "),
+                    body_expr,
+                    assign_stmts
+                )
+            }
+            PatternKind::Class { class_name, args } => {
+                let Some(ci) = self.typed.classes.get(class_name).cloned() else {
+                    return "false".to_string();
+                };
+                let is_dyn_subj = matches!(ty, Type::Class(cn) if self.typed.dyn_classes.contains(cn));
+                let subst: std::collections::HashMap<String, Type> = match ty {
+                    Type::GenericClass(_, ts) => ci
+                        .type_params
+                        .iter()
+                        .zip(ts.iter())
+                        .map(|(tp, t)| (tp.name.clone(), t.clone()))
+                        .collect(),
+                    _ => std::collections::HashMap::new(),
+                };
+                let mut conds = Vec::new();
+                let mut sub_binds = Vec::new();
+                for (i, (kw, p)) in args.iter().enumerate() {
+                    let fidx = match kw {
+                        Some(k) => ci.fields.iter().position(|f| f.name == *k).unwrap_or(i),
+                        None => i,
+                    };
+                    let fi = &ci.fields[fidx];
+                    let resolved = crate::types::subst_type_params_pub(&fi.ty, &subst);
+                    let fref = if is_dyn_subj {
+                        format!("({}).__rat_get_{}()", val_ref, escape_rust_ident(&fi.name))
+                    } else {
+                        format!("&(({}).{})", val_ref, escape_rust_ident(&fi.name))
+                    };
+                    conds.push(self.emit_pat_cond(p, &fref, &resolved, &mut sub_binds));
+                }
+                let mut assign_stmts = String::new();
+                for (bn, be) in sub_binds {
+                    assign_stmts.push_str(&format!("{} = {}; ", escape_rust_ident(&bn), be));
+                }
+                let inner_ok = if conds.is_empty() {
+                    "true".to_string()
+                } else {
+                    format!("({})", conds.join(" && "))
+                };
+                let check_expr = format!(
+                    "{{ let __rat_ok = {}; if __rat_ok {{ {} }} __rat_ok }}",
+                    inner_ok, assign_stmts
+                );
+                if is_dyn_subj {
+                    let Type::Class(base_cn) = ty else { unreachable!() };
+                    let enum_name = format!("{}Dyn", crate::types::escape_rust_type_name(base_cn));
+                    let mut cands = vec![base_cn.clone()];
+                    if let Some(ds) = self.typed.class_descendants.get(base_cn) {
+                        cands.extend(ds.clone());
+                    }
+                    let arms: Vec<String> = cands
+                        .into_iter()
+                        .filter(|c| self.typed.is_subtype(c, class_name))
+                        .map(|c| {
+                            format!(
+                                "{}::{}(_)",
+                                enum_name,
+                                crate::types::escape_rust_type_name(&c)
+                            )
+                        })
+                        .collect();
+                    if arms.is_empty() {
+                        "false".to_string()
+                    } else {
+                        format!(
+                            "(matches!({}, {}) && {})",
+                            val_ref,
+                            arms.join(" | "),
+                            check_expr
+                        )
+                    }
+                } else {
+                    check_expr
+                }
+            }
         }
     }
 }

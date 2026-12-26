@@ -27,10 +27,30 @@ pub struct ExternFnDef {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct EnumVariantDef {
+    pub name: String,
+    pub name_span: Span,
+    pub fields: Vec<(String, TypeAnn, Span)>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct EnumDef {
+    pub id: NodeId,
+    pub name: String,
+    pub name_span: Span,
+    pub type_params: Vec<TypeParam>,
+    pub variants: Vec<EnumVariantDef>,
+    pub methods: Vec<FnDef>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum TopItem {
     Func(FnDef),
     ExternFunc(ExternFnDef),
     Class(ClassDef),
+    Enum(EnumDef),
     Import(ImportStmt),
     CrateDep {
         name: String,
@@ -143,6 +163,44 @@ pub struct ExceptHandler {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct Pattern {
+    pub id: NodeId,
+    pub kind: PatternKind,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum PatternKind {
+    Wildcard,
+    Bind(String),
+    Int(i64),
+    Float(f64),
+    Str(String),
+    Bool(bool),
+    None,
+    Tuple(Vec<Pattern>),
+    Or(Vec<Pattern>),
+    Variant {
+        enum_path: String,
+        variant: String,
+        args: Vec<(Option<String>, Pattern)>,
+        is_paren: bool,
+    },
+    Class {
+        class_name: String,
+        args: Vec<(Option<String>, Pattern)>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MatchArm {
+    pub pattern: Pattern,
+    pub guard: Option<Expr>,
+    pub body: Vec<Stmt>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum StmtKind {
     Assign {
         target: Expr,
@@ -174,6 +232,10 @@ pub enum StmtKind {
         handlers: Vec<ExceptHandler>,
         else_body: Option<Vec<Stmt>>,
         finally_body: Option<Vec<Stmt>>,
+    },
+    Match {
+        subject: Expr,
+        arms: Vec<MatchArm>,
     },
     Raise(Option<Expr>),
     Assert {

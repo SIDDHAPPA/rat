@@ -1,0 +1,11 @@
+class Color(Enum):
+    Red
+    Green
+    Blue
+
+def describe(c: Color) -> str:
+    match c:
+        case Color.Red:
+            return "red"
+        case Color.Green:
+            return "green"

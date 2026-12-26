@@ -49,6 +49,15 @@ impl<'a> Codegen<'a> {
                 if let Some(AttrKind::MathConst(mc)) = self.typed.attr_info.get(&expr.id) {
                     return math_const_rust(mc).to_string();
                 }
+                if let Some(AttrKind::EnumUnitVariant { enum_name, variant }) =
+                    self.typed.attr_info.get(&expr.id)
+                {
+                    return format!(
+                        "{}::{}",
+                        escape_rust_type_name(enum_name),
+                        escape_rust_ident(variant)
+                    );
+                }
                 let is_self_base = ctx.has_self && matches!(&value.kind, ExprKind::Name(n) if n == "self");
                 let vt = self
                     .typed
@@ -388,6 +397,15 @@ impl<'a> Codegen<'a> {
             ExprKind::Attr { .. } => {
                 if let Some(AttrKind::MathConst(mc)) = self.typed.attr_info.get(&expr.id) {
                     return math_const_rust(mc).to_string();
+                }
+                if let Some(AttrKind::EnumUnitVariant { enum_name, variant }) =
+                    self.typed.attr_info.get(&expr.id)
+                {
+                    return format!(
+                        "{}::{}",
+                        escape_rust_type_name(enum_name),
+                        escape_rust_ident(variant)
+                    );
                 }
                 let p = self.emit_place(expr, ctx);
                 if !ty.is_copy() {
@@ -865,7 +883,11 @@ impl<'a> Codegen<'a> {
                     inner
                 }
             }
-            CallKind::ClassMethod { class_name, method } => {
+            CallKind::ClassMethod { class_name, method }
+            | CallKind::EnumMethod {
+                enum_name: class_name,
+                method,
+            } => {
                 let ExprKind::Attr { value: recv, .. } = &callee.kind else {
                     return "()".to_string();
                 };
@@ -933,6 +955,36 @@ impl<'a> Codegen<'a> {
                 );
                 format!("{}{}", preamble, call).with_optional_block(has_block)
             }
+            CallKind::EnumVariant { enum_name, variant } => {
+                let einfo = self.typed.enums.get(enum_name).unwrap().clone();
+                let vi = einfo
+                    .variants
+                    .iter()
+                    .find(|v| v.name == *variant)
+                    .unwrap()
+                    .clone();
+                let re = escape_rust_type_name(enum_name);
+                let rv = escape_rust_ident(variant);
+                if vi.fields.is_empty() {
+                    format!("{}::{}", re, rv)
+                } else {
+                    let mut rendered = Vec::new();
+                    for (pi, opt_ai) in cinfo.arg_map.iter().enumerate() {
+                        let (_, fty, is_boxed) = &vi.fields[pi];
+                        let val = if let Some(ai) = opt_ai {
+                            self.emit_value_coerced(&args[*ai].value, Some(fty), ctx)
+                        } else {
+                            "Default::default()".to_string()
+                        };
+                        if *is_boxed {
+                            rendered.push(format!("std::boxed::Box::new({})", val));
+                        } else {
+                            rendered.push(val);
+                        }
+                    }
+                    format!("{}::{}({})", re, rv, rendered.join(", "))
+                }
+            }
             CallKind::BuiltinMethod { method } => {
                 let ExprKind::Attr { value: recv, .. } = &callee.kind else {
                     return "()".to_string();
@@ -949,6 +1001,13 @@ impl<'a> Codegen<'a> {
                     .cloned()
                     .unwrap_or(Type::Unknown);
                 match vt {
+                    Type::Enum(en, _) => {
+                        if &en == target_class {
+                            "true".to_string()
+                        } else {
+                            "false".to_string()
+                        }
+                    }
                     Type::Protocol(pname) => {
                         if &pname == target_class {
                             "true".to_string()

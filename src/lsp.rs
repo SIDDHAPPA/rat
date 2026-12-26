@@ -699,6 +699,14 @@ fn find_in_stmt(stmt: &Stmt, offset: usize) -> Option<&Expr> {
                     .as_deref()
                     .and_then(|b| find_in_stmts(b, offset))
             }),
+        StmtKind::Match { subject, arms } => find_expr_at(subject, offset).or_else(|| {
+            arms.iter().find_map(|a| {
+                a.guard
+                    .as_ref()
+                    .and_then(|g| find_expr_at(g, offset))
+                    .or_else(|| find_in_stmts(&a.body, offset))
+            })
+        }),
         StmtKind::Return(None)
         | StmtKind::Raise(None)
         | StmtKind::Break
@@ -738,6 +746,19 @@ fn find_enclosing<'a>(program: &'a Program, offset: usize) -> Enclosing<'a> {
                                     expr: Some(e),
                                 };
                             }
+                        }
+                    }
+                }
+            }
+            TopItem::Enum(e) => {
+                if span_contains(e.span, offset) {
+                    for m in &e.methods {
+                        if span_contains(m.span, offset) {
+                            let ex = find_in_stmts(&m.body, offset);
+                            return Enclosing {
+                                func: Some(m),
+                                expr: ex,
+                            };
                         }
                     }
                 }
@@ -925,6 +946,7 @@ fn find_top_def_span(program: &Program, name: &str) -> Option<Span> {
             TopItem::Func(f) if f.name == name => return Some(f.name_span),
             TopItem::ExternFunc(ef) if ef.name == name => return Some(ef.name_span),
             TopItem::Class(c) if c.name == name => return Some(c.span),
+            TopItem::Enum(e) if e.name == name => return Some(e.name_span),
             _ => {}
         }
     }
@@ -935,6 +957,7 @@ fn find_top_def_span(program: &Program, name: &str) -> Option<Span> {
             TopItem::Func(f) if f.name.ends_with(&suffix) => return Some(f.name_span),
             TopItem::ExternFunc(ef) if ef.name.ends_with(&suffix) => return Some(ef.name_span),
             TopItem::Class(c) if c.name.ends_with(&suffix) => return Some(c.span),
+            TopItem::Enum(e) if e.name.ends_with(&suffix) => return Some(e.name_span),
             _ => {}
         }
     }
@@ -945,7 +968,8 @@ fn class_name_of_type(ty: &crate::types::Type) -> Option<&str> {
     match ty {
         crate::types::Type::Class(c)
         | crate::types::Type::Protocol(c)
-        | crate::types::Type::GenericClass(c, _) => Some(c.as_str()),
+        | crate::types::Type::GenericClass(c, _)
+        | crate::types::Type::Enum(c, _) => Some(c.as_str()),
         crate::types::Type::Optional(inner) => class_name_of_type(inner),
         _ => None,
     }
@@ -1070,6 +1094,32 @@ fn handle_document_symbols(doc: &DocState) -> Json {
                     ("kind", Json::Num(5.0)), // Class
                     ("range", span_to_lsp_range(c.span, &doc.src)),
                     ("selectionRange", span_to_lsp_range(c.span, &doc.src)),
+                    ("children", Json::Arr(children)),
+                ]));
+            }
+            TopItem::Enum(e) if e.span.file == 0 => {
+                let mut children = Vec::new();
+                for v in &e.variants {
+                    children.push(Json::obj(vec![
+                        ("name", Json::Str(v.name.clone())),
+                        ("kind", Json::Num(22.0)), // EnumMember
+                        ("range", span_to_lsp_range(v.span, &doc.src)),
+                        ("selectionRange", span_to_lsp_range(v.name_span, &doc.src)),
+                    ]));
+                }
+                for m in &e.methods {
+                    children.push(Json::obj(vec![
+                        ("name", Json::Str(m.name.clone())),
+                        ("kind", Json::Num(6.0)), // Method
+                        ("range", span_to_lsp_range(m.span, &doc.src)),
+                        ("selectionRange", span_to_lsp_range(m.name_span, &doc.src)),
+                    ]));
+                }
+                syms.push(Json::obj(vec![
+                    ("name", Json::Str(e.name.clone())),
+                    ("kind", Json::Num(10.0)), // Enum
+                    ("range", span_to_lsp_range(e.span, &doc.src)),
+                    ("selectionRange", span_to_lsp_range(e.name_span, &doc.src)),
                     ("children", Json::Arr(children)),
                 ]));
             }

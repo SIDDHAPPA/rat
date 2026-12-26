@@ -131,6 +131,38 @@ fn check_stmt(
             }
             after
         }
+        StmtKind::Match { subject, arms } => {
+            check_expr(subject, &flow.assigned, if_only, diags);
+            let pre = flow.clone();
+            let mut arm_flows = Vec::new();
+            for arm in arms {
+                let mut af = pre.clone();
+                collect_pattern_binds(&arm.pattern, &mut af.assigned);
+                if let Some(g) = &arm.guard {
+                    check_expr(g, &af.assigned, if_only, diags);
+                }
+                for s in &arm.body {
+                    af = check_stmt(s, af, if_only, diags, saw_break);
+                }
+                arm_flows.push(af);
+            }
+            let live: Vec<&Flow> = arm_flows.iter().filter(|f| f.reachable).collect();
+            if live.is_empty() {
+                Flow {
+                    assigned: pre.assigned,
+                    reachable: false,
+                }
+            } else {
+                let mut inter = live[0].assigned.clone();
+                for lf in &live[1..] {
+                    inter.retain(|x| lf.assigned.contains(x));
+                }
+                Flow {
+                    assigned: inter,
+                    reachable: true,
+                }
+            }
+        }
         StmtKind::Break => {
             *saw_break = true;
             flow.reachable = false;
@@ -248,6 +280,25 @@ fn check_stmt(
             // Loop body doesn't guarantee assignment after loop.
             flow
         }
+    }
+}
+
+fn collect_pattern_binds(pat: &Pattern, out: &mut HashSet<String>) {
+    match &pat.kind {
+        PatternKind::Bind(n) => {
+            out.insert(n.clone());
+        }
+        PatternKind::Tuple(ps) | PatternKind::Or(ps) => {
+            for p in ps {
+                collect_pattern_binds(p, out);
+            }
+        }
+        PatternKind::Variant { args, .. } | PatternKind::Class { args, .. } => {
+            for (_, p) in args {
+                collect_pattern_binds(p, out);
+            }
+        }
+        _ => {}
     }
 }
 

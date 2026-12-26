@@ -303,6 +303,10 @@ fn load_module(
                 own_names.insert(c.name.clone(), format!("{}__{}", prefix, c.name));
                 own_items.push(TopItem::Class(c));
             }
+            TopItem::Enum(e) => {
+                own_names.insert(e.name.clone(), format!("{}__{}", prefix, e.name));
+                own_items.push(TopItem::Enum(e));
+            }
             TopItem::Stmt(s) => {
                 diags.push(Diagnostic::new(
                     "modules can only contain `def`, `class` and `import` for now",
@@ -328,6 +332,11 @@ fn load_module(
             TopItem::Class(c) => {
                 if let Some(mangled) = own_names.get(&c.name) {
                     c.name = mangled.clone();
+                }
+            }
+            TopItem::Enum(e) => {
+                if let Some(mangled) = own_names.get(&e.name) {
+                    e.name = mangled.clone();
                 }
             }
             _ => {}
@@ -413,6 +422,23 @@ fn rewrite_items(
                 }
                 for m in &mut c.methods {
                     rewrite_fn(m, &cls_tps, own, from, aliases);
+                }
+            }
+            TopItem::Enum(e) => {
+                let mut enum_tps = HashSet::new();
+                for tp in &mut e.type_params {
+                    enum_tps.insert(tp.name.clone());
+                    if let Some((b, _)) = &mut tp.bound {
+                        *b = rewrite_type_name(b, own, from, aliases);
+                    }
+                }
+                for v in &mut e.variants {
+                    for (_, ann, _) in &mut v.fields {
+                        rewrite_type_ann(ann, own, from, aliases);
+                    }
+                }
+                for m in &mut e.methods {
+                    rewrite_fn(m, &enum_tps, own, from, aliases);
                 }
             }
             TopItem::Stmt(s) => rewrite_stmt(s, &HashSet::new(), own, from, aliases),
@@ -531,6 +557,14 @@ fn collect_assigned_names_stmt(s: &Stmt, out: &mut HashSet<String>) {
                 }
             }
         }
+        StmtKind::Match { arms, .. } => {
+            for arm in arms {
+                collect_pattern_binds(&arm.pattern, out);
+                for st in &arm.body {
+                    collect_assigned_names_stmt(st, out);
+                }
+            }
+        }
         _ => {}
     }
 }
@@ -624,6 +658,20 @@ fn rewrite_stmt(
                 rewrite_stmt(st, shadowed, own, from, aliases);
             }
         }
+        StmtKind::Match { subject, arms } => {
+            rewrite_expr(subject, shadowed, own, from, aliases);
+            for arm in arms {
+                rewrite_pattern(&mut arm.pattern, own, from, aliases);
+                let mut arm_shadowed = shadowed.clone();
+                collect_pattern_binds(&arm.pattern, &mut arm_shadowed);
+                if let Some(g) = &mut arm.guard {
+                    rewrite_expr(g, &arm_shadowed, own, from, aliases);
+                }
+                for st in &mut arm.body {
+                    rewrite_stmt(st, &arm_shadowed, own, from, aliases);
+                }
+            }
+        }
         StmtKind::For { iter, body, .. } => {
             rewrite_expr(iter, shadowed, own, from, aliases);
             for st in body {
@@ -662,6 +710,55 @@ fn rewrite_stmt(
     }
 }
 
+fn collect_pattern_binds(pat: &Pattern, out: &mut HashSet<String>) {
+    match &pat.kind {
+        PatternKind::Bind(n) => {
+            out.insert(n.clone());
+        }
+        PatternKind::Tuple(ps) | PatternKind::Or(ps) => {
+            for p in ps {
+                collect_pattern_binds(p, out);
+            }
+        }
+        PatternKind::Variant { args, .. } | PatternKind::Class { args, .. } => {
+            for (_, p) in args {
+                collect_pattern_binds(p, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn rewrite_pattern(
+    pat: &mut Pattern,
+    own: &HashMap<String, String>,
+    from: &HashMap<String, String>,
+    aliases: &HashMap<String, String>,
+) {
+    match &mut pat.kind {
+        PatternKind::Tuple(ps) | PatternKind::Or(ps) => {
+            for p in ps {
+                rewrite_pattern(p, own, from, aliases);
+            }
+        }
+        PatternKind::Variant {
+            enum_path, args, ..
+        } => {
+            *enum_path = rewrite_type_name(enum_path, own, from, aliases);
+            for (_, p) in args {
+                rewrite_pattern(p, own, from, aliases);
+            }
+        }
+        PatternKind::Class { class_name, args } => {
+            *class_name = rewrite_type_name(class_name, own, from, aliases);
+            for (_, p) in args {
+                rewrite_pattern(p, own, from, aliases);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn rewrite_expr(
     e: &mut Expr,
     shadowed: &HashSet<String>,
@@ -669,11 +766,12 @@ fn rewrite_expr(
     from: &HashMap<String, String>,
     aliases: &HashMap<String, String>,
 ) {
-    // Collapse `alias.Name` (and `a.b.Name`) into `prefix__Name`.
+    // Collapse `alias.Name` (and `a.b.Name`) into `prefix__Name`,
+    // while keeping `alias.Enum.Variant` as `Attr(Name("prefix__Enum"), "Variant")`.
     if let ExprKind::Attr { .. } = &e.kind {
         if let Some(dotted) = extract_dotted_attr(e) {
             if let Some((alias, rest)) = dotted.split_once('.') {
-                if !shadowed.contains(alias) {
+                if !rest.contains('.') && !shadowed.contains(alias) {
                     if let Some(prefix) = aliases.get(alias) {
                         e.kind = ExprKind::Name(format!("{}__{}", prefix, rest.replace('.', "__")));
                         return;
