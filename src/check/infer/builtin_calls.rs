@@ -40,19 +40,8 @@ impl<'a> Checker<'a> {
                     let FormatPart::Arg(i, spec) = p else {
                         continue;
                     };
-                    let is_number = tys[*i].is_numeric() || tys[*i] == Type::Unknown;
-                    if !is_valid_format_spec(spec) {
-                        self.diags
-                            .push(Diagnostic::new(format!("unsupported format spec `{}`", spec), span));
-                    } else if spec.starts_with('.') && !is_number {
-                        self.diags.push(Diagnostic::new(
-                            format!(
-                                "format spec `{}` requires a number, not `{}`",
-                                spec,
-                                tys[*i].display()
-                            ),
-                            args[*i].value.span,
-                        ));
+                    if let Err(message) = format_spec::check(spec, &tys[*i]) {
+                        self.diags.push(Diagnostic::new(message, args[*i].value.span));
                     }
                 }
                 self.typed.formats.insert(call_id, parts);
@@ -111,7 +100,7 @@ impl<'a> Checker<'a> {
         }
 
         let (params, required): (&[&str], usize) = match (kind, method) {
-            ("list", "append" | "remove" | "extend" | "index") => (&[""], 1),
+            ("list", "append" | "remove" | "extend" | "index" | "count") => (&[""], 1),
             ("list", "insert") => (&["", ""], 2),
             ("list", "pop") => (&[""], 0),
             ("list", "sort") => (&["*key", "*reverse"], 0),
@@ -139,11 +128,11 @@ impl<'a> Checker<'a> {
 
         match recv_ty {
             Type::List(elem) => match method {
-                "append" | "remove" | "index" => {
+                "append" | "remove" | "index" | "count" => {
                     if ok {
                         self.check_item_arg(&args[0], elem);
                     }
-                    if method == "index" {
+                    if matches!(method, "index" | "count") {
                         Type::Int
                     } else {
                         Type::None
@@ -545,7 +534,7 @@ impl<'a> Checker<'a> {
             "print" => Type::None,
             "len" | "int" => Type::Int,
             "range" => Type::Range,
-            "str" | "input" => Type::Str,
+            "str" | "repr" | "input" => Type::Str,
             "float" => Type::Float,
             "bool" | "any" | "all" => Type::Bool,
             "open" => Type::File,
@@ -592,6 +581,8 @@ impl<'a> Checker<'a> {
             "enumerate" => (&["", "start"], 1),
             "zip" => (&["", ""], 2),
             "round" => (&["", "ndigits"], 1),
+            "repr" => (&[""], 1),
+            "divmod" => (&["", ""], 2),
             "open" => (&["file", "mode"], 1),
             _ => return Type::Unknown,
         };
@@ -649,8 +640,7 @@ impl<'a> Checker<'a> {
                 }
                 Type::Range
             }
-            "str" => Type::Str,
-            "input" => Type::Str,
+            "str" | "repr" | "input" => Type::Str,
             "int" | "float" => {
                 let (a, t) = first.unwrap();
                 if !matches!(
@@ -847,6 +837,22 @@ impl<'a> Checker<'a> {
                     self.check_arg_type("`open` mode", ma, &mt, Type::Str);
                 }
                 Type::File
+            }
+            "divmod" => {
+                for (a, t) in args.iter().zip(&tys) {
+                    match t {
+                        Type::Int | Type::Float | Type::Bool | Type::Unknown => {}
+                        Type::Var(_) => {
+                            let _ = self.store.unify(t, &Type::Int);
+                        }
+                        _ => {
+                            bad_type(self, "numbers", a, t);
+                            return Type::Unknown;
+                        }
+                    }
+                }
+                let t = if tys.contains(&Type::Float) { Type::Float } else { Type::Int };
+                Type::Tuple(vec![t.clone(), t])
             }
             "round" => {
                 let (a, t) = first.unwrap();

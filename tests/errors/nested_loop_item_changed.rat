@@ -1,0 +1,6 @@
+class P:
+    x: int = 0
+ps = [(1, P())]
+for i, (n, p) in enumerate(ps):
+    p.x += 1
+print(ps)

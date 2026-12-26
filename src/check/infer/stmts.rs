@@ -1,6 +1,7 @@
 //! Checking statements and assignments.
 
 use super::*;
+use crate::parser::is_loop_else;
 
 impl<'a> Checker<'a> {
     pub(super) fn lookup_declared(&self, name: &str) -> Option<Type> {
@@ -627,6 +628,18 @@ impl<'a> Checker<'a> {
                     return;
                 }
                 let mut false_acc = self.cur_narrowed.clone();
+                if is_loop_else(&branches[0].0) {
+                    let (mut ends, done) = std::mem::take(&mut self.last_loop);
+                    let (cond, body) = &branches[0];
+                    self.check_expr(cond, None, true);
+                    self.cur_narrowed = done.unwrap_or_default();
+                    body.iter().for_each(|s| self.check_stmt(s));
+                    if !body_always_exits(body) {
+                        ends.push(self.cur_narrowed.clone());
+                    }
+                    self.cur_narrowed = common_facts(ends).unwrap_or(false_acc);
+                    return;
+                }
                 // What holds at the end of each branch that goes on after the `if`.
                 let mut ends: Vec<Facts> = Vec::new();
                 for (cond, body) in branches {
@@ -708,6 +721,7 @@ impl<'a> Checker<'a> {
                     known = still;
                 }
                 _ => {
+                    self.last_loop = (ends.breaks.clone(), done.clone());
                     let exits = ends.breaks.into_iter().chain(done).collect();
                     self.cur_narrowed = common_facts(exits).unwrap_or(known);
                     return;

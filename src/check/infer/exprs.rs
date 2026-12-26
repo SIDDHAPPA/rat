@@ -80,7 +80,7 @@ impl<'a> Checker<'a> {
                 let (yes, _) = c.check_condition_facts(cond);
                 c.cur_narrowed.extend(yes);
             }
-            c.check_part(elt, expected)
+            c.check_comp_item(elt, expected)
         });
         if !lost.is_empty() {
             // The code runs once per item, so what it makes untrue doesn't hold inside it either.
@@ -89,9 +89,19 @@ impl<'a> Checker<'a> {
                     let (yes, _) = c.check_condition_facts(cond);
                     c.cur_narrowed.extend(yes);
                 }
-                c.check_part(elt, expected)
+                c.check_comp_item(elt, expected)
             });
         }
+        ty
+    }
+
+    /// Checks the item of a comprehension, or the other `for`s in it.
+    fn check_comp_item(&mut self, elt: &Expr, expected: Option<&Type>) -> Type {
+        let ExprKind::Generator { elt: inner, target, iter, cond } = &elt.kind else {
+            return self.check_part(elt, expected);
+        };
+        let ty = self.check_comprehension(inner, target, iter, cond.as_deref(), expected);
+        self.typed.node_types.insert(elt.id, Type::List(Box::new(ty.clone())));
         ty
     }
 
@@ -154,23 +164,10 @@ impl<'a> Checker<'a> {
                     {
                         let st = self.check_expr(sub, None, false);
                         if let Some(spec) = format_spec {
-                            if !is_valid_format_spec(spec) {
-                                self.diags.push(Diagnostic::new(
-                                    format!("unsupported format spec `{}`", spec),
-                                    spec_span.unwrap_or(sub.span),
-                                ));
-                            } else if spec.starts_with('.') && spec.ends_with('f') {
-                                let rs = self.store.deep_resolve(&st);
-                                if !rs.is_numeric() && rs != Type::Unknown {
-                                    self.diags.push(Diagnostic::new(
-                                        format!(
-                                            "format spec `{}` requires a number, not `{}`",
-                                            spec,
-                                            rs.display()
-                                        ),
-                                        spec_span.unwrap_or(sub.span),
-                                    ));
-                                }
+                            let ty = self.store.deep_resolve(&st);
+                            if let Err(message) = format_spec::check(spec, &ty) {
+                                let span = spec_span.unwrap_or(sub.span);
+                                self.diags.push(Diagnostic::new(message, span));
                             }
                         }
                     }
@@ -666,7 +663,7 @@ impl<'a> Checker<'a> {
                             "dict key must be `int`, `str`, `bool`, or a tuple of keys, not `{}`",
                             kv[0].display()
                         ),
-                        elt.children()[0].span,
+                        elt.innermost().children()[0].span,
                     ));
                 }
                 dict_type(hashed, kv[0].clone(), kv[1].clone())

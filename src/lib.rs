@@ -6,6 +6,7 @@ pub mod constants;
 pub mod diagnostics;
 pub mod driver;
 pub mod fmt;
+pub mod format_spec;
 pub mod inherit;
 pub mod lexer;
 pub mod lsp;

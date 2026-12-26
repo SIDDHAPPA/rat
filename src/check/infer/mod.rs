@@ -15,6 +15,7 @@ use crate::check::builtins::*;
 use crate::check::changes::{field_path, is_inside, Changes};
 use crate::check::*;
 use crate::diagnostics::{find_similar, Diagnostic, Span};
+use crate::format_spec;
 use helpers::*;
 use crate::types::{unmangle_display, Type, TypeStore};
 use std::collections::{HashMap, HashSet};
@@ -73,6 +74,8 @@ struct Checker<'a> {
     cur_narrowed: Facts,
     /// The loops around the current statement.
     cur_loops: Vec<LoopEnds>,
+    /// What is known at each `break` of the last loop, and when it ends by itself.
+    last_loop: (Vec<Facts>, Option<Facts>),
     /// The facts that stopped being true since each enclosing `try` or `finally` started.
     lost_facts: Vec<Facts>,
     /// Types of operands that are part of an operator being checked.
@@ -172,6 +175,7 @@ fn infer_with(
         cur_params: HashMap::new(),
         cur_narrowed: HashSet::new(),
         cur_loops: Vec::new(),
+        last_loop: Default::default(),
         lost_facts: Vec::new(),
         known_types: HashMap::new(),
         next_synthetic: 1 << 31,

@@ -986,22 +986,148 @@ rat_show_tuple!(A 0, B 1, C 2, D 3, E 4, F 5);
 rat_show_tuple!(A 0, B 1, C 2, D 3, E 4, F 5, G 6);
 rat_show_tuple!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7);
 
-fn rat_format_value(s: String, align: char, width: usize) -> String {
-    let len = s.chars().count();
-    if len >= width {
-        return s;
+/// How a value is written in an f-string: `{x:>10,.2f}`. The compiler checked that it fits.
+struct RatFormat {
+    fill: char,
+    align: char,
+    sign: char,
+    prefix: bool,
+    width: usize,
+    group: Option<char>,
+    precision: Option<usize>,
+    /// A space if the spec has none.
+    kind: char,
+}
+
+/// `sign` and `text`, filled up to the width.
+fn rat_format_pad(sign: &str, text: &str, f: &RatFormat) -> String {
+    let len = sign.chars().count() + text.chars().count();
+    let pad = f.width.saturating_sub(len);
+    let fill = |n: usize| f.fill.to_string().repeat(n);
+    match f.align {
+        '<' => format!("{}{}{}", sign, text, fill(pad)),
+        '^' => format!("{}{}{}{}", fill(pad / 2), sign, text, fill(pad - pad / 2)),
+        '=' => format!("{}{}{}", sign, fill(pad), text),
+        _ => format!("{}{}{}", fill(pad), sign, text),
     }
-    let pad = width - len;
-    match align {
-        '>' => format!("{}{}", " ".repeat(pad), s),
-        '<' => format!("{}{}", s, " ".repeat(pad)),
-        '^' => {
-            let left = pad / 2;
-            let right = pad - left;
-            format!("{}{}{}", " ".repeat(left), s, " ".repeat(right))
+}
+
+fn rat_format_text(s: String, f: &RatFormat) -> String {
+    match f.precision {
+        Some(n) => rat_format_pad("", &s.chars().take(n).collect::<String>(), f),
+        None => rat_format_pad("", &s, f),
+    }
+}
+
+/// A number: its sign, `0x` or nothing, the digits before the point, and the rest.
+fn rat_format_number(negative: bool, prefix: &str, digits: &str, rest: &str, f: &RatFormat) -> String {
+    let sign = match f.sign {
+        _ if negative => "-",
+        '+' => "+",
+        ' ' => " ",
+        _ => "",
+    };
+    let sign = format!("{}{}", sign, prefix);
+    let is_number = digits.starts_with(|c: char| c.is_ascii_hexdigit()) && digits != "inf";
+    let Some(mark) = f.group.filter(|_| is_number) else {
+        return rat_format_pad(&sign, &format!("{}{}", digits, rest), f);
+    };
+    let size = if matches!(f.kind, 'b' | 'o' | 'x' | 'X') { 4 } else { 3 };
+    let mut count = digits.len();
+    if f.fill == '0' && f.align == '=' {
+        // The zeros in front are grouped too.
+        while sign.len() + count + (count - 1) / size + rest.len() < f.width {
+            count += 1;
         }
-        _ => s,
     }
+    let digits = format!("{:0>1$}", digits, count);
+    let mut text = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (count - i) % size == 0 {
+            text.push(mark);
+        }
+        text.push(c);
+    }
+    text.push_str(rest);
+    rat_format_pad(&sign, &text, f)
+}
+
+fn rat_format_int(n: i64, f: &RatFormat) -> String {
+    let size = n.unsigned_abs();
+    let (prefix, digits) = match f.kind {
+        'b' => ("0b", format!("{:b}", size)),
+        'o' => ("0o", format!("{:o}", size)),
+        'x' => ("0x", format!("{:x}", size)),
+        'X' => ("0X", format!("{:X}", size)),
+        _ => ("", size.to_string()),
+    };
+    rat_format_number(n < 0, if f.prefix { prefix } else { "" }, &digits, "", f)
+}
+
+/// `1.5e+07`, with `digits` digits after the point.
+fn rat_format_exp(x: f64, digits: usize) -> (String, i32) {
+    let text = format!("{:.*e}", digits, x);
+    let (number, exp) = text.split_once('e').unwrap_or((&text, "0"));
+    (number.to_string(), exp.parse().unwrap_or(0))
+}
+
+/// The shortest of `1500` and `1.5e+07`, with up to `digits` digits in all.
+fn rat_format_general(x: f64, digits: usize, keep_point: bool) -> String {
+    let digits = digits.max(1);
+    let (number, exp) = rat_format_exp(x, digits - 1);
+    let short = |s: &str| {
+        if s.contains('.') {
+            s.trim_end_matches('0').trim_end_matches('.').to_string()
+        } else {
+            s.to_string()
+        }
+    };
+    let limit = digits as i32 - if keep_point { 1 } else { 0 };
+    if exp < -4 || exp >= limit {
+        return format!("{}e{}{:02}", short(&number), if exp < 0 { '-' } else { '+' }, exp.abs());
+    }
+    let text = short(&format!("{:.*}", (digits as i32 - 1 - exp).max(0) as usize, x));
+    if keep_point && !text.contains('.') {
+        return format!("{}.0", text);
+    }
+    text
+}
+
+fn rat_format_float(x: f64, f: &RatFormat) -> String {
+    let size = x.abs();
+    let mut text = if x.is_nan() {
+        "nan".to_string()
+    } else if x.is_infinite() {
+        "inf".to_string()
+    } else {
+        match (f.kind, f.precision) {
+            ('e' | 'E', digits) => {
+                let (number, exp) = rat_format_exp(size, digits.unwrap_or(6));
+                format!("{}e{}{:02}", number, if exp < 0 { '-' } else { '+' }, exp.abs())
+            }
+            ('f' | 'F', digits) => format!("{:.*}", digits.unwrap_or(6), size),
+            ('g' | 'G', digits) => rat_format_general(size, digits.unwrap_or(6), false),
+            ('%', digits) => {
+                let size = size * 100.0;
+                if size.is_infinite() {
+                    "inf".to_string()
+                } else {
+                    format!("{:.*}", digits.unwrap_or(6), size)
+                }
+            }
+            (_, Some(digits)) => rat_format_general(size, digits, true),
+            (_, None) => size.rat_repr(),
+        }
+    };
+    if f.kind == '%' {
+        text.push('%');
+    }
+    if matches!(f.kind, 'E' | 'F' | 'G') {
+        text = text.to_uppercase();
+    }
+    let end = text.find(|c: char| !c.is_ascii_digit()).unwrap_or(text.len());
+    let (digits, rest) = text.split_at(end);
+    rat_format_number(x.is_sign_negative() && !x.is_nan(), "", digits, rest, f)
 }
 
 fn rat_norm_index(len: usize, idx: i64) -> Option<usize> {
@@ -1189,7 +1315,7 @@ fn rat_floordiv_f_or(a: f64, b: f64) -> Result<f64, RatPayload> {
     if b == 0.0 {
         return Err(rat_payload("ZeroDivisionError", "division by zero".to_string()));
     }
-    Ok((a / b).floor())
+    Ok(rat_divmod_f_or(a, b)?.0)
 }
 
 fn rat_mod(a: i64, b: i64) -> i64 {
@@ -1209,15 +1335,39 @@ fn rat_mod_f(a: f64, b: f64) -> f64 {
 }
 
 fn rat_mod_f_or(a: f64, b: f64) -> Result<f64, RatPayload> {
+    Ok(rat_divmod_f_or(a, b)?.1)
+}
+
+fn rat_divmod(a: i64, b: i64) -> (i64, i64) {
+    rat_ok(rat_divmod_or(a, b))
+}
+
+fn rat_divmod_or(a: i64, b: i64) -> Result<(i64, i64), RatPayload> {
+    Ok((rat_floordiv_or(a, b)?, rat_mod(a, b)))
+}
+
+fn rat_divmod_f(a: f64, b: f64) -> (f64, f64) {
+    rat_ok(rat_divmod_f_or(a, b))
+}
+
+/// Works like Python: `a / b` may be rounded up to a whole number, so it can't be used.
+fn rat_divmod_f_or(a: f64, b: f64) -> Result<(f64, f64), RatPayload> {
     if b == 0.0 {
         return Err(rat_payload("ZeroDivisionError", "division by zero".to_string()));
     }
-    let r = a % b;
-    Ok(if r != 0.0 && ((r < 0.0) != (b < 0.0)) {
-        r + b
-    } else {
-        r
-    })
+    let mut rest = a % b;
+    let mut div = (a - rest) / b;
+    if rest == 0.0 {
+        rest = 0.0f64.copysign(b);
+    } else if (rest < 0.0) != (b < 0.0) {
+        rest += b;
+        div -= 1.0;
+    }
+    if div == 0.0 {
+        return Ok((0.0f64.copysign(a / b), rest));
+    }
+    let floor = div.floor();
+    Ok((if div - floor > 0.5 { floor + 1.0 } else { floor }, rest))
 }
 
 fn rat_ipow(base: i64, exp: i64) -> i64 {
@@ -2085,6 +2235,27 @@ fn rat_str_find(s: &str, sub: &str) -> i64 {
         Some(byte_idx) => s[..byte_idx].chars().count() as i64,
         None => -1,
     }
+}
+
+/// Every word starts with a capital letter, and the rest of it is small.
+fn rat_str_title(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut in_word = false;
+    for c in s.chars() {
+        if in_word {
+            out.extend(c.to_lowercase());
+        } else {
+            let mut capital = c.to_uppercase();
+            out.extend(capital.next());
+            out.extend(capital.flat_map(char::to_lowercase));
+        }
+        in_word = c.is_lowercase() || c.is_uppercase();
+    }
+    out
+}
+
+fn rat_list_count<T: PartialEq>(xs: &[T], val: &T) -> i64 {
+    xs.iter().filter(|x| *x == val).count() as i64
 }
 
 fn rat_str_count(s: &str, sub: &str) -> i64 {

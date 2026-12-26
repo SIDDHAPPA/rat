@@ -12,7 +12,28 @@ struct Parser {
     block_depth: usize,
     /// Statements that belong right after the one just returned.
     more_stmts: Vec<Stmt>,
+    /// The `name` of each `*name` in the tuples of the current statement.
+    starred: Vec<(NodeId, Span)>,
 }
+
+/// Start of the name of the hidden variable that is True if no `break` ended a loop.
+const ELSE_NAME: &str = "__rat_chain_else";
+
+/// Does an `if` with this condition hold the `else` of the loop in front of it?
+pub fn is_loop_else(cond: &Expr) -> bool {
+    matches!(&cond.kind, ExprKind::Name(n) if n.starts_with(ELSE_NAME))
+}
+
+/// What a `for` assigns its items to.
+enum Target {
+    Name(String, NodeId, Span),
+    Tuple(Vec<Target>, Span),
+    /// `*rest`
+    Star(String, Span),
+}
+
+/// `for target in iter if cond` in a comprehension.
+type Clause = (ForTarget, Expr, Option<Expr>);
 
 /// Each bracket counts three times: as an expression, a `not` operand and a unary operand.
 const MAX_NESTING: usize = 600;
@@ -38,6 +59,7 @@ impl Parser {
             depth: 0,
             block_depth: 0,
             more_stmts: Vec::new(),
+            starred: Vec::new(),
         }
     }
 
@@ -1335,45 +1357,299 @@ impl Parser {
         self.expect(&TokenKind::Colon, "`:`")?;
         let body = self.parse_suite()?;
         let end_span = body.last().map(|s| s.span).unwrap_or(cond.span);
-        Ok(Stmt {
-            id: self.fresh_id(),
-            kind: StmtKind::While { cond, body },
-            span: w_tok.span.merge(end_span),
-        })
+        self.finish_loop(w_tok.span.merge(end_span), body, |body| StmtKind::While { cond, body })
     }
 
-    fn parse_for_target(&mut self) -> Result<ForTarget, Diagnostic> {
-        let (first, first_span) = self.expect_ident("loop variable")?;
-        let first_id = self.fresh_id();
-        if matches!(self.peek_kind(), TokenKind::Comma) {
-            let mut items = vec![(first, first_id, first_span)];
-            while matches!(self.peek_kind(), TokenKind::Comma) {
-                self.advance();
-                if matches!(self.peek_kind(), TokenKind::In) {
-                    break;
-                }
-                let (name, sp) = self.expect_ident("loop variable")?;
-                items.push((name, self.fresh_id(), sp));
-            }
-            Ok(ForTarget::Tuple(items))
-        } else {
-            Ok(ForTarget::Name(first, first_id, first_span))
+    /// Parses what a `for` assigns to: `x`, `i, x`, `i, (a, b)` or `first, *rest`.
+    fn parse_target(&mut self) -> Result<Target, Diagnostic> {
+        let first = self.parse_target_item()?;
+        if !matches!(self.peek_kind(), TokenKind::Comma) {
+            return match first {
+                Target::Star(_, span) => Err(star_needs_list(span)),
+                first => Ok(first),
+            };
         }
+        let mut span = first.span();
+        let mut items = vec![first];
+        while matches!(self.peek_kind(), TokenKind::Comma) {
+            self.advance();
+            if matches!(self.peek_kind(), TokenKind::In | TokenKind::RParen) {
+                break;
+            }
+            let item = self.parse_target_item()?;
+            span = span.merge(item.span());
+            items.push(item);
+        }
+        Ok(Target::Tuple(items, span))
+    }
+
+    fn parse_target_item(&mut self) -> Result<Target, Diagnostic> {
+        match self.peek_kind() {
+            TokenKind::LParen => {
+                self.advance();
+                let target = self.nested(Self::parse_target)?;
+                self.expect(&TokenKind::RParen, "`)`")?;
+                Ok(target)
+            }
+            TokenKind::Star => {
+                let star = self.advance();
+                let (name, span) = self.expect_ident("loop variable")?;
+                Ok(Target::Star(name, star.span.merge(span)))
+            }
+            _ => {
+                let (name, span) = self.expect_ident("loop variable")?;
+                Ok(Target::Name(name, self.fresh_id(), span))
+            }
+        }
+    }
+
+    /// A `for` can only assign to names. Every other part gets a hidden variable, which is
+    /// returned with the part to assign it to.
+    fn plain_target(&mut self, target: Target) -> (ForTarget, Vec<(Expr, Target)>) {
+        let mut parts = Vec::new();
+        let mut plain = |this: &mut Self, target: Target| match target {
+            Target::Name(name, id, span) => (name, id, span),
+            target => {
+                let span = target.span();
+                let hidden = this.hidden_var(span);
+                let ExprKind::Name(name) = hidden.kind.clone() else {
+                    unreachable!("a hidden variable is a name");
+                };
+                parts.push((hidden, target));
+                (name, this.fresh_id(), span)
+            }
+        };
+        let target = match target {
+            Target::Tuple(items, _) if !items.iter().any(|t| matches!(t, Target::Star(..))) => {
+                ForTarget::Tuple(items.into_iter().map(|t| plain(self, t)).collect())
+            }
+            target => {
+                let (name, id, span) = plain(self, target);
+                ForTarget::Name(name, id, span)
+            }
+        };
+        (target, parts)
+    }
+
+    /// `target` as the left side of an assignment.
+    fn target_expr(&mut self, target: Target) -> Expr {
+        let span = target.span();
+        let kind = match target {
+            Target::Name(name, _, _) => ExprKind::Name(name),
+            Target::Star(name, _) => {
+                let id = self.fresh_id();
+                self.starred.push((id, span));
+                return Expr { id, kind: ExprKind::Name(name), span };
+            }
+            Target::Tuple(items, _) => {
+                ExprKind::Tuple(items.into_iter().map(|t| self.target_expr(t)).collect())
+            }
+        };
+        Expr { id: self.fresh_id(), kind, span }
     }
 
     fn parse_for(&mut self) -> Result<Stmt, Diagnostic> {
         let f_tok = self.expect(&TokenKind::For, "`for`")?;
-        let target = self.parse_for_target()?;
+        let target = self.parse_target()?;
         self.expect(&TokenKind::In, "`in`")?;
         let iter = self.parse_expr()?;
         self.expect(&TokenKind::Colon, "`:`")?;
-        let body = self.parse_suite()?;
+        let (target, parts) = self.plain_target(target);
+        let mut unpacked = Vec::new();
+        for (hidden, part) in parts {
+            let part = self.target_expr(part);
+            unpacked.extend(self.assign(part, hidden)?);
+        }
+        let mut body = self.parse_suite()?;
         let end_span = body.last().map(|s| s.span).unwrap_or(iter.span);
-        Ok(Stmt {
+        body.splice(0..0, unpacked);
+        let span = f_tok.span.merge(end_span);
+        self.finish_loop(span, body, |body| StmtKind::For { target, iter, body })
+    }
+
+    /// Makes the loop, with the `else` that may follow. That runs unless a `break` ended the loop,
+    /// which a hidden variable remembers. Returns the first statement and leaves the others in
+    /// `more_stmts`.
+    fn finish_loop(
+        &mut self,
+        span: Span,
+        mut body: Vec<Stmt>,
+        make: impl FnOnce(Vec<Stmt>) -> StmtKind,
+    ) -> Result<Stmt, Diagnostic> {
+        // Blank lines end in front of the `else`.
+        let mut at = self.pos;
+        while matches!(self.tokens.get(at).map(|t| &t.kind), Some(TokenKind::Newline)) {
+            at += 1;
+        }
+        if !matches!(self.tokens.get(at).map(|t| &t.kind), Some(TokenKind::Else)) {
+            return Ok(Stmt { id: self.fresh_id(), kind: make(body), span });
+        }
+        self.pos = at;
+        let else_span = self.advance().span;
+        self.expect(&TokenKind::Colon, "`:`")?;
+        let else_body = self.parse_suite()?;
+        let mut hidden = self.hidden_var(else_span);
+        hidden.kind = ExprKind::Name(format!("{}{}", ELSE_NAME, self.fresh_id().0));
+        let has_break = self.note_breaks(&mut body, &hidden);
+        let looping = Stmt { id: self.fresh_id(), kind: make(body), span };
+        if !has_break {
+            self.more_stmts = else_body;
+            return Ok(looping);
+        }
+        let start = self.set_flag(&hidden, true);
+        let after = Stmt {
             id: self.fresh_id(),
-            kind: StmtKind::For { target, iter, body },
-            span: f_tok.span.merge(end_span),
-        })
+            kind: StmtKind::If { branches: vec![(self.again(&hidden), else_body)], else_body: None },
+            span: else_span,
+        };
+        self.more_stmts = vec![looping, after];
+        Ok(start)
+    }
+
+    /// Sets `flag` to False before each `break` of the loop with the body `stmts`.
+    fn note_breaks(&mut self, stmts: &mut Vec<Stmt>, flag: &Expr) -> bool {
+        let mut found = false;
+        let mut i = 0;
+        while i < stmts.len() {
+            match &mut stmts[i].kind {
+                StmtKind::Break => {
+                    found = true;
+                    let stop = self.set_flag(flag, false);
+                    stmts.insert(i, stop);
+                    i += 1;
+                }
+                // Those have their own `break`.
+                StmtKind::While { .. } | StmtKind::For { .. } => {}
+                kind => {
+                    for block in blocks_mut(kind) {
+                        found |= self.note_breaks(block, flag);
+                    }
+                }
+            }
+            i += 1;
+        }
+        found
+    }
+
+    fn set_flag(&mut self, flag: &Expr, value: bool) -> Stmt {
+        let value = Expr { id: self.fresh_id(), kind: ExprKind::Bool(value), span: flag.span };
+        let target = self.again(flag);
+        self.plain_assign(target, value)
+    }
+
+    /// A new variable that the program can't name.
+    fn hidden_var(&mut self, span: Span) -> Expr {
+        let name = format!("{}{}", CHAIN_NAME, self.fresh_id().0);
+        Expr { id: self.fresh_id(), kind: ExprKind::Name(name), span }
+    }
+
+    /// Another read of the variable `var`.
+    fn again(&mut self, var: &Expr) -> Expr {
+        Expr { id: self.fresh_id(), ..var.clone() }
+    }
+
+    fn plain_assign(&mut self, target: Expr, value: Expr) -> Stmt {
+        let span = target.span.merge(value.span);
+        Stmt { id: self.fresh_id(), kind: StmtKind::Assign { target, ann: None, value }, span }
+    }
+
+    /// `target = value`, where the target may be a tuple with a `*rest` in it.
+    fn assign(&mut self, target: Expr, value: Expr) -> Result<Vec<Stmt>, Diagnostic> {
+        let starred = std::mem::take(&mut self.starred);
+        let star = |e: &Expr| starred.iter().find(|(id, _)| *id == e.id).map(|(_, span)| *span);
+        if starred.is_empty() {
+            return Ok(vec![self.plain_assign(target, value)]);
+        }
+        let stars: Vec<usize> = match &target.kind {
+            ExprKind::Tuple(items) => (0..items.len()).filter(|i| star(&items[*i]).is_some()).collect(),
+            _ => Vec::new(),
+        };
+        let (ExprKind::Tuple(items), [at]) = (target.kind, stars.as_slice()) else {
+            let message = "only one `*name` can be used in an assignment, next to the other names";
+            return Err(Diagnostic::new(message, starred.last().unwrap().1));
+        };
+        if starred.len() > 1 {
+            let message = "only one `*name` can be used in an assignment, next to the other names";
+            return Err(Diagnostic::new(message, starred.last().unwrap().1));
+        }
+        let (at, span, count) = (*at, value.span, items.len());
+        let int = |this: &mut Self, n: usize| Expr {
+            id: this.fresh_id(),
+            kind: ExprKind::Int(n as i64),
+            span,
+        };
+        // Counts from the end of the list.
+        let from_end = |this: &mut Self, n: usize| Expr {
+            id: this.fresh_id(),
+            kind: ExprKind::Unary { op: UnaryOp::Neg, expr: Box::new(int(this, n)) },
+            span,
+        };
+        let call = |this: &mut Self, name: &str, arg: Expr| {
+            let callee = Expr { id: this.fresh_id(), kind: ExprKind::Name(name.to_string()), span };
+            let args = vec![CallArg { name: None, value: arg, span }];
+            Expr { id: this.fresh_id(), kind: ExprKind::Call { callee: Box::new(callee), args }, span }
+        };
+        let list = self.hidden_var(span);
+        let item = self.hidden_var(span);
+        let ExprKind::Name(name) = item.kind.clone() else {
+            unreachable!("a hidden variable is a name");
+        };
+        let items_list = Expr {
+            id: self.fresh_id(),
+            kind: ExprKind::ListComp {
+                elt: Box::new(item),
+                target: ForTarget::Name(name, self.fresh_id(), span),
+                iter: Box::new(value),
+                cond: None,
+            },
+            span,
+        };
+        let first = self.again(&list);
+        let mut stmts = vec![self.plain_assign(first, items_list)];
+        if count > 1 {
+            let read = self.again(&list);
+            let len = call(self, "len", read.clone());
+            let needed = int(self, count - 1);
+            let cond = Expr {
+                id: self.fresh_id(),
+                kind: ExprKind::Compare { left: Box::new(len), ops: vec![(CmpOp::Lt, needed)] },
+                span,
+            };
+            let read = self.again(&list);
+            let len = call(self, "len", read);
+            let text = format!("not enough values to unpack (expected at least {}, got ", count - 1);
+            let parts = vec![
+                FStringPart::Text(text),
+                FStringPart::Expr { expr: Box::new(len), format_spec: None, spec_span: None },
+                FStringPart::Text(")".to_string()),
+            ];
+            let message = Expr { id: self.fresh_id(), kind: ExprKind::FString(parts), span };
+            let error = call(self, "ValueError", message);
+            let raise = Stmt { id: self.fresh_id(), kind: StmtKind::Raise(Some(error)), span };
+            stmts.push(Stmt {
+                id: self.fresh_id(),
+                kind: StmtKind::If { branches: vec![(cond, vec![raise])], else_body: None },
+                span,
+            });
+        }
+        for (i, item) in items.into_iter().enumerate() {
+            let value = Box::new(self.again(&list));
+            let kind = if i == at {
+                let stop = count - 1 - at;
+                ExprKind::Slice {
+                    value,
+                    start: Some(Box::new(int(self, at))),
+                    stop: if stop == 0 { None } else { Some(Box::new(from_end(self, stop))) },
+                    step: None,
+                }
+            } else {
+                let index = if i < at { int(self, i) } else { from_end(self, count - i) };
+                ExprKind::Index { value, index: Box::new(index) }
+            };
+            let value = Expr { id: self.fresh_id(), kind, span };
+            stmts.push(self.plain_assign(item, value));
+        }
+        Ok(stmts)
     }
 
     fn parse_dotted_name(&mut self, what: &str) -> Result<(String, Span), Diagnostic> {
@@ -1598,7 +1874,11 @@ impl Parser {
                 })
             }
             _ => {
+                self.starred.clear();
                 let target = self.parse_expr_or_tuple()?;
+                if !matches!(self.peek_kind(), TokenKind::Eq) {
+                    self.no_star()?;
+                }
                 // Annotated assignment: `x: T = expr`
                 if matches!(self.peek_kind(), TokenKind::Colon) {
                     self.advance();
@@ -1620,28 +1900,18 @@ impl Parser {
                 // Plain assignment: `target = value`
                 if matches!(self.peek_kind(), TokenKind::Eq) {
                     self.advance();
-                    let mut value = self.parse_expr_or_tuple()?;
-                    if matches!(self.peek_kind(), TokenKind::Eq) {
-                        let mut targets = vec![target, value];
-                        while matches!(self.peek_kind(), TokenKind::Eq) {
-                            self.advance();
-                            targets.push(self.parse_expr_or_tuple()?);
-                        }
-                        value = targets.pop().unwrap();
-                        self.expect_stmt_end()?;
-                        return Ok(self.chained_assignment(targets, value));
+                    let mut stars = vec![std::mem::take(&mut self.starred)];
+                    let mut targets = vec![target, self.parse_expr_or_tuple()?];
+                    while matches!(self.peek_kind(), TokenKind::Eq) {
+                        self.advance();
+                        stars.push(std::mem::take(&mut self.starred));
+                        targets.push(self.parse_expr_or_tuple()?);
                     }
-                    let span = target.span.merge(value.span);
+                    self.no_star()?;
+                    let value = targets.pop().unwrap();
                     self.expect_stmt_end()?;
-                    return Ok(Stmt {
-                        id: self.fresh_id(),
-                        kind: StmtKind::Assign {
-                            target,
-                            ann: None,
-                            value,
-                        },
-                        span,
-                    });
+                    let targets: Vec<_> = targets.into_iter().zip(stars).collect();
+                    return self.assignments(targets, value);
                 }
                 // Augmented assignment: `target += value`
                 let aug_op = match self.peek_kind() {
@@ -1675,9 +1945,13 @@ impl Parser {
         }
     }
 
-    /// `a = b = value`: evaluates `value` once, then assigns it from left to right.
-    /// Returns the first statement and leaves the others in `more_stmts`.
-    fn chained_assignment(&mut self, targets: Vec<Expr>, value: Expr) -> Stmt {
+    /// `a = b = value`: evaluates `value` once, then assigns it from left to right. Each target
+    /// comes with its `*name`s. Returns the first statement and leaves the others in `more_stmts`.
+    fn assignments(
+        &mut self,
+        targets: Vec<(Expr, Vec<(NodeId, Span)>)>,
+        value: Expr,
+    ) -> Result<Stmt, Diagnostic> {
         let is_literal = matches!(
             value.kind,
             ExprKind::Int(_)
@@ -1687,50 +1961,44 @@ impl Parser {
                 | ExprKind::None
         );
         let mut stmts = Vec::new();
-        let source = if is_literal {
-            value
-        } else {
-            let span = value.span;
-            let name = format!("{}{}", CHAIN_NAME, self.fresh_id().0);
-            let temp = Expr {
-                id: self.fresh_id(),
-                kind: ExprKind::Name(name),
-                span,
-            };
-            stmts.push(Stmt {
-                id: self.fresh_id(),
-                kind: StmtKind::Assign {
-                    target: temp.clone(),
-                    ann: None,
-                    value,
-                },
-                span,
-            });
-            temp
-        };
-        for target in targets {
-            let span = target.span.merge(source.span);
-            let value = Expr {
-                id: self.fresh_id(),
-                ..source.clone()
-            };
-            stmts.push(Stmt {
-                id: self.fresh_id(),
-                kind: StmtKind::Assign {
-                    target,
-                    ann: None,
-                    value,
-                },
-                span,
-            });
+        let mut source = value;
+        if targets.len() > 1 && !is_literal {
+            let hidden = self.hidden_var(source.span);
+            let target = self.again(&hidden);
+            stmts.push(self.plain_assign(target, source));
+            source = hidden;
+        }
+        for (target, starred) in targets {
+            let value = self.again(&source);
+            self.starred = starred;
+            stmts.extend(self.assign(target, value)?);
         }
         let first = stmts.remove(0);
         self.more_stmts = stmts;
-        first
+        Ok(first)
+    }
+
+    /// An item of a tuple without parentheses, which may be `*name` in front of a `=`.
+    fn parse_tuple_item(&mut self) -> Result<Expr, Diagnostic> {
+        if !matches!(self.peek_kind(), TokenKind::Star) {
+            return self.parse_expr();
+        }
+        let star = self.advance();
+        let item = self.parse_expr()?;
+        self.starred.push((item.id, star.span.merge(item.span)));
+        Ok(item)
+    }
+
+    /// Reports a `*name` that isn't on the left side of a `=`.
+    fn no_star(&self) -> Result<(), Diagnostic> {
+        match self.starred.last() {
+            Some((_, span)) => Err(star_needs_list(*span)),
+            None => Ok(()),
+        }
     }
 
     fn parse_expr_or_tuple(&mut self) -> Result<Expr, Diagnostic> {
-        let first = self.parse_expr()?;
+        let first = self.parse_tuple_item()?;
         if matches!(self.peek_kind(), TokenKind::Comma) {
             let mut elts = vec![first];
             while matches!(self.peek_kind(), TokenKind::Comma) {
@@ -1748,7 +2016,7 @@ impl Parser {
                 ) {
                     break;
                 }
-                elts.push(self.parse_expr()?);
+                elts.push(self.parse_tuple_item()?);
             }
             let span = elts.first().unwrap().span.merge(elts.last().unwrap().span);
             Ok(Expr {
@@ -1794,27 +2062,75 @@ impl Parser {
         })
     }
 
-    /// The part of a comprehension after the item: `for x in xs if ok`.
+    /// The part of a comprehension after the item `elt`: `for x in xs if ok`. With more than one
+    /// `for`, the item is a generator with the others, and all that gives is used.
     #[allow(clippy::type_complexity)]
-    fn parse_comp_for(&mut self) -> Result<(ForTarget, Box<Expr>, Option<Box<Expr>>), Diagnostic> {
-        self.expect(&TokenKind::For, "`for`")?;
-        let target = self.parse_for_target()?;
-        self.expect(&TokenKind::In, "`in`")?;
-        let iter = Box::new(self.parse_or()?);
-        let cond = if matches!(self.peek_kind(), TokenKind::If) {
+    fn parse_comp_for(
+        &mut self,
+        elt: Expr,
+    ) -> Result<(Box<Expr>, ForTarget, Box<Expr>, Option<Box<Expr>>), Diagnostic> {
+        let mut clauses: Vec<Clause> = Vec::new();
+        while matches!(self.peek_kind(), TokenKind::For) {
             self.advance();
-            Some(Box::new(self.parse_or()?))
-        } else {
-            None
-        };
-        if matches!(self.peek_kind(), TokenKind::For | TokenKind::If) {
-            return Err(Diagnostic::new(
-                "a comprehension can only have one `for` and one `if`",
-                self.peek().span,
-            )
-            .with_help("join conditions with `and`, or use a normal loop"));
+            let target = self.parse_target()?;
+            self.expect(&TokenKind::In, "`in`")?;
+            let iter = self.parse_or()?;
+            self.add_clause(target, iter, &mut clauses)?;
+            while matches!(self.peek_kind(), TokenKind::If) {
+                self.advance();
+                let cond = self.parse_or()?;
+                let last = &mut clauses.last_mut().unwrap().2;
+                *last = Some(match last.take() {
+                    None => cond,
+                    Some(before) => Expr {
+                        id: self.fresh_id(),
+                        span: before.span.merge(cond.span),
+                        kind: ExprKind::Binary {
+                            op: BinOp::And,
+                            left: Box::new(before),
+                            right: Box::new(cond),
+                        },
+                    },
+                });
+            }
         }
-        Ok((target, iter, cond))
+        let mut elt = elt;
+        while clauses.len() > 1 {
+            let (target, iter, cond) = clauses.pop().unwrap();
+            elt = Expr {
+                id: self.fresh_id(),
+                span: elt.span,
+                kind: ExprKind::Generator {
+                    elt: Box::new(elt),
+                    target,
+                    iter: Box::new(iter),
+                    cond: cond.map(Box::new),
+                },
+            };
+        }
+        let (target, iter, cond) = clauses.pop().unwrap();
+        Ok((Box::new(elt), target, Box::new(iter), cond.map(Box::new)))
+    }
+
+    /// `for i, (a, b) in x` becomes `for i, hidden in x for a, b in [hidden]`.
+    fn add_clause(
+        &mut self,
+        target: Target,
+        iter: Expr,
+        clauses: &mut Vec<Clause>,
+    ) -> Result<(), Diagnostic> {
+        if let Some(span) = target.star() {
+            return Err(Diagnostic::new("`*` isn't supported in a comprehension", span)
+                .with_help("use slices, such as `row[0]` and `row[1:]`"));
+        }
+        let (target, parts) = self.plain_target(target);
+        clauses.push((target, iter, None));
+        for (hidden, part) in parts {
+            let span = hidden.span;
+            let one = Expr { id: self.fresh_id(), kind: ExprKind::List(vec![hidden]), span };
+            self.add_clause(part, one, clauses)?;
+        }
+        Ok(())
     }
 
     fn parse_lambda(&mut self) -> Result<Expr, Diagnostic> {
@@ -2179,9 +2495,10 @@ impl Parser {
                         } else {
                             let mut val = self.parse_expr()?;
                             if matches!(self.peek_kind(), TokenKind::For) {
-                                let (target, iter, cond) = self.parse_comp_for()?;
+                                let start = val.span;
+                                let (elt, target, iter, cond) = self.parse_comp_for(val)?;
                                 let end = cond.as_ref().map_or(iter.span, |c| c.span);
-                                let span = val.span.merge(end);
+                                let span = start.merge(end);
                                 if !args.is_empty()
                                     || !matches!(self.peek_kind(), TokenKind::RParen)
                                 {
@@ -2194,7 +2511,7 @@ impl Parser {
                                 val = Expr {
                                     id: self.fresh_id(),
                                     kind: ExprKind::Generator {
-                                        elt: Box::new(val),
+                                        elt,
                                         target,
                                         iter,
                                         cond,
@@ -2456,12 +2773,12 @@ impl Parser {
                 }
                 let first = self.parse_expr()?;
                 if matches!(self.peek_kind(), TokenKind::For) {
-                    let (target, iter, cond) = self.parse_comp_for()?;
+                    let (elt, target, iter, cond) = self.parse_comp_for(first)?;
                     let rb = self.expect(&TokenKind::RBracket, "`]`")?;
                     return Ok(Expr {
                         id: self.fresh_id(),
                         kind: ExprKind::ListComp {
-                            elt: Box::new(first),
+                            elt,
                             target,
                             iter,
                             cond,
@@ -2499,14 +2816,14 @@ impl Parser {
                     self.advance();
                     let v0 = self.parse_expr()?;
                     if matches!(self.peek_kind(), TokenKind::For) {
-                        let (target, iter, cond) = self.parse_comp_for()?;
-                        let rb = self.expect(&TokenKind::RBrace, "`}`")?;
                         let span = first.span.merge(v0.span);
-                        let elt = Box::new(Expr {
+                        let elt = Expr {
                             id: self.fresh_id(),
                             kind: ExprKind::Tuple(vec![first, v0]),
                             span,
-                        });
+                        };
+                        let (elt, target, iter, cond) = self.parse_comp_for(elt)?;
+                        let rb = self.expect(&TokenKind::RBrace, "`}`")?;
                         return Ok(Expr {
                             id: self.fresh_id(),
                             kind: ExprKind::DictComp {
@@ -2536,12 +2853,12 @@ impl Parser {
                         span: tok.span.merge(rb.span),
                     })
                 } else if matches!(self.peek_kind(), TokenKind::For) {
-                    let (target, iter, cond) = self.parse_comp_for()?;
+                    let (elt, target, iter, cond) = self.parse_comp_for(first)?;
                     let rb = self.expect(&TokenKind::RBrace, "`}`")?;
                     Ok(Expr {
                         id: self.fresh_id(),
                         kind: ExprKind::SetComp {
-                            elt: Box::new(first),
+                            elt,
                             target,
                             iter,
                             cond,
@@ -2575,6 +2892,44 @@ impl Parser {
 
 pub fn parse(tokens: Vec<Token>) -> Result<Program, Diagnostic> {
     Parser::new(tokens, 0, 0).parse_program()
+}
+
+impl Target {
+    fn span(&self) -> Span {
+        match self {
+            Target::Name(_, _, span) | Target::Tuple(_, span) | Target::Star(_, span) => *span,
+        }
+    }
+
+    /// Where the first `*name` is.
+    fn star(&self) -> Option<Span> {
+        match self {
+            Target::Name(..) => None,
+            Target::Star(_, span) => Some(*span),
+            Target::Tuple(items, _) => items.iter().find_map(Target::star),
+        }
+    }
+}
+
+fn star_needs_list(span: Span) -> Diagnostic {
+    Diagnostic::new("`*` can only be used to unpack values here", span)
+        .with_help("write `first, *rest = values`")
+}
+
+/// The blocks directly inside a statement.
+fn blocks_mut(kind: &mut StmtKind) -> Vec<&mut Vec<Stmt>> {
+    match kind {
+        StmtKind::If { branches, else_body } => {
+            branches.iter_mut().map(|(_, b)| b).chain(else_body).collect()
+        }
+        StmtKind::While { body, .. } | StmtKind::For { body, .. } | StmtKind::With { body, .. } => vec![body],
+        StmtKind::Try { body, handlers, else_body, finally_body } => {
+            let handlers = handlers.iter_mut().map(|h| &mut h.body);
+            [body].into_iter().chain(handlers).chain(else_body).chain(finally_body).collect()
+        }
+        StmtKind::Match { arms, .. } => arms.iter_mut().map(|a| &mut a.body).collect(),
+        _ => Vec::new(),
+    }
 }
 
 fn is_deeper_than(e: &Expr, limit: usize) -> bool {

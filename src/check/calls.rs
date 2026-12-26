@@ -4,6 +4,7 @@ use crate::ast::*;
 use crate::check::builtins::is_mutating_builtin_method;
 use crate::check::{is_read_only_method, CallInfo, CallKind, ParamMode, Typed};
 use crate::diagnostics::{Diagnostic, Span};
+use crate::parser::CHAIN_NAME;
 use crate::constants::{constant_of_fn, constant_read};
 use crate::types::{unmangle_display, Type};
 use std::collections::{HashMap, HashSet};
@@ -206,6 +207,16 @@ fn constant_changed(name: &str, span: Span) -> Diagnostic {
         .with_help(format!("change a copy (`new = {}`), or pass it as a parameter", name))
 }
 
+/// The hidden variable that `value` takes a part of.
+fn hidden_source(value: &Expr) -> Option<&str> {
+    match &value.kind {
+        ExprKind::Name(n) => n.starts_with(CHAIN_NAME).then_some(n),
+        ExprKind::Index { value, .. } | ExprKind::Slice { value, .. } => hidden_source(value),
+        ExprKind::ListComp { iter, .. } => hidden_source(iter),
+        _ => None,
+    }
+}
+
 /// Reports changes to loop items: Rat copies them, so the change would be lost.
 struct LostChanges<'t, 'd> {
     typed: &'t Typed,
@@ -252,7 +263,7 @@ impl LostChanges<'_, '_> {
             }
             ExprKind::Slice { value, .. } => self.source(value),
             ExprKind::List(items) | ExprKind::Tuple(items) => items.iter().find_map(is_shared),
-            ExprKind::ListComp { elt, .. } | ExprKind::Generator { elt, .. } => is_shared(elt),
+            ExprKind::ListComp { elt, .. } | ExprKind::Generator { elt, .. } => is_shared(elt.innermost()),
             ExprKind::Binary { left, right, .. } => {
                 self.source(left).or_else(|| self.source(right))
             }
@@ -343,6 +354,16 @@ impl LostChanges<'_, '_> {
         }
     }
 
+    fn note_copies(&mut self, target: &Expr, from: CopiedFrom) {
+        match &target.kind {
+            ExprKind::Name(n) => {
+                self.copies.insert(n.clone(), from);
+            }
+            ExprKind::Tuple(items) => items.iter().for_each(|t| self.note_copies(t, from)),
+            _ => {}
+        }
+    }
+
     /// Checks blocks of which any one may run. A variable still holds a copy after them if it
     /// does at the end of one of them.
     fn branches<'e>(&mut self, blocks: impl IntoIterator<Item = &'e [Stmt]>, may_skip: bool) {
@@ -365,6 +386,11 @@ impl LostChanges<'_, '_> {
             StmtKind::Assign { target, value, .. } => {
                 self.expr(value);
                 self.assign(target);
+                // The parts of an item, as in `for i, (a, b) in x`, are copies too.
+                let from = hidden_source(value).and_then(|n| self.copies.get(n).copied());
+                if let Some(from) = from {
+                    self.note_copies(target, from);
+                }
             }
             StmtKind::AugAssign { target, value, .. } => {
                 self.expr(value);

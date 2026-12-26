@@ -22,6 +22,8 @@ pub const BUILTIN_NAMES: &[&str] = &[
     "dict",
     "hashdict",
     "round",
+    "repr",
+    "divmod",
     "isinstance",
     "spawn",
     "gather",
@@ -33,7 +35,8 @@ pub const BUILTIN_NAMES: &[&str] = &[
 ];
 
 pub const LIST_METHODS: &[&str] = &[
-    "append", "pop", "insert", "extend", "reverse", "sort", "clear", "copy", "index", "remove",
+    "append", "pop", "insert", "extend", "reverse", "sort", "clear", "copy", "index",
+    "count", "remove",
 ];
 
 pub const LIST_MUTATING_METHODS: &[&str] = &[
@@ -54,6 +57,7 @@ pub const STR_METHODS: &[&str] = &[
     "find",
     "count",
     "isdigit",
+    "title",
     "format",
 ];
 

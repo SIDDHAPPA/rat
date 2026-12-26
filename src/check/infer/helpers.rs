@@ -388,24 +388,6 @@ pub(super) fn parse_format(template: &str, args: &[CallArg]) -> Result<Vec<Forma
     Ok(parts)
 }
 
-pub(super) fn is_valid_format_spec(spec: &str) -> bool {
-    if spec.is_empty() {
-        return true;
-    }
-    if let Some(rest) = spec.strip_prefix('.') {
-        if let Some(digits) = rest.strip_suffix('f') {
-            return !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit());
-        }
-        return false;
-    }
-    let first = spec.chars().next().unwrap();
-    if matches!(first, '>' | '<' | '^') {
-        let rest = &spec[1..];
-        return !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit());
-    }
-    false
-}
-
 pub(super) fn aug_op_str(op: AugOp) -> &'static str {
     match op {
         AugOp::Add => "+=",

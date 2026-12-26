@@ -1,0 +1,12 @@
+[1, 2, 3, 4]
+4 True
+(1, [2, 3])
+[102, 5]
+not enough values to unpack (expected at least 1, got 0)
+1106 3
+ok
+caught neg
+[10, 10, 11, 11]
+-1 5
+(1, [2, 3]) ('a', [])
+    1     a

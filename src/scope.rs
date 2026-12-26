@@ -17,7 +17,7 @@ const MARK: &str = "__rat_comp";
 /// Built-in functions that can be written where a function of one argument is needed.
 const ONE_ARG_BUILTINS: &[&str] = &[
     "len", "str", "int", "float", "bool", "abs", "sum", "min", "max", "any", "all", "sorted",
-    "list", "set",
+    "list", "set", "repr",
 ];
 
 pub fn resolve_names(program: &mut Program) {

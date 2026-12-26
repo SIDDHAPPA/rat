@@ -277,7 +277,7 @@ impl<'a> Scan<'a> {
                     None | Some(CallKind::Spawn(_) | CallKind::IsInstance { .. }) => return,
                     Some(CallKind::Builtin(name)) => {
                         self.raises |= match name.as_str() {
-                            "map" | "filter" | "int" | "float" | "open" | "round" => true,
+                            "map" | "filter" | "int" | "float" | "open" | "round" | "divmod" => true,
                             "min" | "max" => args.len() == 1 || has_key,
                             "sorted" => has_key,
                             "range" => args.len() == 3,

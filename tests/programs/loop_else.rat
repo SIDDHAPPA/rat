@@ -1,0 +1,156 @@
+def find(xs: list[int], want: int) -> str:
+    for i, x in enumerate(xs):
+        if x == want:
+            where = f"at {i}"
+            break
+    else:
+        where = "nowhere"
+    return where
+
+def first_even(xs: list[int]) -> int:
+    for x in xs:
+        if x % 2 == 0:
+            return x
+    else:
+        return -1
+
+def primes(n: int) -> list[int]:
+    out: list[int] = []
+    for i in range(2, n):
+        for j in range(2, i):
+            if i % j == 0:
+                break
+        else:
+            out.append(i)
+    return out
+
+def opt(xs: list[int]) -> int:
+    for x in xs:
+        if x > 3:
+            r = x
+            break
+    else:
+        return 0
+    return r + 1
+
+def halve(n: int) -> int:
+    steps = 0
+    while n > 1:
+        if n % 2 == 1:
+            print("odd", n)
+            break
+        n = n // 2
+        steps += 1
+    else:
+        print("done")
+
+    return steps
+
+def tricky(xs: list[int]) -> str:
+    out = ""
+    for x in xs:
+        try:
+            if x == 0:
+                continue
+            if 10 // x == 5:
+                break
+            if x == 7:
+                raise ValueError("seven")
+        except ValueError:
+            out += "V"
+            break
+        finally:
+            out += "f"
+        for y in [1, 2]:
+            if y == 2:
+                break
+            out += "y"
+        out += "."
+    else:
+        out += "E"
+    return out
+
+def never(xs: list[int]) -> int:
+    while True:
+        if len(xs) > 2:
+            break
+        xs.append(1)
+    else:
+        print("never")
+    return len(xs)
+
+def outer() -> str:
+    s = ""
+    for i in range(3):
+        for j in range(3):
+            if j == i:
+                break
+            s += f"{i}{j} "
+        else:
+            continue
+        if i == 2:
+            break
+    else:
+        s += "end"
+    return s
+
+def m(xs: list[int]) -> str:
+    for x in xs:
+        match x:
+            case 1:
+                r = "one"
+                break
+            case 2:
+                r = "two"
+                break
+            case _:
+                pass
+    else:
+        r = "other"
+    return r
+
+print(find([1, 2, 3], 3), find([1], 9), first_even([1, 4]), first_even([1]))
+print(primes(30), opt([1, 5]), opt([1]))
+print(halve(8), halve(12), halve(1))
+print(tricky([1, 0, 3]), tricky([1, 2]), tricky([7, 1]), tricky([]))
+print(never([]), outer(), m([3, 1]), m([2]), m([4]))
+for k in range(3):
+    if k == 5: break
+else: print("top", k)
+for k in []:
+    print(k + 1)
+else:
+    print("empty")
+class Node:
+    val: int
+    def __init__(self, val: int):
+        self.val = val
+def pick(ns: list[Node], v: int) -> int:
+    best: Node | None = None
+    for n in ns:
+        if n.val == v:
+            best = n
+            break
+    else:
+        best = Node(-1)
+    return best.val
+print(pick([Node(1), Node(2)], 2), pick([], 2))
+def g(xs: list[int]) -> int:
+    t = 0
+    for x in xs:
+        if x > 2: break
+    else: t = 5
+    # after
+    return t
+for x in [1]:
+    pass
+
+# comment
+
+
+else:
+    print(g([1]), g([3]))
+while False:
+    pass
+else:
+    print("w")

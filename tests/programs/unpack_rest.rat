@@ -1,0 +1,52 @@
+first, *rest = [1, 2, 3]
+print(first, rest)
+*init, last = [1, 2, 3]
+print(init, last)
+a, *mid, z = "hello"
+print(a, mid, z)
+a1, b1, *c1 = (1, 2)
+print(a1, b1, c1)
+x, = (5,)
+print(x)
+
+def head() -> int:
+    return first + len(rest)
+print(head())
+
+def f(xs: list[int]) -> str:
+    try:
+        p, *q, r = xs
+        return f"{p} {q} {r}"
+    except ValueError as e:
+        return str(e)
+print(f([1, 2]), f([1]), f([]), f([1, 2, 3, 4]))
+for h, *t in [[1, 2, 3], [4]]:
+    print(h, t)
+for i, (k, v) in enumerate({"a": 1, "b": 2}.items()):
+    print(i, k, v)
+for (p1, q1), r1 in [((1, 2), 3)]:
+    print(p1, q1, r1)
+for i, (k, (v, w)) in enumerate([("x", (3, True))]):
+    print(i, k, v, w)
+for (m1, n1) in [(1, 2)]:
+    print(m1 + n1)
+for i, (h, *t) in enumerate([[1, 2], [3, 4, 5]]):
+    print(i, h, t)
+print([i + v for i, (k, v) in enumerate([("a", 1), ("b", 2)])])
+print({k: i * v for i, (k, v) in enumerate([("a", 1), ("b", 2)]) if v > 1 if i > 0})
+u = w1, *y1 = [1, 2]
+print(u, w1, y1)
+s, *q = {3, 1, 2}
+print(s, q)
+class P:
+    x: list[int]
+    y: int
+    def __init__(self):
+        self.y, *self.x = [1, 2, 3]
+p = P()
+print(p.x, p.y)
+xs = [0, 0, 0]
+xs[0], *more = [9, 8, 7]
+print(xs, more)
+n, (l, k1) = 1, (2, 3)
+print(n, l, k1)

@@ -1,5 +1,6 @@
 use crate::ast::*;
 use crate::diagnostics::{Diagnostic, Span};
+use crate::parser::is_loop_else;
 use std::collections::{HashMap, HashSet};
 
 /// Where a variable got a value that not every path to here gives it.
@@ -31,6 +32,8 @@ impl Flow {
 struct Jumps {
     breaks: Vec<Flow>,
     continues: Vec<Flow>,
+    /// How the last loop directly in this block ended: by itself, and at each `break`.
+    last_loop: Option<(Flow, Vec<Flow>)>,
 }
 
 /// Reports variables that might be read before they are set. Returns whether the end of `body`
@@ -288,6 +291,15 @@ fn check_stmt(
             if branches.len() == 1 && else_body.is_none() && is_name_main_guard(&branches[0].0) {
                 return check_block(&branches[0].1, flow, maybe, diags, jumps);
             }
+            if is_loop_else(&branches[0].0) {
+                if let Some((done, mut flows)) = jumps.last_loop.take() {
+                    let body = &branches[0].1;
+                    flows.push(check_block(body, done, maybe, diags, jumps));
+                    let after = Flow::join(flows, flow.assigned);
+                    note_maybe(body, &after.assigned, "a loop", maybe);
+                    return after;
+                }
+            }
             let mut flows = Vec::new();
             for (cond, b) in branches {
                 check_expr(cond, &flow.assigned, maybe, diags);
@@ -306,7 +318,10 @@ fn check_stmt(
             check_expr(cond, &flow.assigned, maybe, diags);
             let mut inner = Jumps::default();
             check_block(body, flow.clone(), maybe, diags, &mut inner);
-            let after = if matches!(cond.kind, ExprKind::Bool(true)) {
+            let endless = matches!(cond.kind, ExprKind::Bool(true));
+            let done = Flow { reachable: !endless, ..flow.clone() };
+            jumps.last_loop = Some((done, inner.breaks.clone()));
+            let after = if endless {
                 Flow::join(inner.breaks, flow.assigned)
             } else {
                 flow
@@ -320,15 +335,18 @@ fn check_stmt(
             collect_for_target(target, &mut start.assigned);
             let mut inner = Jumps::default();
             let end = check_block(body, start, maybe, diags, &mut inner);
+            let mut done = flow.clone();
             let after = if is_never_empty(iter) {
                 let mut ends = vec![end];
-                ends.extend(inner.breaks);
                 ends.extend(inner.continues);
+                done = Flow::join(ends.clone(), flow.assigned.clone());
+                ends.extend(inner.breaks.clone());
                 let returns = !ends.iter().any(|f| f.reachable);
                 Flow { reachable: !returns, ..Flow::join(ends, flow.assigned) }
             } else {
                 flow
             };
+            jumps.last_loop = Some((done, inner.breaks));
             let mut names = Names::new();
             collect_for_target(target, &mut names);
             note_names(names, &after.assigned, "a loop", maybe);

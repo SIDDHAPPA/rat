@@ -411,6 +411,16 @@ pub enum ExprKind {
     },
 }
 
+impl Expr {
+    /// The item of a comprehension. With more than one `for`, `elt` is a generator with the others.
+    pub fn innermost(&self) -> &Expr {
+        match &self.kind {
+            ExprKind::Generator { elt, .. } => elt.innermost(),
+            _ => self,
+        }
+    }
+}
+
 pub fn is_name_main_guard(expr: &Expr) -> bool {
     if let ExprKind::Compare { left, ops } = &expr.kind {
         if ops.len() == 1 && ops[0].0 == CmpOp::Eq {

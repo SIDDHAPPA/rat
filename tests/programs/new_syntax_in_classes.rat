@@ -1,0 +1,83 @@
+class T:
+    v: int
+    kids: list[T]
+    def __init__(self, v: int, kids: list[T]):
+        self.v = v
+        self.kids = kids
+    def all(self) -> list[int]:
+        return [self.v] + [x for k in self.kids for x in k.all()]
+    def find(self, v: int) -> T | None:
+        for k in self.kids:
+            if k.v == v:
+                out = k
+                break
+        else:
+            return None
+        return out
+def split(xs: list[int]) -> tuple[int, list[int]]:
+    h, *t = xs
+    return h, t
+def grow(ts: list[T]) -> list[T]:
+    a, *b = ts
+    a.v += 100
+    b[0].v += 1
+    return [a] + b
+t = T(1, [T(2, [T(3, [])]), T(4, [])])
+print(t.all())
+f = t.find(4)
+print(f.v if f is not None else 0, t.find(9) is None)
+print(split([1, 2, 3]))
+g = grow(t.kids)
+print([x.v for x in g])
+def raises(rows: list[list[int]]) -> int:
+    n = 0
+    for r in rows:
+        try:
+            for i, (a, *b) in enumerate([r]):
+                n += a // len(b)
+        except ZeroDivisionError:
+            n += 100
+            continue
+        except ValueError as e:
+            print(e)
+            break
+        finally:
+            n += 1
+    else:
+        n += 1000
+    return n
+print(raises([[4, 1], [1]]), raises([[1, 1], [], [1]]))
+def big(xs: list[int]) -> str:
+    for x in xs:
+        if x < 0:
+            break
+    else:
+        return "ok"
+    raise ValueError("neg")
+print(big([1]))
+try:
+    big([-1])
+except ValueError as e:
+    print("caught", e)
+acts = [lambda x: x + n for n in range(2) for m in range(2)]
+print([a(10) for a in acts])
+def split_any[A](xs: list[A]) -> tuple[A, list[A]]:
+    h, *t = xs
+    return h, t
+def fmt[A](x: A) -> str:
+    return f"{x:>5}"
+async def work(n: int) -> int:
+    for i in range(n):
+        if i == 3:
+            break
+        sleep_ms(1)
+    else:
+        return -1
+    return n
+async def main():
+    a = await work(2)
+    b = await work(5)
+    print(a, b)
+await main()
+print(split_any([1, 2, 3]), split_any(["a"]))
+print(fmt(1), fmt("a"))

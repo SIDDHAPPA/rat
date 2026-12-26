@@ -21,6 +21,7 @@ const FN_PREFIX: &str = "__rat_const_";
 const PURE_BUILTINS: &[&str] = &[
     "len", "range", "str", "int", "float", "bool", "abs", "min", "max", "sum", "any", "all",
     "sorted", "reversed", "enumerate", "zip", "list", "set", "dict", "hashdict", "round",
+    "repr", "divmod",
 ];
 
 #[derive(Clone)]

@@ -1,3 +1,4 @@
+use crate::format_spec::FormatSpec;
 use crate::ast::*;
 use crate::check::builtins::is_mutating_builtin_method;
 use crate::check::{AttrKind, CallKind, FormatPart, ParamMode};
@@ -985,7 +986,7 @@ impl<'a> Codegen<'a> {
                     Type::List(t) => Some(t.as_ref()),
                     _ => None,
                 };
-                let looping = self.emit_comp_loop(target, iter, cond.as_deref(), ctx, |cg| {
+                let looping = self.emit_comp_loop(elt, target, iter, cond.as_deref(), ctx, &mut |cg, elt| {
                     format!("{}.push({});", out, cg.emit_value_coerced(elt, want, ctx))
                 });
                 format!("{{ let mut {} = Vec::new(); {} {} }}", out, looping, out)
@@ -997,7 +998,7 @@ impl<'a> Codegen<'a> {
                 cond,
             } => {
                 let out = self.fresh_tmp();
-                let looping = self.emit_comp_loop(target, iter, cond.as_deref(), ctx, |cg| {
+                let looping = self.emit_comp_loop(elt, target, iter, cond.as_deref(), ctx, &mut |cg, elt| {
                     format!("{}.insert({});", out, cg.emit_expr_val(elt, ctx))
                 });
                 format!(
@@ -1016,7 +1017,7 @@ impl<'a> Codegen<'a> {
                     Type::Dict(k, v) | Type::HashDict(k, v) => [Some(k.as_ref()), Some(v.as_ref())],
                     _ => [None, None],
                 };
-                let looping = self.emit_comp_loop(target, iter, cond.as_deref(), ctx, |cg| {
+                let looping = self.emit_comp_loop(elt, target, iter, cond.as_deref(), ctx, &mut |cg, elt| {
                     let kv: Vec<String> = elt
                         .children()
                         .into_iter()
@@ -1054,11 +1055,12 @@ impl<'a> Codegen<'a> {
     /// The loop of a comprehension; `body` emits what happens for each item that is kept.
     fn emit_comp_loop(
         &mut self,
+        elt: &Expr,
         target: &ForTarget,
         iter: &Expr,
         cond: Option<&Expr>,
         ctx: &FnCtx,
-        body: impl FnOnce(&mut Self) -> String,
+        body: &mut dyn FnMut(&mut Self, &Expr) -> String,
     ) -> String {
         let items = self.emit_for_iter(iter, ctx);
         let item = self.fresh_tmp();
@@ -1082,7 +1084,13 @@ impl<'a> Codegen<'a> {
             }
         }
         let cond = cond.map(|c| self.emit_truthy(c, ctx));
-        let body = body(self);
+        let body = match &elt.kind {
+            // The other `for`s.
+            ExprKind::Generator { elt, target, iter, cond } => {
+                self.emit_comp_loop(elt, target, iter, cond.as_deref(), ctx, body)
+            }
+            _ => body(self, elt),
+        };
         match cond {
             Some(c) => format!("for {} in {} {{ {}if {} {{ {} }} }}", item, items, assign, c, body),
             None => format!("for {} in {} {{ {}{} }}", item, items, assign, body),
@@ -1091,21 +1099,14 @@ impl<'a> Codegen<'a> {
 
     fn emit_fstring_expr(&mut self, expr: &Expr, spec: Option<&str>, ctx: &FnCtx) -> String {
         let r = self.emit_ref(expr, ctx);
-        Self::format_ref(&r, spec.unwrap_or(""))
+        Self::format_ref(&r, spec.unwrap_or(""), &self.node_type(expr))
     }
 
-    /// The text of the value behind the reference `r`.
-    fn format_ref(r: &str, spec: &str) -> String {
-        if let Some(digits) = spec.strip_prefix('.').and_then(|s| s.strip_suffix('f')) {
-            let prec: usize = digits.parse().unwrap_or(2);
-            return format!("rat_fixed((*({})) as f64, {})", r, prec);
-        }
-        match spec.chars().next() {
-            Some(align @ ('>' | '<' | '^')) => {
-                let width: usize = spec[1..].parse().unwrap_or(0);
-                format!("rat_format_value(({}).rat_str(), {:?}, {})", r, align, width)
-            }
-            _ => format!("({}).rat_str()", r),
+    /// The text of the value of type `ty` behind the reference `r`.
+    fn format_ref(r: &str, spec: &str, ty: &Type) -> String {
+        match FormatSpec::parse(spec).filter(|_| !spec.is_empty()).and_then(|f| f.resolve(ty).ok()) {
+            Some(f) => f.emit(r, ty),
+            None => format!("({}).rat_str()", r),
         }
     }
 
@@ -1128,7 +1129,9 @@ impl<'a> Codegen<'a> {
         for p in self.typed.formats.get(&call_id).into_iter().flatten() {
             pieces.push(match p {
                 FormatPart::Text(t) => format!("String::from({:?})", t),
-                FormatPart::Arg(i, spec) => Self::format_ref(&refs[*i], spec),
+                FormatPart::Arg(i, spec) => {
+                    Self::format_ref(&refs[*i], spec, &self.node_type(&args[*i].value))
+                }
             });
         }
         out.push_str(&format!("[{}].concat() }}", pieces.join(", ")));
@@ -1993,7 +1996,7 @@ impl<'a> Codegen<'a> {
                         Some(CallKind::Builtin(b)) => matches!(
                             b.as_str(),
                             "len" | "str" | "int" | "float" | "bool" | "abs" | "min" | "max"
-                                | "sum" | "sorted" | "round" | "range"
+                                | "sum" | "sorted" | "round" | "range" | "repr" | "divmod"
                         ),
                         Some(k) => also(k, callee),
                         None => false,
@@ -2488,7 +2491,7 @@ impl<'a> Codegen<'a> {
                 }
                 "clear" => format!("({}).clear()", self.emit_mut_ref(recv, ctx)),
                 "copy" => format!("({}).clone()", self.emit_ref(recv, ctx)),
-                "index" => {
+                "index" | "count" => {
                     let r = self.emit_ref(recv, ctx);
                     let v = &args[0].value;
                     let item = match &rt {
@@ -2497,6 +2500,9 @@ impl<'a> Codegen<'a> {
                         }
                         _ => self.emit_ref(v, ctx),
                     };
+                    if method == "count" {
+                        return format!("rat_list_count({}, {})", r, item);
+                    }
                     self.emit_checked(call_id, "rat_list_index", &format!("{}, {}", r, item))
                 }
                 "remove" => {
@@ -2507,6 +2513,7 @@ impl<'a> Codegen<'a> {
             },
             Type::Str => match method {
                 "upper" => format!("({}).to_uppercase()", self.emit_ref(recv, ctx)),
+                "title" => format!("rat_str_title({})", self.emit_ref(recv, ctx)),
                 "lower" => format!("({}).to_lowercase()", self.emit_ref(recv, ctx)),
                 "strip" => format!("({}).trim().to_string()", self.emit_ref(recv, ctx)),
                 "lstrip" => format!("({}).trim_start().to_string()", self.emit_ref(recv, ctx)),
@@ -2839,6 +2846,18 @@ impl<'a> Codegen<'a> {
                 Some(a) => self.emit_truthy(&a.value, ctx),
                 None => "false".to_string(),
             },
+            "repr" => format!("({}).rat_repr()", self.emit_ref(&args[0].value, ctx)),
+            "divmod" => {
+                let is_float = matches!(result, Type::Tuple(ts) if ts.contains(&Type::Float));
+                let (target, function) = if is_float {
+                    (Type::Float, "rat_divmod_f")
+                } else {
+                    (Type::Int, "rat_divmod")
+                };
+                let numbers: Vec<_> =
+                    args.iter().map(|a| self.emit_number(&a.value, &target, ctx)).collect();
+                self.emit_checked(call_id, function, &numbers.join(", "))
+            }
             "abs" => {
                 let target = if *result == Type::Float { Type::Float } else { Type::Int };
                 format!("({}).abs()", self.emit_number(&args[0].value, &target, ctx))
@@ -2909,7 +2928,7 @@ impl<'a> Codegen<'a> {
                 {
                     // Stops at the first item that decides the answer, like Python.
                     let label = self.fresh_tmp();
-                    let looping = self.emit_comp_loop(target, iter, cond.as_deref(), ctx, |cg| {
+                    let looping = self.emit_comp_loop(elt, target, iter, cond.as_deref(), ctx, &mut |cg, elt| {
                         let t = cg.emit_truthy(elt, ctx);
                         format!("if {}({}) {{ break '{} {}; }}", not, t, label, is_any)
                     });
