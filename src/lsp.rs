@@ -685,9 +685,8 @@ fn find_in_stmt(stmt: &Stmt, offset: usize) -> Option<&Expr> {
         StmtKind::Assign { target, value, .. } | StmtKind::AugAssign { target, value, .. } => {
             find_expr_at(value, offset).or_else(|| find_expr_at(target, offset))
         }
-        StmtKind::Expr(e) | StmtKind::Return(Some(e)) | StmtKind::Raise(Some(e)) => {
-            find_expr_at(e, offset)
-        }
+        StmtKind::Expr(e) | StmtKind::Return(Some(e)) => find_expr_at(e, offset),
+        StmtKind::Raise(e, cause) => e.iter().chain(cause).find_map(|e| find_expr_at(e, offset)),
         StmtKind::Assert { cond, msg } => find_expr_at(cond, offset)
             .or_else(|| msg.as_ref().and_then(|m| find_expr_at(m, offset))),
         StmtKind::If {
@@ -729,7 +728,6 @@ fn find_in_stmt(stmt: &Stmt, offset: usize) -> Option<&Expr> {
             })
         }),
         StmtKind::Return(None)
-        | StmtKind::Raise(None)
         | StmtKind::Break
         | StmtKind::Continue
         | StmtKind::Pass => None,

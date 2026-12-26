@@ -1,0 +1,22 @@
+x = 7
+x **= 2
+print(x)
+y = 2.0
+y **= 3
+y **= 0.5
+print(round(y, 6))
+xs = [2, 3]
+xs[1] **= 4
+d = {"a": 3}
+d["a"] **= 2
+print(xs, d)
+class A:
+    n: int = 2
+a = A()
+a.n **= 5
+a.n <<= 2
+print(a.n)
+def sq(n: int) -> int:
+    n **= 2
+    return n
+print(sq(9), 2 ** 3 ** 2)

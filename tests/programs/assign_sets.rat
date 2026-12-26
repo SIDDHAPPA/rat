@@ -1,0 +1,61 @@
+a = {1, 2, 3}
+b = {3, 4}
+a |= b
+print(a, b)
+a -= {1}
+print(a)
+a &= {2, 3, 9}
+print(a)
+a ^= {3, 7}
+print(a)
+a |= a
+a ^= a
+print(len(a))
+def add(s: set[int], n: int) -> None:
+    s |= {n}
+def drop(s: set[int]) -> None:
+    s -= {1}
+    s ^= {50}
+    s &= {50, 9}
+t = {1}
+add(t, 9)
+print(t)
+drop(t)
+print(t)
+class H:
+    seen: set[str]
+    def __init__(self):
+        self.seen = set()
+    def add(self, x: str) -> set[str]:
+        self.seen |= {x}
+        return {x + x}
+    def both(self) -> None:
+        self.seen |= self.add("q")
+h = H()
+h.add("a")
+h.add("b")
+h.both()
+print(sorted(h.seen))
+g = [{1}, {2}]
+g[0] |= {5}
+m = {"k": {1}}
+m["k"] |= {2}
+print(g, m)
+def grow(a: set[int], b: set[int]) -> None:
+    a |= b
+    b &= {2}
+u = {1}
+w = {2, 3}
+grow(u, w)
+print(u, w)
+class Bag:
+    s: set[int]
+    def __init__(self, s: set[int]):
+        self.s = s
+    def merge(self, o: Bag) -> None:
+        self.s |= o.s
+        o.s -= self.s
+p = Bag({1})
+q = Bag({5})
+p.merge(q)
+print(p.s, q.s)

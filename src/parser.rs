@@ -149,7 +149,13 @@ impl Parser {
                 self.advance();
                 Ok((name, tok.span))
             }
-            _ => Err(Diagnostic::new(format!("expected {}", what), tok.span)),
+            _ => {
+                let error = Diagnostic::new(format!("expected {}", what), tok.span);
+                Err(match crate::lexer::keyword_text(&tok.kind) {
+                    Some(word) => error.with_help(format!("`{}` is a reserved word; pick another name", word)),
+                    None => error,
+                })
+            }
         }
     }
 
@@ -1058,6 +1064,12 @@ impl Parser {
                     | TokenKind::SlashEq
                     | TokenKind::SlashSlashEq
                     | TokenKind::PercentEq
+                    | TokenKind::StarStarEq
+                    | TokenKind::PipeEq
+                    | TokenKind::AmpEq
+                    | TokenKind::CaretEq
+                    | TokenKind::ShlEq
+                    | TokenKind::ShrEq
                     | TokenKind::Newline
                     | TokenKind::Semicolon
                     | TokenKind::Eof
@@ -1221,6 +1233,7 @@ impl Parser {
                     span: tok.span,
                 })
             }
+            TokenKind::MinInt => Err(Diagnostic::new(crate::lexer::INT_TOO_LARGE, tok.span)),
             TokenKind::Float(v) => {
                 self.advance();
                 Ok(Pattern {
@@ -1244,6 +1257,11 @@ impl Parser {
                     TokenKind::Int(v) => Ok(Pattern {
                         id: self.fresh_id(),
                         kind: PatternKind::Int(v.wrapping_neg()),
+                        span: tok.span.merge(nt.span),
+                    }),
+                    TokenKind::MinInt => Ok(Pattern {
+                        id: self.fresh_id(),
+                        kind: PatternKind::Int(i64::MIN),
                         span: tok.span.merge(nt.span),
                     }),
                     TokenKind::Float(v) => Ok(Pattern {
@@ -1839,16 +1857,24 @@ impl Parser {
                     self.expect_stmt_end()?;
                     return Ok(Stmt {
                         id: self.fresh_id(),
-                        kind: StmtKind::Raise(None),
+                        kind: StmtKind::Raise(None, None),
                         span: tok.span,
                     });
                 }
                 let val = self.parse_expr()?;
-                let span = tok.span.merge(val.span);
+                let mut span = tok.span.merge(val.span);
+                let cause = if matches!(self.peek_kind(), TokenKind::From) {
+                    self.advance();
+                    let cause = self.parse_expr()?;
+                    span = span.merge(cause.span);
+                    Some(cause)
+                } else {
+                    None
+                };
                 self.expect_stmt_end()?;
                 Ok(Stmt {
                     id: self.fresh_id(),
-                    kind: StmtKind::Raise(Some(val)),
+                    kind: StmtKind::Raise(Some(val), cause),
                     span,
                 })
             }
@@ -1997,6 +2023,12 @@ impl Parser {
                     TokenKind::SlashEq => Some(AugOp::Div),
                     TokenKind::SlashSlashEq => Some(AugOp::FloorDiv),
                     TokenKind::PercentEq => Some(AugOp::Mod),
+                    TokenKind::StarStarEq => Some(AugOp::Pow),
+                    TokenKind::PipeEq => Some(AugOp::BitOr),
+                    TokenKind::CaretEq => Some(AugOp::BitXor),
+                    TokenKind::AmpEq => Some(AugOp::BitAnd),
+                    TokenKind::ShlEq => Some(AugOp::Shl),
+                    TokenKind::ShrEq => Some(AugOp::Shr),
                     _ => None,
                 };
                 if let Some(op) = aug_op {
@@ -2580,6 +2612,18 @@ impl Parser {
         };
         if let Some(op) = op {
             let tok = self.advance();
+            // `-x ** 2` is `-(x ** 2)`, so there the number stands for itself.
+            if op == UnaryOp::Neg
+                && matches!(self.peek_kind(), TokenKind::MinInt)
+                && !matches!(self.peek_at(1), Some(TokenKind::StarStar))
+            {
+                let number = self.advance();
+                return Ok(Expr {
+                    id: self.fresh_id(),
+                    kind: ExprKind::Int(i64::MIN),
+                    span: tok.span.merge(number.span),
+                });
+            }
             let expr = self.parse_unary()?;
             let span = tok.span.merge(expr.span);
             Ok(Expr {
@@ -2784,6 +2828,7 @@ impl Parser {
                     span: tok.span,
                 })
             }
+            TokenKind::MinInt => Err(Diagnostic::new(crate::lexer::INT_TOO_LARGE, tok.span)),
             TokenKind::Float(v) => {
                 self.advance();
                 Ok(Expr {

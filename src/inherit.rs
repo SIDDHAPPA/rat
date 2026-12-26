@@ -264,8 +264,9 @@ fn check_no_super_in_stmts(stmts: &[Stmt], diags: &mut Vec<Diagnostic>) {
                 check_no_super_in_expr(target, diags);
                 check_no_super_in_expr(value, diags);
             }
-            StmtKind::Expr(e) | StmtKind::Return(Some(e)) | StmtKind::Raise(Some(e)) => {
-                check_no_super_in_expr(e, diags);
+            StmtKind::Expr(e) | StmtKind::Return(Some(e)) => check_no_super_in_expr(e, diags),
+            StmtKind::Raise(e, cause) => {
+                e.iter().chain(cause).for_each(|e| check_no_super_in_expr(e, diags));
             }
             StmtKind::Assert { cond, msg } => {
                 check_no_super_in_expr(cond, diags);
@@ -450,8 +451,13 @@ fn rewrite_super_in_stmts(
                 rewrite_super_in_expr(target, parent_name, parent_methods, needed, needed_set, diags);
                 rewrite_super_in_expr(value, parent_name, parent_methods, needed, needed_set, diags);
             }
-            StmtKind::Expr(e) | StmtKind::Return(Some(e)) | StmtKind::Raise(Some(e)) => {
+            StmtKind::Expr(e) | StmtKind::Return(Some(e)) => {
                 rewrite_super_in_expr(e, parent_name, parent_methods, needed, needed_set, diags);
+            }
+            StmtKind::Raise(e, cause) => {
+                for e in e.iter_mut().chain(cause) {
+                    rewrite_super_in_expr(e, parent_name, parent_methods, needed, needed_set, diags);
+                }
             }
             StmtKind::Assert { cond, msg } => {
                 rewrite_super_in_expr(cond, parent_name, parent_methods, needed, needed_set, diags);
@@ -726,8 +732,9 @@ fn clone_stmt_fresh(s: &Stmt, next_id: &mut u32) -> Stmt {
                 .as_ref()
                 .map(|b| b.iter().map(|st| clone_stmt_fresh(st, next_id)).collect()),
         },
-        StmtKind::Raise(opt) => {
-            StmtKind::Raise(opt.as_ref().map(|e| clone_expr_fresh(e, next_id)))
+        StmtKind::Raise(e, cause) => {
+            let e = e.as_ref().map(|e| clone_expr_fresh(e, next_id));
+            StmtKind::Raise(e, cause.as_ref().map(|c| clone_expr_fresh(c, next_id)))
         }
         StmtKind::Assert { cond, msg } => StmtKind::Assert {
             cond: clone_expr_fresh(cond, next_id),

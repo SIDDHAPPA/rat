@@ -159,6 +159,12 @@ impl<'a> Checker<'a> {
             AugOp::Div => ("__itruediv__", BinOp::Div),
             AugOp::FloorDiv => ("__ifloordiv__", BinOp::FloorDiv),
             AugOp::Mod => ("__imod__", BinOp::Mod),
+            AugOp::Pow => ("__ipow__", BinOp::Pow),
+            AugOp::BitOr => ("__ior__", BinOp::BitOr),
+            AugOp::BitXor => ("__ixor__", BinOp::BitXor),
+            AugOp::BitAnd => ("__iand__", BinOp::BitAnd),
+            AugOp::Shl => ("__ilshift__", BinOp::Shl),
+            AugOp::Shr => ("__irshift__", BinOp::Shr),
         };
         let (method, reflected) = crate::check::operator_methods(op).unwrap();
         let is_in_place = self.defines_method(target_ty, in_place);

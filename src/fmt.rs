@@ -172,7 +172,7 @@ fn ends_operand(k: &TokenKind) -> bool {
     use TokenKind::*;
     matches!(
         k,
-        Ident(_) | Int(_) | Float(_) | Str(_) | FString(_) | True | False | None | Ellipsis
+        Ident(_) | Int(_) | MinInt | Float(_) | Str(_) | FString(_) | True | False | None | Ellipsis
             | RParen | RBracket | RBrace
     )
 }

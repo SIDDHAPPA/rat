@@ -1,0 +1,59 @@
+def a(n: int) -> None:
+    try:
+        if n == 0:
+            raise KeyError("k")
+        raise ValueError("v")
+    except KeyError as e:
+        raise ValueError("from k") from e
+    except ValueError as err:
+        raise RuntimeError(f"rt {err}") from None
+for i in range(2):
+    try:
+        a(i)
+    except ValueError as e:
+        print("V", e)
+    except RuntimeError as e:
+        print("R", e)
+class MyErr(Exception):
+    pass
+def t(s: str) -> str:
+    print("eval", s)
+    return s
+try:
+    raise MyErr(t("x")) from ValueError(t("y"))
+except MyErr as e:
+    print(e)
+try:
+    raise MyErr from KeyError
+except MyErr as e:
+    print("m", str(e) == "")
+try:
+    try:
+        x = int("z")
+    except ValueError as first:
+        try:
+            raise KeyError("inner") from first
+        except KeyError as second:
+            raise MyErr("outer") from first
+except MyErr as e:
+    print(e)
+class P:
+    n: int = 0
+    def go(self) -> int:
+        try:
+            return int("q")
+        except ValueError as e:
+            self.n += 1
+            raise RuntimeError("bad") from e
+class Q(P):
+    def go(self) -> int:
+        try:
+            return super().go()
+        except RuntimeError as e:
+            raise ValueError("q") from e
+for p in [Q(), Q()]:
+    r = p
+    try:
+        r.go()
+    except ValueError as e:
+        print(e, r.n)

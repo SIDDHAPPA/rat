@@ -392,17 +392,17 @@ impl LostChanges<'_, '_> {
                     self.note_copies(target, from);
                 }
             }
-            StmtKind::AugAssign { target, value, .. } => {
+            StmtKind::AugAssign { target, op, value } => {
                 self.expr(value);
-                let is_list = matches!(self.typed.node_types.get(&target.id), Some(Type::List(_)));
+                let ty = self.typed.node_types.get(&target.id);
+                let in_place = ty.is_some_and(|t| t.changes_in_place(*op));
                 match &target.kind {
-                    ExprKind::Name(n) if is_list => self.report(n, s.span),
+                    ExprKind::Name(n) if in_place => self.report(n, s.span),
                     _ => self.assign(target),
                 }
             }
-            StmtKind::Expr(e) | StmtKind::Return(Some(e)) | StmtKind::Raise(Some(e)) => {
-                self.expr(e)
-            }
+            StmtKind::Expr(e) | StmtKind::Return(Some(e)) => self.expr(e),
+            StmtKind::Raise(e, cause) => e.iter().chain(cause).for_each(|e| self.expr(e)),
             StmtKind::Assert { cond, msg } => {
                 self.expr(cond);
                 self.exprs(msg.as_ref());
@@ -465,7 +465,6 @@ impl LostChanges<'_, '_> {
                 self.copies = after;
             }
             StmtKind::Return(None)
-            | StmtKind::Raise(None)
             | StmtKind::Break
             | StmtKind::Continue
             | StmtKind::Pass => {}

@@ -1,0 +1,7 @@
+for n in [62, 63, 64, 100]:
+    try:
+        x = 1
+        x <<= n
+        print(x)
+    except OverflowError as e:
+        print(n, e)

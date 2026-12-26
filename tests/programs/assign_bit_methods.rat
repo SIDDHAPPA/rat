@@ -1,0 +1,27 @@
+class V:
+    x: int
+    def __init__(self, x: int):
+        self.x = x
+    def __ior__(self, o: V) -> V:
+        self.x |= o.x
+        return self
+    def __pow__(self, k: int) -> V:
+        return V(self.x ** k)
+    def __ilshift__(self, k: int) -> V:
+        self.x <<= k
+        return self
+    def __and__(self, o: V) -> V:
+        return V(self.x & o.x)
+def ch(v: V) -> None:
+    v |= V(64)
+a = V(5)
+a |= V(2)
+print(a.x)
+a **= 2
+print(a.x)
+a <<= 1
+print(a.x)
+a &= V(6)
+print(a.x)
+ch(a)
+print(a.x)

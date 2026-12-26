@@ -1432,6 +1432,36 @@ fn rat_divmod_f_or(a: f64, b: f64) -> Result<(f64, f64), RatPayload> {
     Ok((if div - floor > 0.5 { floor + 1.0 } else { floor }, rest))
 }
 
+#[inline]
+fn rat_shl(a: i64, count: i64) -> i64 {
+    rat_ok(rat_shl_or(a, count))
+}
+
+#[inline]
+fn rat_shl_or(a: i64, count: i64) -> Result<i64, RatPayload> {
+    if count < 0 {
+        return Err(rat_payload("ValueError", "negative shift count".to_string()));
+    }
+    let shifted = a.wrapping_shl(count as u32);
+    if a == 0 || count < 64 && shifted >> count == a {
+        return Ok(if a == 0 { 0 } else { shifted });
+    }
+    Err(rat_payload("OverflowError", "integer overflow".to_string()))
+}
+
+#[inline]
+fn rat_shr(a: i64, count: i64) -> i64 {
+    rat_ok(rat_shr_or(a, count))
+}
+
+#[inline]
+fn rat_shr_or(a: i64, count: i64) -> Result<i64, RatPayload> {
+    if count < 0 {
+        return Err(rat_payload("ValueError", "negative shift count".to_string()));
+    }
+    Ok(a >> count.min(63))
+}
+
 fn rat_ipow(base: i64, exp: i64) -> i64 {
     rat_ok(rat_ipow_or(base, exp))
 }

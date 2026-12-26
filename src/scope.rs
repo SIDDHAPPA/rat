@@ -150,7 +150,8 @@ impl Renamer {
                 self.expr(value);
             }
             StmtKind::Expr(e) => self.expr(e),
-            StmtKind::Return(e) | StmtKind::Raise(e) => e.iter_mut().for_each(|e| self.expr(e)),
+            StmtKind::Return(e) => e.iter_mut().for_each(|e| self.expr(e)),
+            StmtKind::Raise(e, cause) => e.iter_mut().chain(cause).for_each(|e| self.expr(e)),
             StmtKind::If {
                 branches,
                 else_body,

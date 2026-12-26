@@ -136,6 +136,74 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Checks the `X` of `raise X`: an exception class, with or without a message.
+    fn check_raised(&mut self, e: &Expr) {
+        match &e.kind {
+            ExprKind::Name(n) if self.is_exception_class(n) => {}
+            ExprKind::Call { callee, args } => {
+                if let ExprKind::Name(n) = &callee.kind {
+                    if self.is_exception_class(n) {
+                        if args.len() > 1 {
+                            self.diags.push(Diagnostic::new(
+                                format!("`{}` takes at most 1 message argument", n),
+                                e.span,
+                            ));
+                        }
+                        if let Some(a) = args.first() {
+                            if let Some(kw) = &a.name {
+                                self.push_no_keyword(n, kw, a.span);
+                            }
+                            let mt = self.check_expr(&a.value, Some(&Type::Str), false);
+                            let rmt = self.store.deep_resolve(&mt);
+                            if rmt != Type::Str && rmt != Type::Unknown {
+                                self.diags.push(Diagnostic::new(
+                                    "exception message must be a `str`",
+                                    a.span,
+                                ));
+                            }
+                        }
+                    } else {
+                        self.diags.push(Diagnostic::new(
+                            "can only raise exception classes",
+                            e.span,
+                        ));
+                    }
+                } else {
+                    self.diags.push(Diagnostic::new(
+                        "can only raise exception classes",
+                        e.span,
+                    ));
+                }
+            }
+            _ => {
+                self.diags.push(Diagnostic::new(
+                    "can only raise exception classes",
+                    e.span,
+                ));
+            }
+        }
+    }
+
+    /// Checks the `X` of `raise ... from X`.
+    fn check_cause(&mut self, cause: &Expr) {
+        let is_class = |e: &Expr| matches!(&e.kind, ExprKind::Name(n) if self.is_exception_class(n));
+        match &cause.kind {
+            ExprKind::None => {}
+            ExprKind::Call { callee, .. } if is_class(callee) => self.check_raised(cause),
+            _ if is_class(cause) => {}
+            _ => {
+                let ty = self.check_expr(cause, None, false);
+                let ty = self.store.deep_resolve(&ty);
+                if !matches!(ty, Type::Exception | Type::Unknown) {
+                    self.diags.push(
+                        Diagnostic::new("the cause after `from` must be an exception or `None`", cause.span)
+                            .with_help("use the name after `as`: `except ValueError as e:`"),
+                    );
+                }
+            }
+        }
+    }
+
     pub(super) fn check_stmt(&mut self, stmt: &Stmt) {
         match &stmt.kind {
             StmtKind::Pass => {}
@@ -149,7 +217,7 @@ impl<'a> Checker<'a> {
                     l.continues.push(self.cur_narrowed.clone());
                 }
             }
-            StmtKind::Raise(opt) => {
+            StmtKind::Raise(opt, cause) => {
                 match opt {
                     None => {
                         if self.cur_except_depth == 0 {
@@ -159,50 +227,10 @@ impl<'a> Checker<'a> {
                             ));
                         }
                     }
-                    Some(e) => match &e.kind {
-                        ExprKind::Name(n) if self.is_exception_class(n) => {}
-                        ExprKind::Call { callee, args } => {
-                            if let ExprKind::Name(n) = &callee.kind {
-                                if self.is_exception_class(n) {
-                                    if args.len() > 1 {
-                                        self.diags.push(Diagnostic::new(
-                                            format!("`{}` takes at most 1 message argument", n),
-                                            e.span,
-                                        ));
-                                    }
-                                    if let Some(a) = args.first() {
-                                        if let Some(kw) = &a.name {
-                                            self.push_no_keyword(n, kw, a.span);
-                                        }
-                                        let mt = self.check_expr(&a.value, Some(&Type::Str), false);
-                                        let rmt = self.store.deep_resolve(&mt);
-                                        if rmt != Type::Str && rmt != Type::Unknown {
-                                            self.diags.push(Diagnostic::new(
-                                                "exception message must be a `str`",
-                                                a.span,
-                                            ));
-                                        }
-                                    }
-                                } else {
-                                    self.diags.push(Diagnostic::new(
-                                        "can only raise exception classes",
-                                        e.span,
-                                    ));
-                                }
-                            } else {
-                                self.diags.push(Diagnostic::new(
-                                    "can only raise exception classes",
-                                    e.span,
-                                ));
-                            }
-                        }
-                        _ => {
-                            self.diags.push(Diagnostic::new(
-                                "can only raise exception classes",
-                                e.span,
-                            ));
-                        }
-                    },
+                    Some(e) => self.check_raised(e),
+                }
+                if let Some(cause) = cause {
+                    self.check_cause(cause);
                 }
             }
             StmtKind::Assert { cond, msg } => {
@@ -555,6 +583,16 @@ impl<'a> Checker<'a> {
                             ));
                         }
                     }
+                    (_, Type::Set(a), Type::Set(b))
+                        if matches!(op, AugOp::Sub | AugOp::BitOr | AugOp::BitXor | AugOp::BitAnd) =>
+                    {
+                        if self.store.unify(a, b).is_err() {
+                            self.diags.push(Diagnostic::new(
+                                format!("can't combine `{}` and `{}`", rt.display(), rv.display()),
+                                stmt.span,
+                            ));
+                        }
+                    }
                     (_, Type::Int, Type::Int) => {
                         if *op == AugOp::Div {
                             self.diags.push(Diagnostic::new(
@@ -563,7 +601,11 @@ impl<'a> Checker<'a> {
                             ));
                         }
                     }
-                    (_, Type::Float, Type::Int | Type::Float) => {}
+                    (
+                        AugOp::Add | AugOp::Sub | AugOp::Mul | AugOp::Div | AugOp::FloorDiv | AugOp::Mod | AugOp::Pow,
+                        Type::Float,
+                        Type::Int | Type::Float,
+                    ) => {}
                     _ => {
                         self.diags.push(Diagnostic::new(
                             format!(

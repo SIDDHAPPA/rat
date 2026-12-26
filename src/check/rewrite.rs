@@ -46,7 +46,8 @@ fn stmt(s: &mut Stmt, typed: &Typed) {
             expr(value, typed);
         }
         StmtKind::Expr(e) => expr(e, typed),
-        StmtKind::Return(e) | StmtKind::Raise(e) => e.iter_mut().for_each(|e| expr(e, typed)),
+        StmtKind::Return(e) => e.iter_mut().for_each(|e| expr(e, typed)),
+        StmtKind::Raise(e, cause) => e.iter_mut().chain(cause).for_each(|e| expr(e, typed)),
         StmtKind::If {
             branches,
             else_body,

@@ -1,0 +1,13 @@
+def use(n: int) -> int:
+    return n + 1
+use(1)
+print(use(1))
+class T:
+    use: int = 4
+    def use_it(self, use: int) -> int:
+        return use + self.use
+t = T()
+t.use = 7
+print(t.use, t.use_it(use=2))
+use_ = 1
+print([use(use_) for use_ in range(3)])

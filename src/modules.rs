@@ -659,22 +659,24 @@ fn rewrite_stmt(
         StmtKind::Expr(e) | StmtKind::Return(Some(e)) => {
             rewrite_expr(e, shadowed, own, from, aliases);
         }
-        StmtKind::Raise(Some(e)) => {
-            match &mut e.kind {
-                ExprKind::Name(n) => {
-                    *n = rewrite_type_name(n, own, from, aliases);
-                }
-                ExprKind::Call { callee, args } => {
-                    if let ExprKind::Name(n) = &mut callee.kind {
+        StmtKind::Raise(e, cause) => {
+            for e in e.iter_mut().chain(cause) {
+                match &mut e.kind {
+                    ExprKind::Name(n) => {
                         *n = rewrite_type_name(n, own, from, aliases);
-                    } else {
-                        rewrite_expr(callee, shadowed, own, from, aliases);
                     }
-                    for a in args {
-                        rewrite_expr(&mut a.value, shadowed, own, from, aliases);
+                    ExprKind::Call { callee, args } => {
+                        if let ExprKind::Name(n) = &mut callee.kind {
+                            *n = rewrite_type_name(n, own, from, aliases);
+                        } else {
+                            rewrite_expr(callee, shadowed, own, from, aliases);
+                        }
+                        for a in args {
+                            rewrite_expr(&mut a.value, shadowed, own, from, aliases);
+                        }
                     }
+                    _ => rewrite_expr(e, shadowed, own, from, aliases),
                 }
-                _ => rewrite_expr(e, shadowed, own, from, aliases),
             }
         }
         StmtKind::Assert { cond, msg } => {

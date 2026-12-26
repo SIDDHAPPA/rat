@@ -1,0 +1,12 @@
+use = 5
+use += 1
+print(use)
+use: int = 3
+if use in [3]:
+    print("in", use)
+for use in range(2):
+    print(use)
+d = {"use": use}
+print(d, use)
+f = lambda use: use * 2
+print(f(4))
