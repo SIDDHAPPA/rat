@@ -1,0 +1,7 @@
+def f() -> int:
+    def g() -> int:
+        return 1
+    def g() -> int:
+        return 2
+    return g()
+print(f())

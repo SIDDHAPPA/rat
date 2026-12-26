@@ -1,0 +1,15 @@
+def f() -> int:
+    def g() -> int:
+        return v
+    r = g()
+    v = 3
+    return r
+try:
+    print(f())
+except NameError as e:
+    print("E", e)
+def h() -> None:
+    def bad(n: int) -> int:
+        return [1][n]
+    bad(4)
+h()

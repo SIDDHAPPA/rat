@@ -1,0 +1,6 @@
+def f() -> int:
+    x = 1
+    def g(x: int) -> int:
+        nonlocal x
+        return x
+    return g(1)

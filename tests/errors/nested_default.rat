@@ -1,0 +1,5 @@
+def f(x: int) -> int:
+    def g(y: int = x) -> int:
+        return y
+    return g()
+print(f(1))

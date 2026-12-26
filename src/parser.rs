@@ -1,6 +1,7 @@
 use crate::ast::*;
 use crate::diagnostics::{Diagnostic, Span};
 use crate::lexer::{lex_fragment, FStringRawPart, Token, TokenKind};
+use crate::nest::flatten;
 
 struct Parser {
     tokens: Vec<Token>,
@@ -14,6 +15,13 @@ struct Parser {
     more_stmts: Vec<Stmt>,
     /// The `name` of each `*name` in the tuples of the current statement.
     starred: Vec<(NodeId, Span)>,
+    /// How many functions we are inside of.
+    fn_depth: usize,
+    /// Functions inside the one that is being parsed.
+    inner: crate::nest::Inner,
+    /// Those that got a place of their own.
+    moved_out: Vec<FnDef>,
+    class_type_params: Vec<TypeParam>,
 }
 
 /// Start of the name of the hidden variable that is True if no `break` ended a loop.
@@ -68,6 +76,10 @@ impl Parser {
             block_depth: 0,
             more_stmts: Vec::new(),
             starred: Vec::new(),
+            fn_depth: 0,
+            inner: Vec::new(),
+            moved_out: Vec::new(),
+            class_type_params: Vec::new(),
         }
     }
 
@@ -162,7 +174,6 @@ impl Parser {
     fn reserved_error(&self, tok: &Token) -> Option<Diagnostic> {
         let name = match tok.kind {
             TokenKind::Yield => "yield",
-            TokenKind::Nonlocal => "nonlocal",
             _ => return None,
         };
         Some(Diagnostic::new(
@@ -201,6 +212,7 @@ impl Parser {
             items.push(item);
             self.skip_newlines();
         }
+        items.extend(self.moved_out.drain(..).map(TopItem::Func));
         Ok(Program {
             items,
             next_id: self.next_id,
@@ -555,9 +567,11 @@ impl Parser {
             None
         };
         self.expect(&TokenKind::Colon, "`:`")?;
+        self.fn_depth += 1;
         let body = self.parse_suite()?;
+        self.fn_depth -= 1;
         let end_span = body.last().map(|s| s.span).unwrap_or(name_span);
-        Ok(FnDef {
+        let mut f = FnDef {
             id: self.fresh_id(),
             name,
             is_async,
@@ -567,13 +581,33 @@ impl Parser {
             body,
             span: def_tok.span.merge(end_span),
             name_span,
-        })
+            shares: Vec::new(),
+            needs: Vec::new(),
+            outer_type_params: Vec::new(),
+        };
+        if self.fn_depth == 0 {
+            self.moved_out.extend(flatten(&mut f, &mut self.inner, &self.class_type_params)?);
+        }
+        Ok(f)
     }
 
     fn parse_class_or_enum(&mut self) -> Result<TopItem, Diagnostic> {
         let cls_tok = self.expect(&TokenKind::Class, "`class`")?;
         let (name, name_span) = self.expect_ident("class name")?;
         let type_params = self.parse_type_params()?;
+        self.class_type_params = type_params.clone();
+        let item = self.parse_class_rest(cls_tok, name, name_span, type_params);
+        self.class_type_params.clear();
+        item
+    }
+
+    fn parse_class_rest(
+        &mut self,
+        cls_tok: Token,
+        name: String,
+        name_span: Span,
+        type_params: Vec<TypeParam>,
+    ) -> Result<TopItem, Diagnostic> {
         let base = if matches!(self.peek_kind(), TokenKind::LParen) {
             self.advance();
             if matches!(self.peek_kind(), TokenKind::RParen) {
@@ -983,10 +1017,16 @@ impl Parser {
             TokenKind::For => self.parse_for(),
             TokenKind::Try => self.parse_try(),
             TokenKind::With => self.parse_with(),
-            TokenKind::Def => Err(Diagnostic::new(
-                "nested `def` isn't supported in Rat yet",
-                self.peek().span,
-            )),
+            TokenKind::Def | TokenKind::Async => {
+                let f = self.parse_def()?;
+                let (id, span) = (self.fresh_id(), f.span);
+                match self.fn_depth {
+                    // In an `if` or a loop outside of functions, it can only use global variables.
+                    0 => self.moved_out.push(f),
+                    _ => self.inner.push((id, f)),
+                }
+                Ok(Stmt { id, kind: StmtKind::Pass, span })
+            }
             TokenKind::Class => Err(Diagnostic::new(
                 "nested `class` isn't supported in Rat yet",
                 self.peek().span,
@@ -1954,7 +1994,7 @@ impl Parser {
                     span: tok.span,
                 })
             }
-            TokenKind::Global => {
+            TokenKind::Global | TokenKind::Nonlocal => {
                 let tok = self.advance();
                 let mut names = vec![self.expect_ident("variable name")?];
                 while matches!(self.peek_kind(), TokenKind::Comma) {
@@ -1963,7 +2003,15 @@ impl Parser {
                 }
                 self.expect_stmt_end()?;
                 let span = names.iter().fold(tok.span, |s, (_, n)| s.merge(*n));
-                Ok(Stmt { id: self.fresh_id(), kind: StmtKind::Global(names), span })
+                let kind = match tok.kind {
+                    TokenKind::Nonlocal if self.fn_depth < 2 => {
+                        let msg = "`nonlocal` only works in a function inside another function";
+                        return Err(Diagnostic::new(msg, span));
+                    }
+                    TokenKind::Nonlocal => StmtKind::Nonlocal(names),
+                    _ => StmtKind::Global(names),
+                };
+                Ok(Stmt { id: self.fresh_id(), kind, span })
             }
             TokenKind::Pass | TokenKind::Ellipsis => {
                 let tok = self.advance();

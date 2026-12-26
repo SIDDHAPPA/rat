@@ -264,13 +264,14 @@ Uncaught exceptions print `RatError: Kind: message` followed by `  --> file:line
 - **`raise ... from e`:** works, but if the program ends with that exception, only the last one is shown, not its cause.
 - **Sorted dicts:** `dict` uses `BTreeMap`, so iteration order is sorted by key. Sets are sorted too. For large dicts, `hashdict` is much faster and keeps insertion order like Python. It is a type of its own: `hashdict(d)` and `dict(h)` convert. Dict keys and set items must be `int`, `str`, `bool`, or tuples of these.
 - **Modules:** imported `.rat` files may only contain `def`, `class`, `import` and constants (no top-level script statements).
+- **Functions inside functions:** they can read, change and return the variables around them, with `nonlocal` as in Python. Parameters need types, like everywhere else. A variable that both use takes a little longer to read and change. Two functions with the same name in one function are a compile error, and `super()` only works in the method itself.
 - **Global variables:** functions can read top-level variables, change them in place, and give them new values after `global x`, also from several tasks at once. A default value of a parameter can only use constants, and passing a global variable to a function that changes its parameter and also uses that variable by name is a compile error. Reading one that isn't set yet raises `NameError`.
 - **Truthiness in conditions only:** `if`/`while`/`not` and `and`/`or` inside conditions support truthiness (`0`, `""`, empty collections and `None` are false, also for a `T | None`); `x = a or b` outside conditions requires `bool` operands.
 - **Operators on classes:** `__iadd__` and the like must always end with `return self`. If only `__add__` is defined, `a += b` means `a = a + b`.
 - **`isinstance` works on variables:** `if isinstance(x, Dog):` lets you use `x` as a `Dog` until `x` is assigned again. For `self.pet` or `pets[0]`, store it in a variable first.
 - **`str.format` needs its text right before it:** `"{}".format(x)` works, `text.format(x)` is a compile error. It accepts the same format specs as f-strings.
 - **Generators only as an argument:** of `sum`, `min`, `max`, `any`, `all`, `sorted`, `list`, `set`, `join` and `extend`.
-- **Not yet supported:** `yield`, `nonlocal`, `async` methods in protocols, generic protocols, and inheritance with generic classes.
+- **Not yet supported:** `yield`, classes inside functions, `async` methods in protocols, generic protocols, and inheritance with generic classes.
 
 ## Examples
 

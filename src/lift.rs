@@ -126,6 +126,9 @@ impl Lifter<'_> {
         });
         me.name = SELF.to_string();
         rename_vars(&mut f.body, &HashMap::from([("self".to_string(), SELF.to_string())]));
+        for s in f.shares.iter_mut().filter(|s| s.param.as_deref() == Some("self")) {
+            s.param = Some(SELF.to_string());
+        }
         f.name = method_fn(class, &f.name);
         f.type_params.splice(0..0, type_params.iter().cloned());
         Some(f)

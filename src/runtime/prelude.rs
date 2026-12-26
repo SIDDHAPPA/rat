@@ -2592,12 +2592,22 @@ fn rat_gather_loop<R: Send + 'static>(tasks: Vec<RatTask<R>>) -> Vec<R> {
     results.into_iter().map(|o| o.unwrap()).collect()
 }
 
+thread_local! {
+    static RAT_THREAD_ID: std::thread::ThreadId = std::thread::current().id();
+}
+
+fn rat_thread_id() -> std::thread::ThreadId {
+    RAT_THREAD_ID.with(|id| *id)
+}
+
 /// A top-level variable that functions use. Reading it gives a snapshot, which stays the same
 /// when the variable changes.
 struct RatGlobal<T> {
     name: &'static str,
     state: std::sync::Mutex<RatGlobalState<T>>,
     given_back: std::sync::Condvar,
+    /// How many threads wait for `given_back`. Only changes while `state` is locked.
+    waiting: std::sync::atomic::AtomicUsize,
 }
 
 enum RatGlobalState<T> {
@@ -2619,6 +2629,7 @@ impl<T: Clone + Default> RatGlobal<T> {
             name,
             state: std::sync::Mutex::new(RatGlobalState::Unset),
             given_back: std::sync::Condvar::new(),
+            waiting: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -2626,11 +2637,13 @@ impl<T: Clone + Default> RatGlobal<T> {
     fn lock(&self) -> std::sync::MutexGuard<'_, RatGlobalState<T>> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         while let RatGlobalState::Taken(id) = &*state {
-            if *id == std::thread::current().id() {
+            if *id == rat_thread_id() {
                 drop(state);
                 rat_raise("RuntimeError", format!("`{}` is used while a call that changes it is running", self.name));
             }
+            self.waiting.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             state = self.given_back.wait(state).unwrap_or_else(|e| e.into_inner());
+            self.waiting.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
         }
         state
     }
@@ -2646,7 +2659,7 @@ impl<T: Clone + Default> RatGlobal<T> {
 
     fn take(&self, is_new: bool) -> RatGlobalMut<'_, T> {
         let mut state = self.lock();
-        let taken = RatGlobalState::Taken(std::thread::current().id());
+        let taken = RatGlobalState::Taken(rat_thread_id());
         match std::mem::replace(&mut *state, taken) {
             RatGlobalState::Set(v) => RatGlobalMut { global: self, value: Some(v) },
             _ if is_new => RatGlobalMut { global: self, value: Some(Default::default()) },
@@ -2685,8 +2698,45 @@ impl<T: Clone + Default> std::ops::DerefMut for RatGlobalMut<'_, T> {
 impl<T: Clone + Default> Drop for RatGlobalMut<'_, T> {
     fn drop(&mut self) {
         if let Some(v) = self.value.take() {
-            *self.global.state.lock().unwrap_or_else(|e| e.into_inner()) = RatGlobalState::Set(v);
-            self.global.given_back.notify_all();
+            let mut state = self.global.state.lock().unwrap_or_else(|e| e.into_inner());
+            *state = RatGlobalState::Set(v);
+            // Waking up threads takes time, also if there are none.
+            if self.global.waiting.load(std::sync::atomic::Ordering::Relaxed) > 0 {
+                drop(state);
+                self.global.given_back.notify_all();
+            }
+        }
+    }
+}
+
+/// Gives a parameter that inner functions changed back to the caller when the function ends.
+struct RatGiveBack<'a, T, G: Clone + Default> {
+    param: &'a mut T,
+    shared: std::sync::Arc<RatGlobal<G>>,
+    back: fn(G) -> T,
+}
+
+impl<'a, T: Default, G: Clone + Default> RatGiveBack<'a, T, G> {
+    fn new(param: &'a mut T, shared: std::sync::Arc<RatGlobal<G>>, there: fn(T) -> G, back: fn(G) -> T) -> Self {
+        *shared.slot() = there(std::mem::take(param));
+        RatGiveBack { param, shared, back }
+    }
+}
+
+impl<T, G: Clone + Default> Drop for RatGiveBack<'_, T, G> {
+    fn drop(&mut self) {
+        // An inner function that lives on still needs the value.
+        let is_last = std::sync::Arc::strong_count(&self.shared) == 1;
+        let mut state = self.shared.lock();
+        let value = match is_last {
+            true => std::mem::replace(&mut *state, RatGlobalState::Unset),
+            false => match &*state {
+                RatGlobalState::Set(v) => RatGlobalState::Set(v.clone()),
+                _ => RatGlobalState::Unset,
+            },
+        };
+        if let RatGlobalState::Set(v) = value {
+            *self.param = (self.back)(std::sync::Arc::unwrap_or_clone(v));
         }
     }
 }

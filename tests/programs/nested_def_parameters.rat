@@ -1,0 +1,120 @@
+def apply_all(xs: list[int], fs: list[Callable[[int], int]]) -> list[int]:
+    def one(x: int) -> int:
+        for f in fs:
+            x = f(x)
+        return x
+    return [one(x) for x in xs]
+print(apply_all([1, 2], [lambda v: v + 1, lambda v: v * v]))
+def nested_mut(d: dict[str, list[int]]) -> None:
+    def add(k: str, v: int) -> None:
+        if k not in d:
+            d[k] = []
+        d[k].append(v)
+    add("a", 1)
+    add("a", 2)
+    d["z"] = [0]
+d: dict[str, list[int]] = {}
+nested_mut(d)
+print(d)
+def ret_param(xs: list[int]) -> list[int]:
+    def f() -> None:
+        xs.append(1)
+    f()
+    return xs
+zs = [5]
+print(ret_param(zs), zs)
+print(ret_param([7]))
+def replaced(xs: list[int]) -> list[int]:
+    xs = sorted(xs)
+    def drop() -> None:
+        xs.pop()
+    drop()
+    return xs
+ys = [3, 1, 2]
+print(replaced(ys), ys)
+glob = 0
+def uses_global() -> int:
+    def bump() -> None:
+        global glob
+        glob += 1
+    bump()
+    bump()
+    return glob
+print(uses_global(), glob)
+def argmut() -> list[int]:
+    xs = [1]
+    def push(ys: list[int], v: int) -> None:
+        ys.append(v)
+    push(xs, 2)
+    push(xs, len(xs))
+    return xs
+print(argmut())
+def comp() -> list[int]:
+    n = 2
+    def f(n: int) -> int:
+        return n * 2
+    return [f(n) for n in range(3)] + [n]
+print(comp())
+def rec_outer(n: int) -> list[int]:
+    out = [n]
+    def add(v: int) -> None:
+        out.append(v)
+    if n > 0:
+        for v in rec_outer(n - 1):
+            add(v)
+    return out
+print(rec_outer(3))
+def tree(n: int) -> str:
+    lines: list[str] = []
+    def walk(depth: int, label: str) -> None:
+        lines.append("-" * depth + label)
+        if depth < n:
+            for c in "ab":
+                walk(depth + 1, label + c)
+    walk(0, "r")
+    return " ".join(lines)
+print(tree(2))
+def mutual(n: int) -> bool:
+    def even(k: int) -> bool:
+        return True if k == 0 else odd(k - 1)
+    def odd(k: int) -> bool:
+        return False if k == 0 else even(k - 1)
+    return even(n)
+print(mutual(10), mutual(7))
+def text(s: str) -> str:
+    pos = 0
+    def peek() -> str:
+        return s[pos] if pos < len(s) else ""
+    def number() -> int:
+        nonlocal pos
+        v = 0
+        while peek().isdigit():
+            v = v * 10 + int(peek())
+            pos += 1
+        return v
+    def expr() -> int:
+        nonlocal pos
+        v = term()
+        while peek() == "+" or peek() == "-":
+            op = peek()
+            pos += 1
+            w = term()
+            v = v + w if op == "+" else v - w
+        return v
+    def term() -> int:
+        nonlocal pos
+        v = atom()
+        while peek() == "*":
+            pos += 1
+            v *= atom()
+        return v
+    def atom() -> int:
+        nonlocal pos
+        if peek() == "(":
+            pos += 1
+            v = expr()
+            pos += 1
+            return v
+        return number()
+    return str(expr())
+print(text("2+3*(4-1)*2-5"))

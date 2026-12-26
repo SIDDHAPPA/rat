@@ -1,0 +1,12 @@
+class A:
+    n: int
+    def __init__(self):
+        self.n = 1
+    def run(self) -> int:
+        return self.n
+class B(A):
+    def run(self) -> int:
+        def g() -> int:
+            return super().run()
+        return g()
+print(B().run())

@@ -132,6 +132,19 @@ pub struct FnDef {
     pub body: Vec<Stmt>,
     pub span: Span,
     pub name_span: Span,
+    /// Variables that functions inside this one use too. `nest` fills in these last three.
+    pub shares: Vec<Shared>,
+    /// The shared variables of outer functions that this one needs.
+    pub needs: Vec<String>,
+    /// The type parameters of the functions and the class around this one.
+    pub outer_type_params: Vec<TypeParam>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shared {
+    pub name: String,
+    /// The parameter that it starts as, if any.
+    pub param: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -500,6 +513,27 @@ impl Stmt {
     }
 
     /// The expressions directly in this statement, not in its blocks.
+    pub fn own_exprs(&self) -> Vec<&Expr> {
+        match &self.kind {
+            StmtKind::Assign { target, value, .. } | StmtKind::AugAssign { target, value, .. } => {
+                vec![value, target]
+            }
+            StmtKind::Expr(e) => vec![e],
+            StmtKind::Return(e) => e.iter().collect(),
+            StmtKind::Raise(e, cause) => e.iter().chain(cause).collect(),
+            StmtKind::If { branches, .. } => branches.iter().map(|(c, _)| c).collect(),
+            StmtKind::While { cond, .. } => vec![cond],
+            StmtKind::For { iter, .. } => vec![iter],
+            StmtKind::Match { subject, arms } => {
+                std::iter::once(subject).chain(arms.iter().filter_map(|a| a.guard.as_ref())).collect()
+            }
+            StmtKind::With { ctx_expr, .. } => vec![ctx_expr],
+            StmtKind::Assert { cond, msg } => std::iter::once(cond).chain(msg).collect(),
+            StmtKind::Delete(targets) => targets.iter().collect(),
+            StmtKind::Try { .. } | StmtKind::Break | StmtKind::Continue | StmtKind::Pass | StmtKind::Global(_) | StmtKind::Nonlocal(_) => Vec::new(),
+        }
+    }
+    /// The expressions directly in this statement, not in its blocks.
     pub fn own_exprs_mut(&mut self) -> Vec<&mut Expr> {
         match &mut self.kind {
             StmtKind::Assign { target, value, .. } | StmtKind::AugAssign { target, value, .. } => {
@@ -679,6 +713,19 @@ pub fn rename_vars(stmts: &mut [Stmt], names: &HashMap<String, String>) {
                     names.remove(&p.name);
                 });
                 expr(body, &names);
+            }
+            ExprKind::ListComp { elt, target, iter, cond }
+            | ExprKind::SetComp { elt, target, iter, cond }
+            | ExprKind::DictComp { elt, target, iter, cond }
+            | ExprKind::Generator { elt, target, iter, cond } => {
+                expr(iter, names);
+                let mut names = names.clone();
+                match target {
+                    ForTarget::Name(n, _, _) => drop(names.remove(n)),
+                    ForTarget::Tuple(items) => items.iter().for_each(|(n, _, _)| drop(names.remove(n))),
+                }
+                cond.iter_mut().for_each(|c| expr(c, &names));
+                expr(elt, &names);
             }
             _ => e.children_mut().into_iter().for_each(|c| expr(c, names)),
         }

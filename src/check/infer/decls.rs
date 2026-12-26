@@ -647,6 +647,8 @@ impl<'a> Checker<'a> {
                             self_mut: false,
                             class_name: None,
                             extern_rust_path: Some(rust_path),
+                            needs: Vec::new(),
+                            outer_type_params: Vec::new(),
                         },
                     );
                     self.fn_state.insert(ef.name.clone(), VisitState::Done);
@@ -707,7 +709,7 @@ impl<'a> Checker<'a> {
         }
         let saved_tps = self.cur_type_params.clone();
         let saved_bounds = self.cur_type_param_bounds.clone();
-        for tp in &f.type_params {
+        for tp in f.outer_type_params.iter().chain(&f.type_params) {
             self.cur_type_params.insert(tp.name.clone());
             if let Some((b, _)) = &tp.bound {
                 self.cur_type_param_bounds.insert(tp.name.clone(), b.clone());
@@ -764,6 +766,8 @@ impl<'a> Checker<'a> {
                 self_mut: false,
                 class_name: class_name.map(|s| s.to_string()),
                 extern_rust_path: None,
+                needs: f.needs.clone(),
+                outer_type_params: f.outer_type_params.clone(),
             },
         );
         if let Some(i) = f.params.iter().position(Param::is_rest) {

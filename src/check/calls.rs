@@ -6,6 +6,7 @@ use crate::check::{is_read_only_method, CallInfo, CallKind, ParamMode, Typed, GL
 use crate::diagnostics::{Diagnostic, Span};
 use crate::parser::CHAIN_NAME;
 use crate::constants::{constant_of_fn, constant_read};
+use crate::nest::is_shared;
 use crate::scope::is_global;
 use crate::types::{unmangle_display, Type};
 use std::collections::{HashMap, HashSet};
@@ -514,7 +515,7 @@ pub fn check_mutation(program: &Program, typed: &Typed, diags: &mut Vec<Diagnost
                 diags.push(constant_changed(name, e.span));
             }
             for (name, _) in typed.lambda_captures.get(&e.id).into_iter().flatten() {
-                if mutated.contains(name) {
+                if mutated.contains(name) && !is_global(name) {
                     diags.push(
                         Diagnostic::new(
                             format!("`lambda` can't modify `{}` because it captures a copy", name),
@@ -770,6 +771,15 @@ pub fn check_shared_changes(program: &Program, typed: &Typed, diags: &mut Vec<Di
     if !typed.locals.contains_key(&GLOBALS_ID) {
         return;
     }
+    for (name, span) in &typed.unclear_params {
+        diags.push(
+            Diagnostic::new(
+                format!("the parameter `{}` is changed by a function inside this one, and also gets a new value", name),
+                *span,
+            )
+            .with_help("use another variable for the new value"),
+        );
+    }
     let fns = bodies(program, typed);
     let edges = call_graph(program, typed);
     let uses = |f: &FnDef, name: &str| {
@@ -821,12 +831,13 @@ pub fn check_shared_changes(program: &Program, typed: &Typed, diags: &mut Vec<Di
         for name in changed.into_iter().filter_map(|e| typed.place_root(e)).filter(|n| is_global(n)) {
             if reaches_use(&key, name) {
                 let shown = key.replace("::", ".");
+                let kind = if is_shared(name) { "" } else { "top-level " };
                 diags.push(
                     Diagnostic::new(
-                        format!("`{}` changes `{}` here, and also uses the top-level variable `{}` itself", shown, name, name),
+                        format!("`{}` changes `{}` here, and also uses the {}variable `{}` itself", shown, name, kind, name),
                         e.span,
                     )
-                    .with_help("use either the parameter or the top-level variable, not both"),
+                    .with_help("use either the parameter or the variable, not both"),
                 );
             }
         }

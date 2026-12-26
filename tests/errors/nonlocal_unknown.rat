@@ -1,0 +1,7 @@
+def f() -> int:
+    def g() -> None:
+        nonlocal x
+        x = 1
+    g()
+    return 1
+print(f())

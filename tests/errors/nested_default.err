@@ -1,0 +1,2 @@
+a default value can only use global constants, and `x` isn't one
+2:20

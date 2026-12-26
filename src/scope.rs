@@ -24,8 +24,9 @@ const ONE_ARG_BUILTINS: &[&str] = &[
 /// program, while other top-level variables are like the ones of a function.
 const GLOBAL: &str = "__rat_global_";
 
+/// Is this a variable that several functions use? See also `nest`.
 pub fn is_global(name: &str) -> bool {
-    name.starts_with(GLOBAL)
+    name.starts_with(GLOBAL) || crate::nest::is_shared(name)
 }
 
 pub fn resolve_names(program: &mut Program) -> Result<(), Vec<Diagnostic>> {
@@ -108,7 +109,7 @@ pub fn original_names(text: &str) -> String {
         rest = rest[i + MARK.len()..].trim_start_matches(|c: char| c.is_ascii_digit());
     }
     out.push_str(rest);
-    crate::lift::original_names(&out).replace(GLOBAL, "")
+    crate::nest::original_names(&crate::lift::original_names(&out).replace(GLOBAL, ""))
 }
 
 struct Renamer {
@@ -179,6 +180,9 @@ impl Renamer {
             body: vec![Stmt { id: self.fresh_id(), kind: StmtKind::Return(Some(value)), span: c.span }],
             span: c.span,
             name_span: c.span,
+            shares: Vec::new(),
+            needs: Vec::new(),
+            outer_type_params: Vec::new(),
         }
     }
 

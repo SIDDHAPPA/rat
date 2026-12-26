@@ -239,6 +239,10 @@ impl<'a> Checker<'a> {
                 }
                 let mut free = HashSet::new();
                 collect_free_vars_expr(body, &mut free);
+                // Calling a function that was inside this one takes the variables that it needs.
+                let called = free.iter().filter_map(|n| self.typed.func_sigs.get(n));
+                let needed: Vec<String> = called.flat_map(|s| s.needs.iter().cloned()).collect();
+                free.extend(needed);
                 for p in params {
                     free.remove(&p.name);
                 }
@@ -254,7 +258,7 @@ impl<'a> Checker<'a> {
                         continue;
                     }
                     // A lambda uses the shared variable itself.
-                    if let Some(t) = self.lookup_declared(&fname).filter(|_| !is_global(&fname)) {
+                    if let Some(t) = self.lookup_declared(&fname).filter(|_| !is_global(&fname) || is_shared(&fname)) {
                         captures.push((fname, self.store.deep_resolve(&t)));
                     }
                 }
@@ -990,24 +994,31 @@ impl<'a> Checker<'a> {
     /// Explains why the variable `name` can't be read here, if it is one.
     pub(super) fn report_unreadable(&mut self, name: &str, span: Span) -> bool {
         if is_global(name) {
+            let help = match is_shared(name) {
+                true => "give it a value before the function that reads it is used".to_string(),
+                false => format!("set it above, outside of functions, e.g. `{} = 0`", name),
+            };
+            let msg = format!("`{}` is read before it has a value", name);
+            self.diags.push(Diagnostic::new(msg, span).with_help(help));
+            return true;
+        }
+        let function = self.fn_defs.values().find(|f| f.id == self.cur_fn_id);
+        let is_top_level = self.typed.toplevel_vars.contains(name);
+        if function.is_some_and(|f| {
+            (is_top_level || is_inner(&f.name)) && crate::constants::local_names(f).contains(name)
+        }) {
+            let (word, place) = match is_top_level {
+                true => ("global", "top-level variable"),
+                false => ("nonlocal", "variable of the function around this one"),
+            };
+            let msg = format!("`{}` is a variable of this function here, and it has no value yet", name);
             self.diags.push(
-                Diagnostic::new(format!("`{}` is read before it has a value", name), span)
-                    .with_help(format!("set it above, outside of functions, e.g. `{} = 0`", name)),
+                Diagnostic::new(msg, span)
+                    .with_help(format!("write `{} {}` first to change the {}", word, name, place)),
             );
             return true;
         }
         if self.cur_fn_id != TOPLEVEL_ID && self.typed.toplevel_vars.contains(name) {
-            let function = self.fn_defs.values().find(|f| f.id == self.cur_fn_id);
-            if function.is_some_and(|f| crate::constants::local_names(f).contains(name)) {
-                self.diags.push(
-                    Diagnostic::new(
-                        format!("`{}` is a variable of this function here, and it has no value yet", name),
-                        span,
-                    )
-                    .with_help(format!("write `global {}` first to change the top-level variable", name)),
-                );
-                return true;
-            }
             let found = crate::constants::find(self.program);
             let reason = found.not_constant.get(name).map_or("it can change", |r| r.as_str());
             self.diags.push(
@@ -1035,7 +1046,10 @@ impl<'a> Checker<'a> {
     pub(super) fn check_name(&mut self, name: &str, node_id: NodeId, span: Span) -> Type {
         if is_global(name) && !self.globals.contains_key(name) {
             // Maybe a function that sets it wasn't checked yet.
-            let sets = |f: &FnDef| crate::ast::global_names(&f.body).iter().any(|(n, _)| n == name);
+            let sets = |f: &FnDef| {
+                crate::ast::global_names(&f.body).iter().any(|(n, _)| n == name)
+                    || f.needs.iter().any(|n| n == name) && self.cur_fn_key.as_ref() != Some(&f.name)
+            };
             let mut setters: Vec<(u32, String)> = self
                 .fn_defs
                 .iter()

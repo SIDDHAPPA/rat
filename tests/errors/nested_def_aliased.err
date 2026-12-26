@@ -1,0 +1,2 @@
+`g` changes `xs` here, and also uses the variable `xs` itself
+5:5

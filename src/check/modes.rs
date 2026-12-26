@@ -2,6 +2,7 @@ use crate::ast::*;
 use crate::check::is_read_only_method;
 use crate::check::builtins::is_mutating_builtin_method;
 use crate::check::{CallInfo, CallKind, FuncSig, ParamMode, Typed};
+use crate::nest::{is_inner, is_shared};
 use crate::types::Type;
 use std::collections::{HashMap, HashSet};
 
@@ -58,6 +59,11 @@ pub fn analyze_modes(program: &Program, typed: &mut Typed) {
         }
     }
 
+    // The shared variables that each function inside another one changes in place, itself or
+    // through one that it uses, and those that any function gives a new value.
+    let mut changed_inside: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut set_inside: HashSet<String> = HashSet::new();
+
     loop {
         let mut changed = false;
         let snapshot_sigs = typed.func_sigs.clone();
@@ -72,12 +78,36 @@ pub fn analyze_modes(program: &Program, typed: &mut Typed) {
             for stmt in &fdef.body {
                 let mut changed_here = HashSet::new();
                 visit_stmt(stmt, &snapshot_sigs, typed, &mut rebound, &mut changed_here);
+                walk_stmts(std::slice::from_ref(stmt), &mut |e| {
+                    if let ExprKind::Name(n) = &e.kind {
+                        changed_here.extend(changed_inside.get(n).into_iter().flatten().cloned());
+                    }
+                });
                 mutated.extend(changed_here.into_iter().filter(|n| !replaced.contains(n)));
                 if let StmtKind::Assign { target, .. } = &stmt.kind {
                     mark_target(typed, target, &mut replaced, &mut HashSet::new());
                 }
             }
 
+            if is_inner(sig_key) {
+                let shared: HashSet<String> = mutated.iter().filter(|n| is_shared(n)).cloned().collect();
+                let count = shared.len();
+                changed |= changed_inside.insert(sig_key.clone(), shared).map_or(0, |old| old.len()) != count;
+                let set = rebound.iter().filter(|n| is_shared(n)).cloned();
+                set_inside.extend(set);
+            }
+            for s in &fdef.shares {
+                let Some(param) = &s.param else { continue };
+                if mutated.contains(&s.name) {
+                    mutated.insert(param.clone());
+                    if rebound.contains(&s.name) || set_inside.contains(&s.name) {
+                        typed.unclear_params.insert(s.name.clone(), fdef.name_span);
+                    }
+                } else {
+                    // It needs a value of its own.
+                    rebound.insert(param.clone());
+                }
+            }
             typed.rebound_params.insert(sig_key.clone(), rebound.clone());
             let sig = typed.func_sigs.get_mut(sig_key).unwrap();
             if sig.is_method && sig.has_self {

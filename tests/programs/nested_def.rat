@@ -1,0 +1,121 @@
+def counter() -> Callable[[], int]:
+    n = 0
+    def inc() -> int:
+        nonlocal n
+        n += 1
+        return n
+    return inc
+a = counter()
+b = counter()
+print(a(), a(), b(), a())
+def solve(grid: list[list[int]]) -> int:
+    rows, cols = len(grid), len(grid[0])
+    count = 0
+    def dfs(r: int, c: int) -> None:
+        if r < 0 or c < 0 or r >= rows or c >= cols or grid[r][c] != 1:
+            return
+        grid[r][c] = 0
+        dfs(r + 1, c)
+        dfs(r - 1, c)
+        dfs(r, c + 1)
+        dfs(r, c - 1)
+    for r in range(rows):
+        for c in range(cols):
+            if grid[r][c] == 1:
+                count += 1
+                dfs(r, c)
+    return count
+g = [[1, 1, 0], [0, 0, 1], [1, 0, 1]]
+print(solve(g), g)
+def perms(xs: list[int]) -> list[list[int]]:
+    res = []
+    path: list[int] = []
+    used = [False] * len(xs)
+    def go() -> None:
+        if len(path) == len(xs):
+            res.append(path[:])
+            return
+        for i in range(len(xs)):
+            if used[i]:
+                continue
+            used[i] = True
+            path.append(xs[i])
+            go()
+            path.pop()
+            used[i] = False
+    go()
+    return res
+print(perms([1, 2, 3]))
+def memo(n: int) -> int:
+    cache: dict[int, int] = {}
+    def fib(k: int) -> int:
+        if k < 2:
+            return k
+        if k not in cache:
+            cache[k] = fib(k - 1) + fib(k - 2)
+        return cache[k]
+    return fib(n)
+print(memo(80))
+def late() -> int:
+    def get(m: int = 1, k: int = 2) -> int:
+        return x * m + k
+    x = 5
+    a = get()
+    x = 7
+    return a * 1000 + get(k=1, m=3)
+print(late())
+def deep() -> list[int]:
+    x = 1
+    out: list[int] = []
+    def one() -> None:
+        y = 10
+        def two() -> None:
+            nonlocal x, y
+            x += 1
+            y += x
+            out.append(y)
+        two()
+        two()
+        out.append(y)
+    one()
+    one()
+    out.append(x)
+    return out
+print(deep())
+def sib() -> str:
+    s = "a"
+    def h() -> str:
+        return s * 2
+    def k(n: int) -> str:
+        if n == 0:
+            return h()
+        return k(n - 1) + "."
+    s = "b"
+    return k(3)
+print(sib())
+def sorter(names: list[str], order: dict[str, int]) -> list[str]:
+    def rank(n: str) -> int:
+        return order.get(n, 99)
+    return sorted(names, key=rank)
+print(sorter(["x", "y", "z"], {"z": 1, "y": 2}))
+def lam() -> list[int]:
+    k = 3
+    def add(v: int) -> int:
+        return v + k
+    fs = [add(i) for i in range(3)]
+    f = sorted(fs, key=lambda v: -add(v))
+    k = 10
+    return f + [add(0)]
+print(lam())
+if len(g) > 2:
+    def cond(x: int) -> int:
+        return x + len(g)
+    print(cond(1))
+def make(fs: int) -> list[Callable[[int], int]]:
+    out = []
+    for i in range(fs):
+        def f(v: int) -> int:
+            return v * i
+        out.append(f)
+    return out
+print([f(10) for f in make(3)])

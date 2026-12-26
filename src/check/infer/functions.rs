@@ -65,7 +65,7 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        for tp in &sig.type_params {
+        for tp in sig.outer_type_params.iter().chain(&sig.type_params) {
             self.cur_type_params.insert(tp.name.clone());
             if let Some((b, _)) = &tp.bound {
                 self.cur_type_param_bounds.insert(tp.name.clone(), b.clone());
@@ -114,6 +114,13 @@ impl<'a> Checker<'a> {
             if let Some(d) = &p.default {
                 let got = self.check_expr(d, Some(&p.ty), false);
                 self.check_assign_compat(&p.ty, &got, d, None);
+            }
+        }
+
+        for s in &fdef.shares {
+            if let Some(ty) = s.param.as_ref().and_then(|p| self.cur_params.get(p)).cloned() {
+                self.globals.insert(s.name.clone(), ty);
+                self.global_spans.insert(s.name.clone(), fdef.name_span);
             }
         }
 

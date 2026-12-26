@@ -1,0 +1,125 @@
+class Acc:
+    total: int
+    log: list[str]
+    def __init__(self, t: int) -> None:
+        def setup(x: int) -> int:
+            return x + 1
+        self.total = setup(t)
+        self.log = []
+    def add_all(self, xs: list[int]) -> int:
+        def add(x: int) -> None:
+            self.total += x
+            self.log.append(str(x))
+            self.note()
+        for x in xs:
+            add(x)
+        return self.total
+    def note(self) -> None:
+        self.log.append("n")
+    def reader(self) -> Callable[[], int]:
+        def read() -> int:
+            return self.total
+        return read
+    def biggest(self) -> str:
+        def key(s: str) -> int:
+            return len(s) * self.total
+        return max(self.log, key=key)
+class Base:
+    v: int
+    def __init__(self, v: int) -> None:
+        self.v = v
+    def name(self) -> str:
+        return "base"
+    def run(self, n: int) -> str:
+        def step(k: int) -> str:
+            self.v += k
+            return self.name() + str(self.v)
+        return step(n) + step(n)
+class Child(Base):
+    def name(self) -> str:
+        return "child"
+class Third(Child):
+    def name(self) -> str:
+        return "third"
+    def run(self, n: int) -> str:
+        def show() -> str:
+            return "<" + str(self.v) + ">"
+        r = super().run(n)
+        return r + show()
+a = Acc(1)
+print(a.add_all([1, 22, 3]), a.total, a.log, a.biggest())
+r = a.reader()
+print(r())
+objs: list[Base] = [Base(1), Child(2), Third(3)]
+for o in objs:
+    p = o
+    print(p.run(2))
+b = Base(5)
+b.run(1)
+c = Third(6)
+print(c.run(1), b.v, c.v)
+def risky(xs: list[int]) -> list[int]:
+    def push(x: int) -> None:
+        if x > 2:
+            raise ValueError(str(x))
+        xs.append(x)
+    for i in range(5):
+        push(i)
+    return xs
+data = [9]
+try:
+    risky(data)
+except ValueError as e:
+    print("err", e, data)
+def compose(*fs: Callable[[int], int]) -> Callable[[int], int]:
+    def run(x: int) -> int:
+        for f in fs:
+            x = f(x)
+        return x
+    return run
+print(compose(lambda x: x + 1, lambda x: x * 10)(4))
+def bank() -> tuple[Callable[[int], int], Callable[[], int]]:
+    bal = 0
+    def dep(x: int) -> int:
+        nonlocal bal
+        bal += x
+        return bal
+    def show() -> int:
+        return bal
+    return dep, show
+dep, show = bank()
+dep(5)
+dep(6)
+print(show())
+def tries() -> str:
+    msgs: list[str] = []
+    state = "start"
+    def attempt(n: int) -> bool:
+        nonlocal state
+        try:
+            state = "try" + str(n)
+            if n < 2:
+                raise KeyError("k")
+            return True
+        except KeyError:
+            msgs.append(state)
+            return False
+        finally:
+            msgs.append("f")
+    n = 0
+    while not attempt(n):
+        n += 1
+    return state + ",".join(msgs)
+print(tries())
+def opt() -> int:
+    best: int | None = None
+    def see(x: int) -> None:
+        nonlocal best
+        if best is None or x > best:
+            best = x
+    for v in [3, 9, 4]:
+        see(v)
+    if best is None:
+        return -1
+    return best
+print(opt())

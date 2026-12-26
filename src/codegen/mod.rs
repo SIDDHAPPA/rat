@@ -9,6 +9,7 @@ use crate::ast::*;
 use crate::check::{holds_by_value, order_methods};
 use crate::constants::constant_of_fn;
 use crate::check::{FuncSig, ParamMode, Typed, GLOBALS_ID, TOPLEVEL_ID};
+use crate::nest::is_shared;
 use crate::scope::{is_global, original_names};
 use crate::diagnostics::SourceMap;
 use crate::types::{escape_rust_ident, escape_rust_type_name, unmangle_display, Type};
@@ -427,7 +428,7 @@ impl<'a> Codegen<'a> {
         let mut globals: Vec<(&String, &Type)> =
             self.typed.locals.get(&GLOBALS_ID).into_iter().flatten().collect();
         globals.sort_by_key(|(n, _)| *n);
-        for (name, ty) in globals {
+        for (name, ty) in globals.into_iter().filter(|(n, _)| !is_shared(n)) {
             self.line(&format!(
                 "static {}: RatGlobal<{}> = RatGlobal::new({:?});",
                 escape_rust_ident(name),
@@ -435,6 +436,69 @@ impl<'a> Codegen<'a> {
                 unmangle_display(&original_names(name))
             ));
         }
+    }
+
+    fn shared_type(&self, name: &str) -> String {
+        let ty = self.typed.locals.get(&GLOBALS_ID).and_then(|l| l.get(name)).unwrap_or(&Type::Unknown);
+        format!("std::sync::Arc<RatGlobal<{}>>", self.rt(ty))
+    }
+
+    /// The variables of `f` that the functions inside it use too.
+    fn emit_shared(&mut self, f: &FnDef, sig: &FuncSig, class_name: Option<&str>) {
+        for s in &f.shares {
+            let name = escape_rust_ident(&s.name);
+            let shown = unmangle_display(&original_names(&s.name));
+            let ty = self.shared_type(&s.name);
+            self.line(&format!("let {}: {} = std::sync::Arc::new(RatGlobal::new({:?}));", name, ty, shown));
+            let Some(param) = &s.param else { continue };
+            if param == "self" && sig.has_self {
+                let class = class_name.unwrap_or_default();
+                let (there, back) = if self.typed.dyn_classes.contains(class) {
+                    let rc = escape_rust_type_name(class);
+                    let value = if self.boxed_classes.contains(class) { "*v" } else { "v" };
+                    let is_only = !self.typed.class_descendants.get(class).is_some_and(|d| !d.is_empty());
+                    let other = if is_only { "" } else { ", _ => unreachable!()" };
+                    (
+                        format!("|v| {}Dyn::from(v)", rc),
+                        format!("|v| match v {{ {}Dyn::{}(v) => {}{} }}", rc, rc, value, other),
+                    )
+                } else {
+                    ("|v| v".to_string(), "|v| v".to_string())
+                };
+                if sig.self_mut {
+                    let arg = format!("&mut *self, {}.clone(), {}, {}", name, there, back);
+                    self.line(&format!("let _back_{} = RatGiveBack::new({});", name, arg));
+                } else {
+                    self.line(&format!("*{}.slot() = ({})(self.clone());", name, there));
+                }
+                continue;
+            }
+            let mode = sig.params.iter().position(|p| p.name == *param).map(|i| sig.param_modes[i]);
+            let param = escape_rust_ident(param);
+            self.line(&match mode {
+                Some(ParamMode::BorrowMut) => format!(
+                    "let _back_{} = RatGiveBack::new(&mut *{}, {}.clone(), |v| v, |v| v);",
+                    name, param, name
+                ),
+                Some(ParamMode::Borrow) => format!("*{}.slot() = {}.clone();", name, param),
+                _ => format!("*{}.slot() = {};", name, param),
+            });
+        }
+    }
+
+    /// What a call of a function that was inside another one gives it from there: its shared
+    /// variables, and the type parameters to write after its name.
+    pub fn from_outside(&self, sig: &FuncSig) -> (Vec<String>, String) {
+        let vars = sig.needs.iter().map(|n| match sig.is_async {
+            true => format!("{}.clone()", escape_rust_ident(n)),
+            false => format!("&{}", escape_rust_ident(n)),
+        });
+        let mut types: Vec<&str> = sig.outer_type_params.iter().map(|tp| tp.name.as_str()).collect();
+        if types.is_empty() {
+            return (vars.collect(), String::new());
+        }
+        types.extend(sig.type_params.iter().map(|_| "_"));
+        (vars.collect(), format!("::<{}>", types.join(", ")))
     }
 
     pub fn emit_hoisted_locals(&mut self, fn_id: NodeId, ctx: &FnCtx) {
@@ -1470,6 +1534,10 @@ impl<'a> Codegen<'a> {
                 ParamMode::BorrowMut => params.push(format!("mut {}: &mut {}", rname, rty)),
             }
         }
+        for name in &sig.needs {
+            let by_ref = if sig.is_async { "" } else { "&" };
+            params.push(format!("{}: {}{}", escape_rust_ident(name), by_ref, self.shared_type(name)));
+        }
 
         if let Some(param) = lent.filter(|_| giving::is_super_init_key(sig_key)) {
             let rty = self.rt(&sig.params[param].ty);
@@ -1486,7 +1554,8 @@ impl<'a> Codegen<'a> {
             None => fn_name,
         };
         let fn_name = if self.returns_err { fn_name + RETURNS_ERR } else { fn_name };
-        let generics = self.format_type_params_decl(&sig.type_params);
+        let type_params: Vec<TypeParam> = sig.outer_type_params.iter().chain(&sig.type_params).cloned().collect();
+        let generics = self.format_type_params_decl(&type_params);
         let ret_str = if sig.is_async {
             format!(" -> RatTask<{}>", self.rt(&sig.ret))
         } else if self.returns_err {
@@ -1517,6 +1586,7 @@ impl<'a> Codegen<'a> {
                     ));
                 }
             }
+            self.emit_shared(f, sig, class_name);
             self.emit_hoisted_locals(f.id, &ctx);
             self.line("'rat_body: {");
             self.indent += 1;
@@ -1550,6 +1620,7 @@ impl<'a> Codegen<'a> {
                 let rname = escape_rust_ident(&p.name);
                 self.line(&format!("let mut {} = RatParam::new({});", rname, rname));
             }
+            self.emit_shared(f, sig, class_name);
             self.emit_hoisted_locals(f.id, &ctx);
             self.emit_block(&f.body, &ctx);
             if self.returns_err && matches!(sig.ret, Type::Optional(_) | Type::None) {

@@ -67,6 +67,10 @@ pub struct FuncSig {
     pub self_mut: bool,
     pub class_name: Option<String>,
     pub extern_rust_path: Option<String>,
+    /// For a function that was inside another one: the shared variables and type parameters that
+    /// come from there.
+    pub needs: Vec<String>,
+    pub outer_type_params: Vec<TypeParam>,
 }
 
 #[derive(Clone, Debug)]
@@ -186,6 +190,8 @@ pub struct Typed {
     pub narrowed_class: HashMap<NodeId, (Type, String)>,
     pub moved_nodes: HashSet<NodeId>,
     pub fn_values: HashMap<NodeId, String>,
+    /// Parameters that functions inside this one change, and that also get a new value.
+    pub unclear_params: HashMap<String, Span>,
     pub lambda_captures: HashMap<NodeId, Vec<(String, Type)>>,
     /// Keys of functions that might call themselves (see `calls::find_recursive`).
     pub recursive_fns: HashSet<String>,

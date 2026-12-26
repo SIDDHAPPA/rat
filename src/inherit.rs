@@ -1,6 +1,7 @@
 use crate::ast::*;
 use crate::check::BUILTIN_EXCEPTIONS;
 use crate::diagnostics::{Diagnostic, Span};
+use crate::nest::{copy_inner, is_inner};
 use std::collections::{HashMap, HashSet};
 
 const BUILTIN_TYPE_NAMES: &[&str] = &[
@@ -127,6 +128,17 @@ pub fn desugar_inheritance(program: &mut Program) -> Result<(), Vec<Diagnostic>>
     let mut expanded_fields: HashMap<String, Vec<FieldDef>> = HashMap::new();
     let mut expanded_methods: HashMap<String, Vec<FnDef>> = HashMap::new();
 
+    // The functions inside methods. Every copy of a method needs its own.
+    let mut inner: HashMap<String, FnDef> = program
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            TopItem::Func(f) if is_inner(&f.name) => Some((f.name.clone(), f.clone())),
+            _ => None,
+        })
+        .collect();
+    let mut copied: Vec<FnDef> = Vec::new();
+
     for cname in order {
         let idx = class_indices[&cname];
         let cls = match &program.items[idx] {
@@ -184,6 +196,10 @@ pub fn desugar_inheritance(program: &mut Program) -> Result<(), Vec<Diagnostic>>
             } else {
                 check_no_super_in_stmts(&m.body, &mut diags);
             }
+            // `super()` was just turned into uses of `self`.
+            if let Some(s) = m.shares.iter().find(|s| s.param.as_deref() == Some("self")) {
+                rename_vars(&mut m.body, &HashMap::from([("self".to_string(), s.name.clone())]));
+            }
         }
 
         let own_names: HashSet<String> = own_methods.iter().map(|m| m.name.clone()).collect();
@@ -194,6 +210,9 @@ pub fn desugar_inheritance(program: &mut Program) -> Result<(), Vec<Diagnostic>>
             for sm in needed_supers {
                 if let Some(pm) = parent_methods_map.get(&sm) {
                     let mut cloned = clone_fn_fresh(pm, &mut next_id);
+                    let copies = copy_inner(&mut cloned, &inner, &mut |g| clone_fn_fresh(g, &mut next_id));
+                    inner.extend(copies.iter().map(|g| (g.name.clone(), g.clone())));
+                    copied.extend(copies);
                     cloned.name = format!("__rat_super_{}_{}", pn, sm);
                     final_methods.push(cloned);
                 }
@@ -204,7 +223,11 @@ pub fn desugar_inheritance(program: &mut Program) -> Result<(), Vec<Diagnostic>>
         for mname in parent_method_order {
             if !own_names.contains(&mname) {
                 if let Some(pm) = parent_methods_map.get(&mname) {
-                    final_methods.push(clone_fn_fresh(pm, &mut next_id));
+                    let mut cloned = clone_fn_fresh(pm, &mut next_id);
+                    let copies = copy_inner(&mut cloned, &inner, &mut |g| clone_fn_fresh(g, &mut next_id));
+                    inner.extend(copies.iter().map(|g| (g.name.clone(), g.clone())));
+                    copied.extend(copies);
+                    final_methods.push(cloned);
                 }
             }
         }
@@ -218,6 +241,7 @@ pub fn desugar_inheritance(program: &mut Program) -> Result<(), Vec<Diagnostic>>
         }
     }
 
+    program.items.extend(copied.into_iter().map(TopItem::Func));
     program.next_id = next_id;
     if diags.is_empty() {
         crate::lift::lift_methods(program, &protocols)
@@ -649,6 +673,9 @@ fn clone_fn_fresh(f: &FnDef, next_id: &mut u32) -> FnDef {
         body: f.body.iter().map(|s| clone_stmt_fresh(s, next_id)).collect(),
         span: f.span,
         name_span: f.name_span,
+        shares: f.shares.clone(),
+        needs: f.needs.clone(),
+        outer_type_params: f.outer_type_params.clone(),
     }
 }
 

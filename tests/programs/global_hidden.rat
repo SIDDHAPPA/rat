@@ -1,0 +1,13 @@
+n = 7
+def f() -> list[int]:
+    global n
+    n += 1
+    return [n for n in range(3)]
+print(f(), n, [n for n in range(2)], n)
+xs = sorted([3, 1], key=lambda n: -n)
+print(xs, n)
+def h() -> int:
+    global n
+    n = max([n, 2], key=lambda n: -n)
+    return n
+print(h())

@@ -1,0 +1,7 @@
+def f() -> int:
+    xs = [1]
+    def g(ys: list[int]) -> None:
+        ys.append(len(xs))
+    g(xs)
+    return 1
+f()

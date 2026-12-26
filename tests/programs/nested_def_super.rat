@@ -1,0 +1,48 @@
+class A:
+    n: int
+    log: list[str]
+    def __init__(self, n: int) -> None:
+        self.n = n
+        self.log = []
+        def note(s: str) -> None:
+            self.log.append(s + str(self.n))
+        note("a")
+    def go(self) -> int:
+        def up(k: int) -> None:
+            self.n += k
+        up(1)
+        return self.n
+    def size(self) -> int:
+        def f() -> int:
+            return len(self.log)
+        return f()
+class B(A):
+    m: int
+    def __init__(self, n: int) -> None:
+        super().__init__(n + 1)
+        self.m = 5
+        def note() -> None:
+            self.log.append("b" + str(self.m))
+        note()
+    def go(self) -> int:
+        def up() -> None:
+            self.m += 1
+        up()
+        r = super().go()
+        up()
+        return r * 100 + self.m
+class C(B):
+    def size(self) -> int:
+        def g() -> int:
+            return self.m
+        return super().size() + g()
+for i in range(3):
+    if i == 0:
+        a = A(1)
+        print(a.go(), a.go(), a.n, a.log, a.size())
+    elif i == 1:
+        b = B(1)
+        print(b.go(), b.go(), b.n, b.m, b.log, b.size())
+    else:
+        c = C(1)
+        print(c.go(), c.go(), c.n, c.m, c.log, c.size())

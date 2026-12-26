@@ -17,6 +17,7 @@ use crate::check::changes::{field_path, is_inside, Changes};
 use crate::check::*;
 use crate::diagnostics::{find_similar, Diagnostic, Span};
 use crate::format_spec;
+use crate::nest::{is_inner, is_shared};
 use crate::scope::is_global;
 use helpers::*;
 use crate::types::{unmangle_display, Type, TypeStore};
@@ -151,6 +152,7 @@ fn infer_with(
             narrowed_class: HashMap::new(),
             moved_nodes: HashSet::new(),
             fn_values: HashMap::new(),
+            unclear_params: HashMap::new(),
             lambda_captures: HashMap::new(),
             recursive_fns: HashSet::new(),
             rebound_params: HashMap::new(),
@@ -320,10 +322,11 @@ impl<'a> Checker<'a> {
     fn check_functions(&mut self) {
         // Those that set a shared variable come first, as others may read it.
         let sets = |f: &FnDef| !crate::ast::global_names(&f.body).is_empty();
-        let mut keys: Vec<(bool, u32, String)> =
-            self.fn_defs.iter().map(|(k, f)| (!sets(f), f.id.0, k.clone())).collect();
+        // Those inside others come last, as they get the types of variables from those.
+        let mut keys: Vec<(bool, bool, u32, String)> =
+            self.fn_defs.iter().map(|(k, f)| (is_inner(k), !sets(f), f.id.0, k.clone())).collect();
         keys.sort();
-        for (_, _, k) in keys {
+        for (_, _, _, k) in keys {
             self.ensure_checked(&k, Span::dummy());
         }
     }

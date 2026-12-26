@@ -1,0 +1,64 @@
+def first[T](xs: list[T], n: int) -> list[T]:
+    out: list[T] = []
+    def take(x: T) -> None:
+        if len(out) < n:
+            out.append(x)
+    def count() -> int:
+        return len(xs)
+    def pair[U](u: U) -> tuple[T, U]:
+        return (xs[0], u)
+    for x in xs:
+        take(x)
+    p = pair("s")
+    q = pair(1)
+    print(count(), p[1], q[1])
+    return out
+print(first([1, 2, 3], 2), first(["a"], 5))
+class Box[T]:
+    items: list[T]
+    def __init__(self, items: list[T]):
+        self.items = items
+    def twice(self) -> list[T]:
+        def go(x: T):
+            self.items.append(x)
+        for x in self.items[:]:
+            go(x)
+        return self.items
+b = Box([1, 2])
+print(b.twice(), b.items)
+async def main() -> None:
+    total = 0
+    log: list[int] = []
+    async def work(k: int) -> int:
+        nonlocal total
+        sleep_ms(1)
+        total += k
+        log.append(k)
+        return total
+    r = gather([work(i) for i in range(10)])
+    x = await work(5)
+    print(len(r), total, x, sorted(log))
+await main()
+async def amut(xs: list[int]) -> int:
+    def push() -> None:
+        xs.append(1)
+    push()
+    return len(xs)
+v = [1]
+print(await amut(v), v)
+class S:
+    n: int
+    def __init__(self):
+        self.n = 0
+        def go():
+            self.n += 4
+        go()
+    async def bump(self) -> int:
+        def one():
+            self.n += 1
+        one()
+        one()
+        return self.n
+s = S()
+print(await s.bump(), s.n)
+enum_ok = 1

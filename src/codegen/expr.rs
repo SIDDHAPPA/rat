@@ -7,6 +7,7 @@ use crate::codegen::raising::RETURNS_ERR;
 use crate::codegen::{Codegen, FnCtx};
 use crate::constants::constant_read;
 use crate::parser::{AT_LEAST, EXACTLY};
+use crate::nest::is_shared;
 use crate::scope::is_global;
 use crate::types::{escape_rust_ident, escape_rust_type_name, Type};
 use std::collections::HashSet;
@@ -658,21 +659,32 @@ impl<'a> Codegen<'a> {
                         Some(rp) => rp.clone(),
                         None => Self::rust_fn_name(&fname),
                     };
+                    let (shared, types) = self.from_outside(&sig);
+                    pass.extend(shared);
                     let (new, suffix) = if self.raising.fns.contains(&fname) {
                         ("raising", RETURNS_ERR)
                     } else {
                         ("new", "")
                     };
-                    return format!(
-                        "RatFn::{}(|{}: &mut {}| {{ {}{}({}) }}){}",
+                    let value = format!(
+                        "RatFn::{}(move |{}: &mut {}| {{ {}{}{}({}) }}){}",
                         new,
                         pat,
                         pty_tup,
                         rname,
                         suffix,
+                        types,
                         pass.join(", "),
                         if sig.param_modes.contains(&ParamMode::BorrowMut) { "" } else { ".reading()" }
                     );
+                    if sig.needs.is_empty() {
+                        return value;
+                    }
+                    let keep = |n: &String| {
+                        let n = escape_rust_ident(n);
+                        format!("let {} = std::sync::Arc::clone(&{}); ", n, n)
+                    };
+                    return format!("{{ {}{} }}", sig.needs.iter().map(keep).collect::<String>(), value);
                 }
                 if let Some(e) = self.self_enum(expr, ctx) {
                     return format!("{}::from((*self).clone())", e);
@@ -832,6 +844,12 @@ impl<'a> Codegen<'a> {
                 let mut child_ctx = FnCtx::empty();
                 child_ctx.in_lambda = true;
                 for (cname, cty) in &caps {
+                    if is_shared(cname) {
+                        let keep = format!("let {0} = std::sync::Arc::clone(&{0}); ", escape_rust_ident(cname));
+                        pre.push_str(&keep);
+                        inner_binds.push_str(&keep);
+                        continue;
+                    }
                     let cap_tmp = self.fresh_tmp();
                     let cv = self.emit_place_name(cname, ctx);
                     let cap_expr = if cty.is_copy() {
@@ -1627,7 +1645,9 @@ impl<'a> Codegen<'a> {
             }
             call_args.args[i] = format!("{}.lend({})", loan, call_args.args[i]);
         }
-        let task = format!("{}({})", Self::rust_fn_name(fname), call_args.args.join(", "));
+        let (shared, types) = self.from_outside(sig);
+        call_args.args.extend(shared);
+        let task = format!("{}{}({})", Self::rust_fn_name(fname), types, call_args.args.join(", "));
         let outcome = if ctx.is_async {
             format!("RatOutcome({}).await", task)
         } else {
@@ -1661,6 +1681,9 @@ impl<'a> Codegen<'a> {
                         *arg = format!("RatLent::new({})", arg);
                     }
                 }
+                let (shared, types) = self.from_outside(sig);
+                call_args.args.extend(shared);
+                call_args.types = types;
                 let rname = Self::rust_fn_name(fname);
                 self.call_or_return(call_id, fname, &rname, &call_args)
             }
@@ -2169,6 +2192,17 @@ impl<'a> Codegen<'a> {
             call_args.args.push(undo.to_string());
         }
         let method = key.rsplit("::").next().unwrap_or(key);
+        // `super().m()` calls the method of just this class. Its object is an "or a subclass" enum
+        // if functions inside the method share it.
+        let class = key.split("::").next().unwrap_or_default();
+        let is_super = method.starts_with("__rat_super_") && recv.contains(crate::nest::SHARED);
+        let recv = match is_super && self.typed.dyn_classes.contains(class) {
+            true => {
+                let rc = escape_rust_type_name(class);
+                format!("match {} {{ {}Dyn::{}(v) => v, _ => unreachable!() }}", recv, rc, rc)
+            }
+            false => recv.to_string(),
+        };
         let callee = format!("({}).{}", recv, escape_rust_ident(method));
         self.call_or_return(call_id, key, &callee, &call_args)
     }
@@ -3296,12 +3330,14 @@ struct MappedArgs {
     before: String,
     args: Vec<String>,
     after: String,
+    /// `::<T>` after the name of the function.
+    types: String,
 }
 
 impl MappedArgs {
     /// `callee(args)` with everything around it.
     fn call(&self, callee: &str) -> String {
-        let call = format!("{}({})", callee, self.args.join(", "));
+        let call = format!("{}{}({})", callee, self.types, self.args.join(", "));
         if !self.after.is_empty() {
             format!("{{ {}let __rat_ret = {}; {}__rat_ret }}", self.before, call, self.after)
         } else {

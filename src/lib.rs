@@ -13,6 +13,7 @@ pub mod lexer;
 pub mod lsp;
 pub mod modules;
 pub mod names;
+pub mod nest;
 pub mod parser;
 pub mod scope;
 pub mod types;
