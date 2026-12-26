@@ -815,6 +815,15 @@ impl<'a> Codegen<'a> {
                 format!("{}{}", call_args.0, format!("{}({})", rname, call_args.1.join(", ")))
                     .with_optional_block(call_args.2)
             }
+            CallKind::ExternFn { rust_path } => {
+                let mut rendered = Vec::new();
+                for opt_ai in &cinfo.arg_map {
+                    if let Some(ai) = opt_ai {
+                        rendered.push(self.emit_expr_val(&args[*ai].value, ctx));
+                    }
+                }
+                format!("{}({})", rust_path, rendered.join(", "))
+            }
             CallKind::ClassInit(cname) => {
                 let key = format!("{}::__init__", cname);
                 let sig = self.typed.func_sigs.get(&key).unwrap();
@@ -1035,7 +1044,10 @@ impl<'a> Codegen<'a> {
                         ParamMode::BorrowMut => pass_args.push(format!("&mut {}", inner_tmp)),
                     }
                 }
-                let rname = Self::rust_fn_name(fname);
+                let rname = match &sig.extern_rust_path {
+                    Some(rp) => rp.clone(),
+                    None => Self::rust_fn_name(fname),
+                };
                 format!(
                     "{{ {}RatTask::from_thread(std::thread::spawn(move || {{ {}std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {}({}))) }})) }}",
                     pre,

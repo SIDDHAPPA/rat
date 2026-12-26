@@ -9,11 +9,39 @@ pub struct Program {
     pub next_id: u32,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CrateSpec {
+    Version(String),
+    Path(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExternFnDef {
+    pub id: NodeId,
+    pub name: String,
+    pub name_span: Span,
+    pub params: Vec<Param>,
+    pub ret_ann: Option<TypeAnn>,
+    pub rust_target: Option<String>,
+    pub span: Span,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum TopItem {
     Func(FnDef),
+    ExternFunc(ExternFnDef),
     Class(ClassDef),
     Import(ImportStmt),
+    CrateDep {
+        name: String,
+        spec: CrateSpec,
+        span: Span,
+    },
+    RustUse {
+        path: String,
+        alias: Option<String>,
+        span: Span,
+    },
     Stmt(Stmt),
 }
 

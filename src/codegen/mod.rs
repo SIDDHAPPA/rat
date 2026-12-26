@@ -98,6 +98,23 @@ pub fn generate(program: &Program, typed: &Typed, source_map: Option<&SourceMap>
     cg.out.push_str(PRELUDE);
     cg.out.push('\n');
 
+    // Emit user Rust `use` imports.
+    let mut emitted_uses: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for item in &program.items {
+        if let TopItem::RustUse { path, alias, .. } = item {
+            let line = match alias {
+                Some(a) => format!("use {} as {};", path, a),
+                None => format!("use {};", path),
+            };
+            if emitted_uses.insert(line.clone()) {
+                cg.line(&line);
+            }
+        }
+    }
+    if !emitted_uses.is_empty() {
+        cg.out.push('\n');
+    }
+
     // Emit user exception hierarchy lookup.
     cg.line("fn rat_user_exc_parent(kind: &str) -> Option<&'static str> {");
     cg.indent += 1;

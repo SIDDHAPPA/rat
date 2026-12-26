@@ -1,6 +1,6 @@
-use rat_lang::compile_project;
 use rat_lang::diagnostics::render_with;
-use rat_lang::driver::{compile_rust_to_binary, run_binary};
+use rat_lang::driver::{compile_project_to_binary, run_binary};
+use rat_lang::{compile_project_ext, CompiledProject};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -24,10 +24,10 @@ fn read_source(path: &str) -> Result<String, ExitCode> {
     })
 }
 
-fn compile_file(path: &str) -> Result<String, ExitCode> {
+fn compile_file(path: &str) -> Result<CompiledProject, ExitCode> {
     let src = read_source(path)?;
-    match compile_project(&src, path) {
-        Ok(rs) => Ok(rs),
+    match compile_project_ext(&src, path) {
+        Ok(proj) => Ok(proj),
         Err((diags, map)) => {
             for d in &diags {
                 eprint!("{}", render_with(d, &map));
@@ -71,8 +71,8 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             };
             match compile_file(file) {
-                Ok(rs) => {
-                    print!("{}", rs);
+                Ok(proj) => {
+                    print!("{}", proj.rust_src);
                     ExitCode::SUCCESS
                 }
                 Err(code) => code,
@@ -106,11 +106,11 @@ fn main() -> ExitCode {
                     .unwrap_or("a.out");
                 PathBuf::from(stem)
             });
-            let rs = match compile_file(file) {
-                Ok(rs) => rs,
+            let proj = match compile_file(file) {
+                Ok(p) => p,
                 Err(code) => return code,
             };
-            match compile_rust_to_binary(&rs, Some(&out)) {
+            match compile_project_to_binary(&proj, Some(&out)) {
                 Ok(_) => ExitCode::SUCCESS,
                 Err(msg) => {
                     eprintln!("error: {}", msg);
@@ -123,11 +123,11 @@ fn main() -> ExitCode {
                 eprintln!("error: missing input file");
                 return ExitCode::FAILURE;
             };
-            let rs = match compile_file(file) {
-                Ok(rs) => rs,
+            let proj = match compile_file(file) {
+                Ok(p) => p,
                 Err(code) => return code,
             };
-            let bin = match compile_rust_to_binary(&rs, None) {
+            let bin = match compile_project_to_binary(&proj, None) {
                 Ok(b) => b,
                 Err(msg) => {
                     eprintln!("error: {}", msg);

@@ -93,6 +93,16 @@ pub fn load_project(
                     }
                 }
             },
+            TopItem::CrateDep { mut spec, span, name } => {
+                resolve_crate_spec_path(&mut spec, &base_dir);
+                kept_main_items.push(TopItem::CrateDep { name, spec, span });
+            }
+            TopItem::RustUse { path, alias, span } => {
+                kept_main_items.push(TopItem::RustUse { path, alias, span });
+            }
+            TopItem::ExternFunc(ef) => {
+                kept_main_items.push(TopItem::ExternFunc(ef));
+            }
             other => kept_main_items.push(other),
         }
     }
@@ -126,6 +136,15 @@ impl DiagFileExt for Diagnostic {
     fn with_span_file(mut self, file: u32) -> Self {
         self.span.file = file;
         self
+    }
+}
+
+fn resolve_crate_spec_path(spec: &mut CrateSpec, dir: &Path) {
+    if let CrateSpec::Path(p) = spec {
+        let pb = Path::new(p.as_str());
+        if pb.is_relative() {
+            *p = dir.join(pb).to_string_lossy().to_string();
+        }
     }
 }
 
@@ -261,6 +280,25 @@ fn load_module(
                 own_names.insert(f.name.clone(), format!("{}__{}", prefix, f.name));
                 own_items.push(TopItem::Func(f));
             }
+            TopItem::ExternFunc(mut ef) => {
+                if ef.rust_target.is_none() {
+                    ef.rust_target = Some(ef.name.clone());
+                }
+                own_names.insert(ef.name.clone(), format!("{}__{}", prefix, ef.name));
+                own_items.push(TopItem::ExternFunc(ef));
+            }
+            TopItem::CrateDep {
+                name,
+                mut spec,
+                span,
+            } => {
+                let mod_dir = path.parent().unwrap_or(base_dir);
+                resolve_crate_spec_path(&mut spec, mod_dir);
+                merged_items.push(TopItem::CrateDep { name, spec, span });
+            }
+            TopItem::RustUse { path, alias, span } => {
+                merged_items.push(TopItem::RustUse { path, alias, span });
+            }
             TopItem::Class(c) => {
                 own_names.insert(c.name.clone(), format!("{}__{}", prefix, c.name));
                 own_items.push(TopItem::Class(c));
@@ -280,6 +318,11 @@ fn load_module(
             TopItem::Func(f) => {
                 if let Some(mangled) = own_names.get(&f.name) {
                     f.name = mangled.clone();
+                }
+            }
+            TopItem::ExternFunc(ef) => {
+                if let Some(mangled) = own_names.get(&ef.name) {
+                    ef.name = mangled.clone();
                 }
             }
             TopItem::Class(c) => {
@@ -373,7 +416,17 @@ fn rewrite_items(
                 }
             }
             TopItem::Stmt(s) => rewrite_stmt(s, &HashSet::new(), own, from, aliases),
-            TopItem::Import(_) => {}
+            TopItem::ExternFunc(ef) => {
+                for p in &mut ef.params {
+                    if let Some(a) = &mut p.ann {
+                        rewrite_type_ann(a, own, from, aliases);
+                    }
+                }
+                if let Some(r) = &mut ef.ret_ann {
+                    rewrite_type_ann(r, own, from, aliases);
+                }
+            }
+            TopItem::Import(_) | TopItem::CrateDep { .. } | TopItem::RustUse { .. } => {}
         }
     }
 }

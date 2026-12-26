@@ -47,6 +47,8 @@ pub enum TokenKind {
     Import,
     From,
     As,
+    Use,
+    Extern,
     True,
     False,
     None,
@@ -75,6 +77,7 @@ pub enum TokenKind {
     LBrace,
     RBrace,
     Colon,
+    ColonColon,
     Comma,
     Dot,
     Ellipsis,
@@ -411,6 +414,8 @@ impl<'a> Lexer<'a> {
             "import" => TokenKind::Import,
             "from" => TokenKind::From,
             "as" => TokenKind::As,
+            "use" => TokenKind::Use,
+            "extern" => TokenKind::Extern,
             "True" => TokenKind::True,
             "False" => TokenKind::False,
             "None" => TokenKind::None,
@@ -850,7 +855,14 @@ impl<'a> Lexer<'a> {
                 self.bracket_depth = self.bracket_depth.saturating_sub(1);
                 TokenKind::RBrace
             }
-            ':' => TokenKind::Colon,
+            ':' => {
+                if self.bracket_depth == 0 && self.peek() == Some(b':') {
+                    self.advance_char();
+                    TokenKind::ColonColon
+                } else {
+                    TokenKind::Colon
+                }
+            }
             ',' => TokenKind::Comma,
             '.' => {
                 if self.peek() == Some(b'.') && self.peek_at(1) == Some(b'.') {

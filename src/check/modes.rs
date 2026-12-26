@@ -10,6 +10,11 @@ use std::collections::{HashMap, HashSet};
 pub fn analyze_modes(program: &Program, typed: &mut Typed) {
     // Initialize Copy params to Owned (passed by value) and non-Copy params to Borrow.
     for sig in typed.func_sigs.values_mut() {
+        if sig.extern_rust_path.is_some() {
+            sig.param_modes = vec![ParamMode::Owned; sig.params.len()];
+            sig.self_mut = false;
+            continue;
+        }
         sig.param_modes = sig
             .params
             .iter()
@@ -585,6 +590,7 @@ fn visit_expr(
                         }
                     }
                     CallKind::ClassFieldInit(_)
+                    | CallKind::ExternFn { .. }
                     | CallKind::Builtin(_)
                     | CallKind::IsInstance { .. }
                     | CallKind::Spawn(_)

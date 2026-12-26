@@ -58,6 +58,7 @@ pub fn infer_program(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
             protocols: HashMap::new(),
             protocol_impls: HashMap::new(),
             imports: ImportInfo::default(),
+            crate_deps: Vec::new(),
             has_toplevel_stmts: false,
             has_user_main: false,
             toplevel_vars: HashSet::new(),
@@ -158,7 +159,21 @@ pub fn infer_program(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
 
 impl<'a> Checker<'a> {
     fn collect_imports(&mut self) {
+        let mut seen_crates: HashMap<String, (CrateSpec, Span)> = HashMap::new();
         for item in &self.program.items {
+            if let TopItem::CrateDep { name, spec, span } = item {
+                if let Some((prev, _)) = seen_crates.get(name) {
+                    if prev != spec {
+                        self.diags.push(Diagnostic::new(
+                            format!("conflicting dependency specifications for crate `{}`", name),
+                            *span,
+                        ));
+                    }
+                } else {
+                    seen_crates.insert(name.clone(), (spec.clone(), *span));
+                    self.typed.crate_deps.push((name.clone(), spec.clone()));
+                }
+            }
             if let TopItem::Import(imp) = item {
                 match imp {
                     ImportStmt::Import {
@@ -708,6 +723,57 @@ impl<'a> Checker<'a> {
                     }
                     self.register_func(&f.name, f, None);
                 }
+                TopItem::ExternFunc(ef) => {
+                    let mut params = Vec::new();
+                    for p in &ef.params {
+                        let ty = if let Some(ann) = &p.ann {
+                            self.resolve_type_ann(ann)
+                        } else {
+                            self.diags.push(Diagnostic::new(
+                                format!(
+                                    "extern function parameter `{}` needs a type, e.g. `{}: int`",
+                                    p.name, p.name
+                                ),
+                                p.span,
+                            ));
+                            Type::Unknown
+                        };
+                        params.push(ParamInfo {
+                            name: p.name.clone(),
+                            ty,
+                            default: None,
+                        });
+                    }
+                    let ret = if let Some(ann) = &ef.ret_ann {
+                        self.resolve_type_ann(ann)
+                    } else {
+                        Type::None
+                    };
+                    let rust_path = ef
+                        .rust_target
+                        .clone()
+                        .unwrap_or_else(|| ef.name.clone());
+                    let param_modes = vec![ParamMode::Owned; params.len()];
+                    self.typed.func_sigs.insert(
+                        ef.name.clone(),
+                        FuncSig {
+                            key: ef.name.clone(),
+                            name: ef.name.clone(),
+                            is_async: false,
+                            type_params: Vec::new(),
+                            params,
+                            ret,
+                            ret_annotated: true,
+                            param_modes,
+                            is_method: false,
+                            has_self: false,
+                            self_mut: false,
+                            class_name: None,
+                            extern_rust_path: Some(rust_path),
+                        },
+                    );
+                    self.fn_state.insert(ef.name.clone(), VisitState::Done);
+                }
                 TopItem::Class(c) => {
                     if self.is_exception_class(&c.name)
                         || self.typed.protocols.contains_key(&c.name)
@@ -804,6 +870,7 @@ impl<'a> Checker<'a> {
                 has_self,
                 self_mut: false,
                 class_name: class_name.map(|s| s.to_string()),
+                extern_rust_path: None,
             },
         );
         self.fn_defs.insert(key.to_string(), f);
@@ -2976,12 +3043,16 @@ impl<'a> Checker<'a> {
             let sig = self.typed.func_sigs.get(name).unwrap().clone();
             if sig.type_params.is_empty() {
                 let arg_map = self.match_args(&sig.name, &sig.params, args, span);
+                let kind = if let Some(rp) = &sig.extern_rust_path {
+                    CallKind::ExternFn {
+                        rust_path: rp.clone(),
+                    }
+                } else {
+                    CallKind::UserFn(name.clone())
+                };
                 self.typed.call_info.insert(
                     call_id,
-                    CallInfo {
-                        kind: CallKind::UserFn(name.clone()),
-                        arg_map,
-                    },
+                    CallInfo { kind, arg_map },
                 );
                 let ret_ty = self.store.deep_resolve(&sig.ret);
                 return if sig.is_async {

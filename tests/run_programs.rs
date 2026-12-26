@@ -1,6 +1,6 @@
-use rat_lang::compile_project;
+use rat_lang::compile_project_ext;
 use rat_lang::diagnostics::render_with;
-use rat_lang::driver::compile_rust_to_binary;
+use rat_lang::driver::compile_project_to_binary;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -22,12 +22,12 @@ fn run_all_programs() {
         let src = fs::read_to_string(&path).unwrap();
         let expected = fs::read_to_string(path.with_extension("out")).unwrap();
 
-        let rust_src = compile_project(&src, &name).unwrap_or_else(|(diags, map)| {
+        let proj = compile_project_ext(&src, &name).unwrap_or_else(|(diags, map)| {
             let rendered: String = diags.iter().map(|d| render_with(d, &map)).collect();
             panic!("compile failed for {}:\n{}", name, rendered);
         });
-        let bin = compile_rust_to_binary(&rust_src, None)
-            .unwrap_or_else(|e| panic!("rustc failed for {}:\n{}", name, e));
+        let bin = compile_project_to_binary(&proj, None)
+            .unwrap_or_else(|e| panic!("build failed for {}:\n{}", name, e));
         let output = Command::new(&bin)
             .output()
             .unwrap_or_else(|e| panic!("failed running {}: {}", name, e));

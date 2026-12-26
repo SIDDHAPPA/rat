@@ -1,0 +1,12 @@
+use std::cmp::max as std_max
+use rat_math_crate = { path = "../fixtures/rat_math_crate" }
+
+extern def std_max(a: int, b: int) -> int
+extern def rust_min(a: int, b: int) -> int = "std::cmp::min"
+extern def triple_add(a: int, b: int) -> int = "rat_math_crate::triple_add"
+extern def shout(s: str) -> str = "rat_math_crate::shout"
+
+print(std_max(12, 7))
+print(rust_min(12, 7))
+print(triple_add(4, 5))
+print(shout("rat"))

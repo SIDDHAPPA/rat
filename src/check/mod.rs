@@ -4,7 +4,7 @@ pub mod infer;
 pub mod modes;
 pub mod moves;
 
-use crate::ast::{Expr, NodeId, Program, TypeParam};
+use crate::ast::{CrateSpec, Expr, NodeId, Program, TypeParam};
 use crate::diagnostics::Diagnostic;
 use crate::types::Type;
 use std::collections::{HashMap, HashSet};
@@ -54,6 +54,7 @@ pub struct FuncSig {
     pub has_self: bool,
     pub self_mut: bool,
     pub class_name: Option<String>,
+    pub extern_rust_path: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -92,6 +93,7 @@ pub struct ProtocolInfo {
 #[derive(Clone, Debug)]
 pub enum CallKind {
     UserFn(String),
+    ExternFn { rust_path: String },
     ClassInit(String),     // has __init__
     ClassFieldInit(String), // direct field construction
     ClassMethod { class_name: String, method: String },
@@ -143,6 +145,7 @@ pub struct Typed {
     pub protocols: HashMap<String, ProtocolInfo>,
     pub protocol_impls: HashMap<String, Vec<String>>,
     pub imports: ImportInfo,
+    pub crate_deps: Vec<(String, CrateSpec)>,
     pub has_toplevel_stmts: bool,
     pub has_user_main: bool,
     pub toplevel_vars: HashSet<String>,

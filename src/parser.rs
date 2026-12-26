@@ -117,8 +117,10 @@ impl Parser {
             }
             let item = match self.peek_kind() {
                 TokenKind::Def | TokenKind::Async => TopItem::Func(self.parse_def()?),
+                TokenKind::Extern => TopItem::ExternFunc(self.parse_extern_def()?),
                 TokenKind::Class => TopItem::Class(self.parse_class()?),
                 TokenKind::Import | TokenKind::From => TopItem::Import(self.parse_import()?),
+                TokenKind::Use => self.parse_use_item()?,
                 _ => {
                     let s = self.parse_stmt()?;
                     TopItem::Stmt(s)
@@ -191,6 +193,174 @@ impl Parser {
             }
             _ => unreachable!(),
         }
+    }
+
+    fn parse_use_item(&mut self) -> Result<TopItem, Diagnostic> {
+        let start_tok = self.expect(&TokenKind::Use, "`use`")?;
+        let (first, first_span) = self.expect_ident("crate or module name")?;
+        if matches!(self.peek_kind(), TokenKind::Eq) {
+            self.advance();
+            let (spec, end_span) = match self.peek().clone() {
+                Token {
+                    kind: TokenKind::Str(ver),
+                    span,
+                } => {
+                    self.advance();
+                    (CrateSpec::Version(ver), span)
+                }
+                Token {
+                    kind: TokenKind::LBrace,
+                    ..
+                } => {
+                    self.advance();
+                    let (key, kspan) = self.expect_ident("dependency key (`path` or `version`)")?;
+                    self.expect(&TokenKind::Eq, "`=`")?;
+                    let val_tok = self.advance();
+                    let val = match val_tok.kind {
+                        TokenKind::Str(s) => s,
+                        _ => {
+                            return Err(Diagnostic::new(
+                                "expected string literal for dependency value",
+                                val_tok.span,
+                            ));
+                        }
+                    };
+                    if matches!(self.peek_kind(), TokenKind::Comma) {
+                        self.advance();
+                    }
+                    let end = self.expect(&TokenKind::RBrace, "`}`")?;
+                    let spec = match key.as_str() {
+                        "path" => CrateSpec::Path(val),
+                        "version" => CrateSpec::Version(val),
+                        _ => {
+                            return Err(Diagnostic::new(
+                                format!("unsupported dependency key `{}` (expected `path` or `version`)", key),
+                                kspan,
+                            ));
+                        }
+                    };
+                    (spec, end.span)
+                }
+                other => {
+                    return Err(Diagnostic::new(
+                        "expected version string or `{ path = \"...\" }`",
+                        other.span,
+                    ));
+                }
+            };
+            self.expect_stmt_end()?;
+            return Ok(TopItem::CrateDep {
+                name: first,
+                spec,
+                span: start_tok.span.merge(end_span),
+            });
+        }
+
+        // Rust path import: `use std::cmp::max [as alias]` or `use foo::*`
+        let mut path = first;
+        let mut end = first_span;
+        if !matches!(self.peek_kind(), TokenKind::ColonColon) {
+            return Err(Diagnostic::new(
+                "expected `::` for a Rust import or `=` for a Cargo crate dependency",
+                self.peek().span,
+            ));
+        }
+        while matches!(self.peek_kind(), TokenKind::ColonColon) {
+            self.advance();
+            path.push_str("::");
+            if matches!(self.peek_kind(), TokenKind::Star) {
+                let st = self.advance();
+                path.push('*');
+                end = st.span;
+                break;
+            }
+            let (seg, sspan) = self.expect_ident("path segment")?;
+            path.push_str(&seg);
+            end = sspan;
+        }
+        let alias = if matches!(self.peek_kind(), TokenKind::As) {
+            self.advance();
+            let (a, a_span) = self.expect_ident("alias name")?;
+            end = a_span;
+            Some(a)
+        } else {
+            None
+        };
+        self.expect_stmt_end()?;
+        Ok(TopItem::RustUse {
+            path,
+            alias,
+            span: start_tok.span.merge(end),
+        })
+    }
+
+    fn parse_extern_def(&mut self) -> Result<ExternFnDef, Diagnostic> {
+        let ext_tok = self.expect(&TokenKind::Extern, "`extern`")?;
+        self.expect(&TokenKind::Def, "`def`")?;
+        let (name, name_span) = self.expect_ident("extern function name")?;
+        self.expect(&TokenKind::LParen, "`(`")?;
+        let mut params = Vec::new();
+        while !matches!(self.peek_kind(), TokenKind::RParen) {
+            let (p_name, p_span) = self.expect_ident("parameter name")?;
+            let mut end_span = p_span;
+            let ann = if matches!(self.peek_kind(), TokenKind::Colon) {
+                self.advance();
+                let a = self.parse_type_ann()?;
+                end_span = a.span;
+                Some(a)
+            } else {
+                None
+            };
+            params.push(Param {
+                id: self.fresh_id(),
+                name: p_name,
+                ann,
+                default: None,
+                span: p_span.merge(end_span),
+            });
+            if matches!(self.peek_kind(), TokenKind::Comma) {
+                self.advance();
+            } else {
+                break;
+            }
+        }
+        let mut end = self.expect(&TokenKind::RParen, "`)`")?.span;
+        let ret_ann = if matches!(self.peek_kind(), TokenKind::Arrow) {
+            self.advance();
+            let r = self.parse_type_ann()?;
+            end = r.span;
+            Some(r)
+        } else {
+            None
+        };
+        let rust_target = if matches!(self.peek_kind(), TokenKind::Eq) {
+            self.advance();
+            let tok = self.advance();
+            match tok.kind {
+                TokenKind::Str(s) => {
+                    end = tok.span;
+                    Some(s)
+                }
+                _ => {
+                    return Err(Diagnostic::new(
+                        "expected Rust callable path string after `=`",
+                        tok.span,
+                    ));
+                }
+            }
+        } else {
+            None
+        };
+        self.expect_stmt_end()?;
+        Ok(ExternFnDef {
+            id: self.fresh_id(),
+            name,
+            name_span,
+            params,
+            ret_ann,
+            rust_target,
+            span: ext_tok.span.merge(end),
+        })
     }
 
     fn parse_type_params(&mut self) -> Result<Vec<TypeParam>, Diagnostic> {

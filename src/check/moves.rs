@@ -581,7 +581,7 @@ fn try_mark_owned_subexprs(
                         }
                     }
                 }
-                CallKind::ClassFieldInit(_) => {
+                CallKind::ClassFieldInit(_) | CallKind::ExternFn { .. } => {
                     for a in args {
                         try_mark_owned_expr(
                             &a.value, candidates, live_after, counts, mutated, typed, moved,
