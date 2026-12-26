@@ -531,6 +531,19 @@ impl<'a> Codegen<'a> {
         }
     }
 
+    /// The versions of the method `key` to write: what to add to its name, and the return type.
+    fn versions(&self, key: &str, ret: &Type) -> Vec<(&'static str, String)> {
+        let plain = match ret {
+            Type::None => String::new(),
+            ret => format!(" -> {}", self.rt(ret)),
+        };
+        let mut out = vec![("", plain)];
+        if self.raising.fns.contains(key) {
+            out.push((RETURNS_ERR, format!(" -> Result<{}, RatPayload>", self.rt(ret))));
+        }
+        out
+    }
+
     fn emit_dyn_enum(&mut self, cname: &str) {
         let rc = escape_rust_type_name(cname);
         let enum_name = format!("{}Dyn", rc);
@@ -716,34 +729,27 @@ impl<'a> Codegen<'a> {
                 }
                 arg_names.push(rn);
             }
-            let ret_str = if sig.ret == Type::None {
-                String::new()
-            } else {
-                format!(" -> {}", self.rt(&sig.ret))
-            };
-            self.line(&format!(
-                "fn {}({}){} {{",
-                escape_rust_ident(mname),
-                params.join(", "),
-                ret_str
-            ));
-            self.indent += 1;
-            self.line("match self {");
-            self.indent += 1;
-            for v in &variants {
-                let rv = escape_rust_type_name(v);
-                self.line(&format!(
-                    "{}::{}(__rat_o) => __rat_o.{}({}),",
-                    enum_name,
-                    rv,
-                    escape_rust_ident(mname),
-                    arg_names.join(", ")
-                ));
+            for (suffix, ret_str) in self.versions(&key, &sig.ret) {
+                let method = format!("{}{}", escape_rust_ident(mname), suffix);
+                self.line(&format!("fn {}({}){} {{", method, params.join(", "), ret_str));
+                self.indent += 1;
+                self.line("match self {");
+                self.indent += 1;
+                for v in &variants {
+                    let rv = escape_rust_type_name(v);
+                    self.line(&format!(
+                        "{}::{}(__rat_o) => __rat_o.{}({}),",
+                        enum_name,
+                        rv,
+                        method,
+                        arg_names.join(", ")
+                    ));
+                }
+                self.indent -= 1;
+                self.line("}");
+                self.indent -= 1;
+                self.line("}");
             }
-            self.indent -= 1;
-            self.line("}");
-            self.indent -= 1;
-            self.line("}");
         }
         self.indent -= 1;
         self.line("}");
@@ -817,17 +823,11 @@ impl<'a> Codegen<'a> {
                     ParamMode::BorrowMut => params.push(format!("{}: &mut {}", rn, rty)),
                 }
             }
-            let ret_str = if pm.ret == Type::None {
-                String::new()
-            } else {
-                format!(" -> {}", self.rt(&pm.ret))
-            };
-            self.line(&format!(
-                "fn {}({}){};",
-                escape_rust_ident(&pm.name),
-                params.join(", "),
-                ret_str
-            ));
+            let key = format!("{}::{}", pname, pm.name);
+            for (suffix, ret_str) in self.versions(&key, &pm.ret) {
+                let method = format!("{}{}", escape_rust_ident(&pm.name), suffix);
+                self.line(&format!("fn {}({}){};", method, params.join(", "), ret_str));
+            }
         }
         self.indent -= 1;
         self.line("}");
@@ -862,29 +862,17 @@ impl<'a> Codegen<'a> {
                         }
                         arg_names.push(rn);
                     }
-                    let ret_str = if pm.ret == Type::None {
-                        String::new()
-                    } else {
-                        format!(" -> {}", self.rt(&pm.ret))
-                    };
-                    self.line(&format!(
-                        "fn {}({}){} {{",
-                        escape_rust_ident(&pm.name),
-                        params.join(", "),
-                        ret_str
-                    ));
-                    self.indent += 1;
-                    self.line(&format!(
-                        "{}::{}({})",
-                        target,
-                        escape_rust_ident(&pm.name),
-                        std::iter::once("self".to_string())
-                            .chain(arg_names)
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ));
-                    self.indent -= 1;
-                    self.line("}");
+                    let key = format!("{}::{}", pname, pm.name);
+                    for (suffix, ret_str) in self.versions(&key, &pm.ret) {
+                        let method = format!("{}{}", escape_rust_ident(&pm.name), suffix);
+                        self.line(&format!("fn {}({}){} {{", method, params.join(", "), ret_str));
+                        self.indent += 1;
+                        let args: Vec<&str> =
+                            std::iter::once("self").chain(arg_names.iter().map(|a| a.as_str())).collect();
+                        self.line(&format!("{}::{}({})", target, method, args.join(", ")));
+                        self.indent -= 1;
+                        self.line("}");
+                    }
                 }
                 self.indent -= 1;
                 self.line("}");
@@ -1031,35 +1019,28 @@ impl<'a> Codegen<'a> {
                 }
                 arg_names.push(rn);
             }
-            let ret_str = if pm.ret == Type::None {
-                String::new()
-            } else {
-                format!(" -> {}", self.rt(&pm.ret))
-            };
-            self.line(&format!(
-                "fn {}({}){} {{",
-                escape_rust_ident(&pm.name),
-                params.join(", "),
-                ret_str
-            ));
-            self.indent += 1;
-            self.line("match self {");
-            self.indent += 1;
-            self.line(&format!("{}::__RatEmpty => unreachable!(),", enum_name));
-            for cname in &impls {
-                let rc = escape_rust_type_name(cname);
-                self.line(&format!(
-                    "{}::{}(__rat_o) => __rat_o.{}({}),",
-                    enum_name,
-                    rc,
-                    escape_rust_ident(&pm.name),
-                    arg_names.join(", ")
-                ));
+            let key = format!("{}::{}", pname, pm.name);
+            for (suffix, ret_str) in self.versions(&key, &pm.ret) {
+                let method = format!("{}{}", escape_rust_ident(&pm.name), suffix);
+                self.line(&format!("fn {}({}){} {{", method, params.join(", "), ret_str));
+                self.indent += 1;
+                self.line("match self {");
+                self.indent += 1;
+                self.line(&format!("{}::__RatEmpty => unreachable!(),", enum_name));
+                for cname in &impls {
+                    self.line(&format!(
+                        "{}::{}(__rat_o) => __rat_o.{}({}),",
+                        enum_name,
+                        escape_rust_type_name(cname),
+                        method,
+                        arg_names.join(", ")
+                    ));
+                }
+                self.indent -= 1;
+                self.line("}");
+                self.indent -= 1;
+                self.line("}");
             }
-            self.indent -= 1;
-            self.line("}");
-            self.indent -= 1;
-            self.line("}");
         }
         self.indent -= 1;
         self.line("}");
@@ -1334,6 +1315,23 @@ impl<'a> Codegen<'a> {
                 self.line("__rat_obj");
                 self.indent -= 1;
                 self.line("}");
+                if self.raising.fns.contains(&init_key) {
+                    self.line(&format!(
+                        "fn __rat_new{}({}) -> Result<Self, RatPayload> {{",
+                        RETURNS_ERR,
+                        param_list.join(", ")
+                    ));
+                    self.indent += 1;
+                    self.line("let mut __rat_obj = Self::default();");
+                    self.line(&format!(
+                        "__rat_obj.__init__{}({})?;",
+                        RETURNS_ERR,
+                        arg_list.join(", ")
+                    ));
+                    self.line("Ok(__rat_obj)");
+                    self.indent -= 1;
+                    self.line("}");
+                }
             }
             self.indent -= 1;
             self.line("}");

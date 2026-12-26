@@ -1,0 +1,51 @@
+from math import floor, ceil, sin, log, exp, sqrt
+import math
+def run(i: int, e: list[int], s: str, z: int) -> float:
+    if i == 0:
+        return min(e)
+    if i == 1:
+        return max(e)
+    if i == 2:
+        return max({k: 1 for k in e})
+    if i == 3:
+        return len(s[::z])
+    if i == 4:
+        return len([1, 2][::z])
+    if i == 5:
+        return len(list(range(1, 5, z)))
+    if i == 6:
+        return 0.0 ** -1.0
+    if i == 7:
+        return float(int(float("inf")))
+    if i == 8:
+        return float(int(float("nan")))
+    if i == 9:
+        return log(0.0)
+    if i == 10:
+        return exp(1000.0)
+    if i == 11:
+        return math.pow(-8.0, 0.5)
+    if i == 12:
+        return float(floor(float("inf")))
+    if i == 13:
+        return float(ceil(float("inf")))
+    if i == 14:
+        return float(round(float("nan")))
+    if i == 15:
+        return 10.0 ** 400.0
+    if i == 16:
+        return sin(0.0) + 2 ** 10 + len(s[::-1]) + max([1, 5, 2]) + min({4, 3}) + len(range(0, 10, 3)) + round(2.5) + int(7.9)
+    if i == 17:
+        return float(max(x for x in e))
+    if i == 18:
+        return float("q")
+    return 1.5
+for i in range(20):
+    try:
+        print(i, run(i, [], "abc", 0))
+    except ValueError as e:
+        print(i, "V")
+    except ZeroDivisionError as e:
+        print(i, "Z")
+    except OverflowError as e:
+        print(i, "O")

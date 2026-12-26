@@ -1,0 +1,20 @@
+import os
+def load(p: str) -> str:
+    with open(p) as f:
+        return f.read()
+for p in ["/nonexistent/x", "/dev/null"]:
+    try:
+        print(len(load(p)))
+    except FileNotFoundError as e:
+        print("missing")
+    except OSError as e:
+        print("os")
+    try:
+        os.listdir(p)
+        print("ok")
+    except OSError as e:
+        print("list")
+    try:
+        os.remove("/nonexistent/y")
+    except FileNotFoundError as e:
+        print("rm")

@@ -144,6 +144,12 @@ fn rat_payload(kind: &str, msg: String) -> RatPayload {
     Box::new(RatException::new(kind, msg))
 }
 
+/// The value of `result`, or else unwinds with its exception.
+#[inline]
+fn rat_ok<T>(result: Result<T, RatPayload>) -> T {
+    result.unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+}
+
 fn rat_raise_exc(exc: RatException) -> ! {
     std::panic::resume_unwind(Box::new(exc));
 }
@@ -610,31 +616,56 @@ impl<T: RatShow> RatShow for std::collections::BTreeSet<T> {
 }
 
 fn rat_set_remove<T: Ord + RatShow>(s: &mut std::collections::BTreeSet<T>, v: &T) {
+    rat_ok(rat_set_remove_or(s, v))
+}
+
+fn rat_set_remove_or<T: Ord + RatShow>(
+    s: &mut std::collections::BTreeSet<T>,
+    v: &T,
+) -> Result<(), RatPayload> {
     if !s.remove(v) {
-        rat_raise("KeyError", v.rat_repr());
+        return Err(rat_payload("KeyError", v.rat_repr()));
     }
+    Ok(())
 }
 
 fn rat_set_pop<T: Ord + Clone>(s: &mut std::collections::BTreeSet<T>) -> T {
-    match s.pop_first() {
+    rat_ok(rat_set_pop_or(s))
+}
+
+fn rat_set_pop_or<T: Ord + Clone>(s: &mut std::collections::BTreeSet<T>) -> Result<T, RatPayload> {
+    Ok(match s.pop_first() {
         Some(v) => v,
-        None => rat_raise("KeyError", "'pop from an empty set'".to_string()),
-    }
+        None => return Err(rat_payload("KeyError", "'pop from an empty set'".to_string())),
+    })
 }
 
 fn rat_list_del<T>(v: &mut Vec<T>, idx: i64) {
+    rat_ok(rat_list_del_or(v, idx))
+}
+
+fn rat_list_del_or<T>(v: &mut Vec<T>, idx: i64) -> Result<(), RatPayload> {
     let len = v.len() as i64;
     let i = if idx < 0 { idx + len } else { idx };
     if i < 0 || i >= len {
-        rat_raise("IndexError", "list index out of range".to_string());
+        return Err(rat_payload("IndexError", "list index out of range".to_string()));
     }
     v.remove(i as usize);
+    Ok(())
 }
 
 fn rat_dict_del<K: Ord + RatShow, V>(m: &mut std::collections::BTreeMap<K, V>, k: &K) {
+    rat_ok(rat_dict_del_or(m, k))
+}
+
+fn rat_dict_del_or<K: Ord + RatShow, V>(
+    m: &mut std::collections::BTreeMap<K, V>,
+    k: &K,
+) -> Result<(), RatPayload> {
     if m.remove(k).is_none() {
-        rat_raise("KeyError", k.rat_repr());
+        return Err(rat_payload("KeyError", k.rat_repr()));
     }
+    Ok(())
 }
 
 impl<A: RatShow> RatShow for (A,) {
@@ -709,6 +740,13 @@ fn rat_at_mut<T>(xs: &mut Vec<T>, idx: i64) -> &mut T {
     }
 }
 
+fn rat_at_mut_or<T>(xs: &mut Vec<T>, idx: i64) -> Result<&mut T, RatPayload> {
+    Ok(match rat_norm_index(xs.len(), idx) {
+        Some(i) => &mut xs[i],
+        None => return Err(rat_payload("IndexError", "list index out of range".to_string())),
+    })
+}
+
 fn rat_list_pop<T>(xs: &mut Vec<T>, idx: Option<i64>) -> T {
     if xs.is_empty() {
         panic!("pop from empty list");
@@ -722,6 +760,19 @@ fn rat_list_pop<T>(xs: &mut Vec<T>, idx: Option<i64>) -> T {
     }
 }
 
+fn rat_list_pop_or<T>(xs: &mut Vec<T>, idx: Option<i64>) -> Result<T, RatPayload> {
+    if xs.is_empty() {
+        return Err(rat_payload("IndexError", "pop from empty list".to_string()));
+    }
+    Ok(match idx {
+        None => xs.pop().unwrap(),
+        Some(i) => match rat_norm_index(xs.len(), i) {
+            Some(pos) => xs.remove(pos),
+            None => return Err(rat_payload("IndexError", "pop index out of range".to_string())),
+        },
+    })
+}
+
 fn rat_list_insert<T>(xs: &mut Vec<T>, idx: i64, val: T) {
     let len = xs.len() as i64;
     let pos = if idx < 0 {
@@ -733,19 +784,28 @@ fn rat_list_insert<T>(xs: &mut Vec<T>, idx: i64, val: T) {
 }
 
 fn rat_list_index<T: PartialEq>(xs: &Vec<T>, val: &T) -> i64 {
-    match xs.iter().position(|x| x == val) {
+    rat_ok(rat_list_index_or(xs, val))
+}
+
+fn rat_list_index_or<T: PartialEq>(xs: &Vec<T>, val: &T) -> Result<i64, RatPayload> {
+    Ok(match xs.iter().position(|x| x == val) {
         Some(i) => i as i64,
-        None => panic!("ValueError: item is not in list"),
-    }
+        None => return Err(rat_payload("ValueError", "item is not in list".to_string())),
+    })
 }
 
 fn rat_list_remove<T: PartialEq>(xs: &mut Vec<T>, val: &T) {
+    rat_ok(rat_list_remove_or(xs, val))
+}
+
+fn rat_list_remove_or<T: PartialEq>(xs: &mut Vec<T>, val: &T) -> Result<(), RatPayload> {
     match xs.iter().position(|x| x == val) {
         Some(i) => {
             xs.remove(i);
         }
-        None => panic!("ValueError: item is not in list"),
+        None => return Err(rat_payload("ValueError", "item is not in list".to_string())),
     }
+    Ok(())
 }
 
 fn rat_list_repeat<T: Clone>(xs: &Vec<T>, n: i64) -> Vec<T> {
@@ -794,14 +854,31 @@ fn rat_dict_mut<'a, K: Ord + RatShow, V>(
     }
 }
 
+fn rat_dict_mut_or<'a, K: Ord + RatShow, V>(
+    d: &'a mut std::collections::BTreeMap<K, V>,
+    k: &K,
+) -> Result<&'a mut V, RatPayload> {
+    Ok(match d.get_mut(k) {
+        Some(v) => v,
+        None => return Err(rat_payload("KeyError", k.rat_repr())),
+    })
+}
+
 fn rat_dict_pop<K: Ord + RatShow, V>(
     d: &mut std::collections::BTreeMap<K, V>,
     k: &K,
 ) -> V {
-    match d.remove(k) {
+    rat_ok(rat_dict_pop_or(d, k))
+}
+
+fn rat_dict_pop_or<K: Ord + RatShow, V>(
+    d: &mut std::collections::BTreeMap<K, V>,
+    k: &K,
+) -> Result<V, RatPayload> {
+    Ok(match d.remove(k) {
         Some(v) => v,
-        None => panic!("KeyError: {}", k.rat_repr()),
-    }
+        None => return Err(rat_payload("KeyError", k.rat_repr())),
+    })
 }
 
 fn rat_floordiv_or(a: i64, b: i64) -> Result<i64, RatPayload> {
@@ -832,10 +909,14 @@ fn rat_floordiv(a: i64, b: i64) -> i64 {
 }
 
 fn rat_floordiv_f(a: f64, b: f64) -> f64 {
+    rat_ok(rat_floordiv_f_or(a, b))
+}
+
+fn rat_floordiv_f_or(a: f64, b: f64) -> Result<f64, RatPayload> {
     if b == 0.0 {
-        panic!("division by zero");
+        return Err(rat_payload("ZeroDivisionError", "division by zero".to_string()));
     }
-    (a / b).floor()
+    Ok((a / b).floor())
 }
 
 fn rat_mod(a: i64, b: i64) -> i64 {
@@ -851,20 +932,28 @@ fn rat_mod(a: i64, b: i64) -> i64 {
 }
 
 fn rat_mod_f(a: f64, b: f64) -> f64 {
+    rat_ok(rat_mod_f_or(a, b))
+}
+
+fn rat_mod_f_or(a: f64, b: f64) -> Result<f64, RatPayload> {
     if b == 0.0 {
-        panic!("division by zero");
+        return Err(rat_payload("ZeroDivisionError", "division by zero".to_string()));
     }
     let r = a % b;
-    if r != 0.0 && ((r < 0.0) != (b < 0.0)) {
+    Ok(if r != 0.0 && ((r < 0.0) != (b < 0.0)) {
         r + b
     } else {
         r
-    }
+    })
 }
 
 fn rat_ipow(base: i64, exp: i64) -> i64 {
+    rat_ok(rat_ipow_or(base, exp))
+}
+
+fn rat_ipow_or(base: i64, exp: i64) -> Result<i64, RatPayload> {
     if exp < 0 {
-        panic!("negative exponent in integer power");
+        return Err(rat_payload("ValueError", "negative exponent in integer power".to_string()));
     }
     let small = match u32::try_from(exp) {
         Ok(e) => base.checked_pow(e),
@@ -874,71 +963,87 @@ fn rat_ipow(base: i64, exp: i64) -> i64 {
             _ => None,
         },
     };
-    small.unwrap_or_else(|| panic!("integer overflow"))
+    small.ok_or_else(|| rat_payload("OverflowError", "integer overflow".to_string()))
 }
 
 fn rat_fpow(a: f64, b: f64) -> f64 {
+    rat_ok(rat_fpow_or(a, b))
+}
+
+fn rat_fpow_or(a: f64, b: f64) -> Result<f64, RatPayload> {
     if a == 0.0 && b < 0.0 {
-        rat_raise(
+        return Err(rat_payload(
             "ZeroDivisionError",
             "0.0 cannot be raised to a negative power".to_string(),
-        );
+        ));
     }
     let r = a.powf(b);
     if a.is_finite() && b.is_finite() {
         if r.is_nan() {
-            rat_raise(
+            return Err(rat_payload(
                 "ValueError",
                 "negative number cannot be raised to a fractional power".to_string(),
-            );
+            ));
         }
         if r.is_infinite() {
-            rat_raise("OverflowError", "result is too large for a float".to_string());
+            return Err(rat_payload("OverflowError", "result is too large for a float".to_string()));
         }
     }
-    r
+    Ok(r)
 }
 
 #[inline]
 fn rat_sqrt(x: f64) -> f64 {
+    rat_ok(rat_sqrt_or(x))
+}
+
+fn rat_sqrt_or(x: f64) -> Result<f64, RatPayload> {
     if x < 0.0 {
-        rat_raise("ValueError", "math domain error".to_string());
+        return Err(rat_payload("ValueError", "math domain error".to_string()));
     }
-    x.sqrt()
+    Ok(x.sqrt())
 }
 
 /// Checks the result `r` of a `math` function called with `args`.
 #[inline]
 fn rat_math_check(r: f64, args: &[f64], pole: bool) -> f64 {
+    rat_ok(rat_math_check_or(r, args, pole))
+}
+
+fn rat_math_check_or(r: f64, args: &[f64], pole: bool) -> Result<f64, RatPayload> {
     if r.is_nan() && !args.iter().any(|a| a.is_nan()) || pole {
-        rat_raise("ValueError", "math domain error".to_string());
+        return Err(rat_payload("ValueError", "math domain error".to_string()));
     }
     if r.is_infinite() && args.iter().all(|a| a.is_finite()) {
-        rat_raise("OverflowError", "math range error".to_string());
+        return Err(rat_payload("OverflowError", "math range error".to_string()));
     }
-    r
+    Ok(r)
 }
 
 #[inline]
 fn rat_float_to_int(x: f64) -> i64 {
-    if x >= -9223372036854775808.0 && x < 9223372036854775808.0 {
-        return x as i64;
-    }
-    if x.is_nan() {
-        rat_raise("ValueError", "cannot convert float NaN to integer".to_string());
-    }
-    if x.is_infinite() {
-        rat_raise(
-            "OverflowError",
-            "cannot convert float infinity to integer".to_string(),
-        );
-    }
-    rat_raise("OverflowError", "float too large to convert to int".to_string());
+    rat_ok(rat_float_to_int_or(x))
 }
 
-fn rat_slice_bounds(len: i64, start: Option<i64>, stop: Option<i64>, step: i64) -> Vec<usize> {
+fn rat_float_to_int_or(x: f64) -> Result<i64, RatPayload> {
+    if x >= -9223372036854775808.0 && x < 9223372036854775808.0 {
+        return Ok(x as i64);
+    }
+    if x.is_nan() {
+        return Err(rat_payload("ValueError", "cannot convert float NaN to integer".to_string()));
+    }
+    if x.is_infinite() {
+        return Err(rat_payload(
+            "OverflowError",
+            "cannot convert float infinity to integer".to_string(),
+        ));
+    }
+    Err(rat_payload("OverflowError", "float too large to convert to int".to_string()))
+}
+
+fn rat_slice_bounds(len: i64, start: Option<i64>, stop: Option<i64>, step: i64) -> Result<Vec<usize>, RatPayload> {
     if step == 0 {
-        panic!("ValueError: slice step cannot be zero");
+        return Err(rat_payload("ValueError", "slice step cannot be zero".to_string()));
     }
     let mut out = Vec::new();
     if step > 0 {
@@ -974,12 +1079,16 @@ fn rat_slice_bounds(len: i64, start: Option<i64>, stop: Option<i64>, step: i64) 
             i += step;
         }
     }
-    out
+    Ok(out)
 }
 
 fn rat_slice_list<T: Clone>(xs: &Vec<T>, start: Option<i64>, stop: Option<i64>, step: Option<i64>) -> Vec<T> {
-    let idxs = rat_slice_bounds(xs.len() as i64, start, stop, step.unwrap_or(1));
-    idxs.into_iter().map(|i| xs[i].clone()).collect()
+    rat_ok(rat_slice_list_or(xs, start, stop, step))
+}
+
+fn rat_slice_list_or<T: Clone>(xs: &Vec<T>, start: Option<i64>, stop: Option<i64>, step: Option<i64>) -> Result<Vec<T>, RatPayload> {
+    let idxs = rat_slice_bounds(xs.len() as i64, start, stop, step.unwrap_or(1))?;
+    Ok(idxs.into_iter().map(|i| xs[i].clone()).collect())
 }
 
 /// Strings are UTF-8, where finding a character by its number means counting from the start.
@@ -1137,28 +1246,37 @@ fn rat_str_byte(s: &str, info: &mut RatStrInfo, i: usize) -> usize {
 }
 
 fn rat_slice_str(s: &str, start: Option<i64>, stop: Option<i64>, step: Option<i64>) -> String {
+    rat_ok(rat_slice_str_or(s, start, stop, step))
+}
+
+fn rat_slice_str_or(s: &str, start: Option<i64>, stop: Option<i64>, step: Option<i64>) -> Result<String, RatPayload> {
     let mut info = rat_str_info(s);
     let step = step.unwrap_or(1);
-    let idxs = rat_slice_bounds(info.chars as i64, start, stop, step);
+    let idxs = rat_slice_bounds(info.chars as i64, start, stop, step)?;
     let (Some(&first), Some(&last)) = (idxs.first(), idxs.last()) else {
-        return String::new();
+        return Ok(String::new());
     };
     if step == 1 {
         let from = rat_str_byte(s, &mut info, first);
         let to = rat_str_byte(s, &mut info, last + 1);
-        return s[from..to].to_string();
+        return Ok(s[from..to].to_string());
     }
-    idxs.into_iter()
+    Ok(idxs
+        .into_iter()
         .filter_map(|i| s[rat_str_byte(s, &mut info, i)..].chars().next())
-        .collect()
+        .collect())
 }
 
 fn rat_str_at(s: &str, idx: i64) -> String {
+    rat_ok(rat_str_at_or(s, idx))
+}
+
+fn rat_str_at_or(s: &str, idx: i64) -> Result<String, RatPayload> {
     let mut info = rat_str_info(s);
-    match rat_norm_index(info.chars, idx) {
+    Ok(match rat_norm_index(info.chars, idx) {
         Some(i) => s[rat_str_byte(s, &mut info, i)..].chars().take(1).collect(),
-        None => panic!("string index out of range"),
-    }
+        None => return Err(rat_payload("IndexError", "string index out of range".to_string())),
+    })
 }
 
 /// A parameter that the function changes in place, for the caller to see, and also gives new
@@ -1277,6 +1395,17 @@ struct RatRange {
     step: i64,
 }
 
+fn rat_range_or(start: i64, stop: i64, step: i64) -> Result<RatRange, RatPayload> {
+    if step == 0 {
+        return Err(rat_payload("ValueError", "range() arg 3 must not be zero".to_string()));
+    }
+    Ok(RatRange { cur: start, stop, step })
+}
+
+fn rat_range(start: i64, stop: i64, step: i64) -> RatRange {
+    rat_ok(rat_range_or(start, stop, step))
+}
+
 impl RatRange {
     fn new(start: i64, stop: i64, step: i64) -> Self {
         if step == 0 {
@@ -1359,19 +1488,11 @@ fn rat_parse_float_or(s: &str) -> Result<f64, RatPayload> {
 }
 
 fn rat_parse_int(s: &str) -> i64 {
-    let t = s.trim();
-    match t.parse::<i64>() {
-        Ok(v) => v,
-        Err(_) => panic!("ValueError: invalid literal for int(): '{}'", s),
-    }
+    rat_ok(rat_parse_int_or(s))
 }
 
 fn rat_parse_float(s: &str) -> f64 {
-    let t = s.trim();
-    match t.parse::<f64>() {
-        Ok(v) => v,
-        Err(_) => panic!("ValueError: could not convert string to float: '{}'", s),
-    }
+    rat_ok(rat_parse_float_or(s))
 }
 
 fn rat_round_even(x: f64) -> f64 {
@@ -1418,23 +1539,31 @@ fn rat_best_of<T: PartialOrd>(
     mut items: impl Iterator<Item = T>,
     name: &str,
     better: impl Fn(&T, &T) -> bool,
-) -> T {
+) -> Result<T, RatPayload> {
     let Some(mut best) = items.next() else {
-        rat_raise("ValueError", format!("{}() iterable argument is empty", name));
+        return Err(rat_payload("ValueError", format!("{}() iterable argument is empty", name)));
     };
     for x in items {
         if better(&x, &best) {
             best = x;
         }
     }
-    best
+    Ok(best)
 }
 
 fn rat_min_of<T: PartialOrd>(items: impl Iterator<Item = T>) -> T {
+    rat_ok(rat_min_of_or(items))
+}
+
+fn rat_min_of_or<T: PartialOrd>(items: impl Iterator<Item = T>) -> Result<T, RatPayload> {
     rat_best_of(items, "min", |a, b| a < b)
 }
 
 fn rat_max_of<T: PartialOrd>(items: impl Iterator<Item = T>) -> T {
+    rat_ok(rat_max_of_or(items))
+}
+
+fn rat_max_of_or<T: PartialOrd>(items: impl Iterator<Item = T>) -> Result<T, RatPayload> {
     rat_best_of(items, "max", |a, b| a > b)
 }
 
@@ -1842,17 +1971,28 @@ impl<T: RatShow> RatShow for RatMutex<T> {
 
 /// A callable value. Arguments are passed by `&mut` so that a function which modifies its
 /// parameter can hand the change back to the caller.
-struct RatFn<Args, R>(Option<std::sync::Arc<dyn Fn(&mut Args) -> R + Send + Sync>>);
+struct RatFn<Args, R>(RatCode<Args, R>);
+
+enum RatCode<Args, R> {
+    Missing,
+    Plain(std::sync::Arc<dyn Fn(&mut Args) -> R + Send + Sync>),
+    /// Returns its exceptions instead of unwinding.
+    Raising(std::sync::Arc<dyn Fn(&mut Args) -> Result<R, RatPayload> + Send + Sync>),
+}
 
 impl<Args, R> Clone for RatFn<Args, R> {
     fn clone(&self) -> Self {
-        Self(self.0.clone())
+        Self(match &self.0 {
+            RatCode::Missing => RatCode::Missing,
+            RatCode::Plain(f) => RatCode::Plain(f.clone()),
+            RatCode::Raising(f) => RatCode::Raising(f.clone()),
+        })
     }
 }
 
 impl<Args, R> Default for RatFn<Args, R> {
     fn default() -> Self {
-        Self(None)
+        Self(RatCode::Missing)
     }
 }
 
@@ -1864,19 +2004,13 @@ impl<Args, R> std::fmt::Debug for RatFn<Args, R> {
 
 impl<Args, R> PartialEq for RatFn<Args, R> {
     fn eq(&self, other: &Self) -> bool {
-        match (&self.0, &other.0) {
-            (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
-            (None, None) => true,
-            _ => false,
-        }
+        self.address() == other.address()
     }
 }
 
 impl<Args, R> PartialOrd for RatFn<Args, R> {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        let a = self.0.as_ref().map(|p| std::sync::Arc::as_ptr(p) as *const () as usize).unwrap_or(0);
-        let b = other.0.as_ref().map(|p| std::sync::Arc::as_ptr(p) as *const () as usize).unwrap_or(0);
-        a.partial_cmp(&b)
+        self.address().partial_cmp(&other.address())
     }
 }
 
@@ -1888,13 +2022,38 @@ impl<Args, R> RatShow for RatFn<Args, R> {
 
 impl<Args, R> RatFn<Args, R> {
     fn new<F: Fn(&mut Args) -> R + Send + Sync + 'static>(f: F) -> Self {
-        Self(Some(std::sync::Arc::new(f)))
+        Self(RatCode::Plain(std::sync::Arc::new(f)))
+    }
+
+    fn raising<F>(f: F) -> Self
+    where
+        F: Fn(&mut Args) -> Result<R, RatPayload> + Send + Sync + 'static,
+    {
+        Self(RatCode::Raising(std::sync::Arc::new(f)))
+    }
+
+    fn address(&self) -> usize {
+        match &self.0 {
+            RatCode::Missing => 0,
+            RatCode::Plain(f) => std::sync::Arc::as_ptr(f) as *const () as usize,
+            RatCode::Raising(f) => std::sync::Arc::as_ptr(f) as *const () as usize,
+        }
     }
 
     fn call(&self, args: &mut Args) -> R {
         match &self.0 {
-            Some(f) => f(args),
-            None => rat_raise("TypeError", "called uninitialized function".to_string()),
+            RatCode::Plain(f) => f(args),
+            _ => rat_ok(self.call_or(args)),
+        }
+    }
+
+    fn call_or(&self, args: &mut Args) -> Result<R, RatPayload> {
+        match &self.0 {
+            RatCode::Plain(f) => Ok(f(args)),
+            RatCode::Raising(f) => f(args),
+            RatCode::Missing => {
+                Err(rat_payload("TypeError", "called uninitialized function".to_string()))
+            }
         }
     }
 }
@@ -1940,15 +2099,19 @@ impl RatShow for RatFile {
     }
 }
 
-fn rat_io_err(e: std::io::Error, path: &str) -> ! {
-    if e.kind() == std::io::ErrorKind::NotFound {
-        rat_raise("FileNotFoundError", format!("{}: {}", path, e));
-    } else {
-        rat_raise("OSError", format!("{}: {}", path, e));
-    }
+fn rat_io_err(e: std::io::Error, path: &str) -> RatPayload {
+    let kind = match e.kind() {
+        std::io::ErrorKind::NotFound => "FileNotFoundError",
+        _ => "OSError",
+    };
+    rat_payload(kind, format!("{}: {}", path, e))
 }
 
 fn rat_open(path: &str, mode: &str) -> RatFile {
+    rat_ok(rat_open_or(path, mode))
+}
+
+fn rat_open_or(path: &str, mode: &str) -> Result<RatFile, RatPayload> {
     let mut opts = std::fs::OpenOptions::new();
     match mode {
         "r" | "rt" | "rb" => {
@@ -1963,16 +2126,16 @@ fn rat_open(path: &str, mode: &str) -> RatFile {
         "r+" | "w+" => {
             opts.read(true).write(true).create(mode == "w+").truncate(mode == "w+");
         }
-        _ => rat_raise("ValueError", format!("unsupported file mode: {}", mode)),
+        _ => return Err(rat_payload("ValueError", format!("unsupported file mode: {}", mode))),
     }
     let file = match opts.open(path) {
         Ok(f) => f,
-        Err(e) => rat_io_err(e, path),
+        Err(e) => return Err(rat_io_err(e, path)),
     };
-    RatFile {
+    Ok(RatFile {
         inner: std::sync::Arc::new(std::sync::Mutex::new(Some(file))),
         path: path.to_string(),
-    }
+    })
 }
 
 fn rat_file_read(f: &RatFile) -> String {
@@ -1983,7 +2146,7 @@ fn rat_file_read(f: &RatFile) -> String {
     };
     let mut buf = String::new();
     if let Err(e) = file.read_to_string(&mut buf) {
-        rat_io_err(e, &f.path);
+        std::panic::resume_unwind(rat_io_err(e, &f.path));
     }
     buf
 }
@@ -2024,7 +2187,7 @@ fn rat_file_readline(f: &RatFile) -> String {
                     break;
                 }
             }
-            Err(e) => rat_io_err(e, &f.path),
+            Err(e) => std::panic::resume_unwind(rat_io_err(e, &f.path)),
         }
     }
     String::from_utf8_lossy(&bytes).to_string()
@@ -2037,7 +2200,7 @@ fn rat_file_write(f: &RatFile, s: &str) -> i64 {
         rat_raise("ValueError", "I/O operation on closed file".to_string());
     };
     if let Err(e) = file.write_all(s.as_bytes()) {
-        rat_io_err(e, &f.path);
+        std::panic::resume_unwind(rat_io_err(e, &f.path));
     }
     s.chars().count() as i64
 }
@@ -2064,28 +2227,37 @@ fn rat_os_exists(path: &str) -> bool {
 }
 
 fn rat_os_read_text(path: &str) -> String {
-    match std::fs::read_to_string(path) {
-        Ok(s) => s,
-        Err(e) => rat_io_err(e, path),
-    }
+    rat_ok(rat_os_read_text_or(path))
+}
+
+fn rat_os_read_text_or(path: &str) -> Result<String, RatPayload> {
+    std::fs::read_to_string(path).map_err(|e| rat_io_err(e, path))
 }
 
 fn rat_os_write_text(path: &str, content: &str) {
-    if let Err(e) = std::fs::write(path, content) {
-        rat_io_err(e, path);
-    }
+    rat_ok(rat_os_write_text_or(path, content))
+}
+
+fn rat_os_write_text_or(path: &str, content: &str) -> Result<(), RatPayload> {
+    std::fs::write(path, content).map_err(|e| rat_io_err(e, path))
 }
 
 fn rat_os_remove(path: &str) {
-    if let Err(e) = std::fs::remove_file(path) {
-        rat_io_err(e, path);
-    }
+    rat_ok(rat_os_remove_or(path))
+}
+
+fn rat_os_remove_or(path: &str) -> Result<(), RatPayload> {
+    std::fs::remove_file(path).map_err(|e| rat_io_err(e, path))
 }
 
 fn rat_os_listdir(path: &str) -> Vec<String> {
+    rat_ok(rat_os_listdir_or(path))
+}
+
+fn rat_os_listdir_or(path: &str) -> Result<Vec<String>, RatPayload> {
     let rd = match std::fs::read_dir(path) {
         Ok(r) => r,
-        Err(e) => rat_io_err(e, path),
+        Err(e) => return Err(rat_io_err(e, path)),
     };
     let mut out = Vec::new();
     for entry in rd {
@@ -2094,7 +2266,7 @@ fn rat_os_listdir(path: &str) -> Vec<String> {
         }
     }
     out.sort();
-    out
+    Ok(out)
 }
 
 /// `f"{x:.2f}"`

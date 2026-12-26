@@ -1,0 +1,55 @@
+from math import sqrt
+def run(i: int, xs: list[int], d: dict[str, int], s: set[int]) -> int:
+    if i == 0:
+        return xs.pop()
+    if i == 1:
+        return xs.pop(9)
+    if i == 2:
+        xs.remove(42)
+    if i == 3:
+        return xs.index(42)
+    if i == 4:
+        return d.pop("zz")
+    if i == 5:
+        s.remove(42)
+    if i == 6:
+        xs[7] = 1
+    if i == 7:
+        d["q"] += 1
+    if i == 8:
+        del xs[8]
+    if i == 9:
+        del d["w"]
+    if i == 10:
+        xs[0] //= len(s) - 1
+    if i == 11:
+        xs[0] %= 0
+    if i == 12:
+        return len("abc"[5])
+    if i == 13:
+        return int(sqrt(-1.0))
+    if i == 14:
+        s.pop()
+        s.pop()
+    if i == 15:
+        xs[0] += int("q")
+    if i == 16:
+        return int(2.5 // 0.0)
+    if i == 17:
+        return int(2.5 % 0.0)
+    return i
+for i in range(19):
+    xs = [1, 2] if i > 0 else [7]
+    d = {"a": 1}
+    s = {5}
+    for _ in range(2):
+        try:
+            print(i, run(i, xs, d, s), xs, d, s)
+        except IndexError as e:
+            print(i, "I", xs, d)
+        except KeyError as e:
+            print(i, "K", xs, d, s)
+        except ValueError as e:
+            print(i, "V", xs)
+        except ZeroDivisionError as e:
+            print(i, "Z", xs)

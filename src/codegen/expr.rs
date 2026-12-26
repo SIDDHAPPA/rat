@@ -122,7 +122,7 @@ impl<'a> Codegen<'a> {
                     }
                     Type::Str => {
                         let base = self.emit_ref(value, ctx);
-                        format!("rat_str_at({}, {})", base, idx)
+                        self.emit_checked(expr.id, "rat_str_at", &format!("{}, {}", base, idx))
                     }
                     Type::Tuple(ts) => {
                         let base = self.emit_place(value, ctx);
@@ -249,8 +249,14 @@ impl<'a> Codegen<'a> {
                     (format!("let {} = {}; ", t, idx), t)
                 };
                 let place = match vt {
-                    Type::Dict(_, _) => format!("rat_dict_mut({}, &({}))", base_mut, idx),
-                    _ => format!("rat_at_mut({}, {})", base_mut, idx),
+                    Type::Dict(_, _) => {
+                        let args = format!("{}, &({})", base_mut, idx);
+                        self.emit_checked(expr.id, "rat_dict_mut", &args)
+                    }
+                    _ => {
+                        let args = format!("{}, {}", base_mut, idx);
+                        self.emit_checked(expr.id, "rat_at_mut", &args)
+                    }
                 };
                 if is_simple {
                     place
@@ -581,11 +587,18 @@ impl<'a> Codegen<'a> {
                         Some(rp) => rp.clone(),
                         None => Self::rust_fn_name(&fname),
                     };
+                    let (new, suffix) = if self.raising.fns.contains(&fname) {
+                        ("raising", RETURNS_ERR)
+                    } else {
+                        ("new", "")
+                    };
                     return format!(
-                        "RatFn::new(|{}: &mut {}| {{ {}({}) }})",
+                        "RatFn::{}(|{}: &mut {}| {{ {}{}({}) }})",
+                        new,
                         pat,
                         pty_tup,
                         rname,
+                        suffix,
                         pass.join(", ")
                     );
                 }
@@ -678,9 +691,9 @@ impl<'a> Codegen<'a> {
                 let e = opt_expr_rust(self, stop.as_deref(), ctx);
                 let st = opt_expr_rust(self, step.as_deref(), ctx);
                 if vt == Type::Str {
-                    format!("rat_slice_str({}, {}, {}, {})", base, s, e, st)
+                    self.emit_checked(expr.id, "rat_slice_str", &format!("{}, {}, {}, {}", base, s, e, st))
                 } else {
-                    format!("rat_slice_list({}, {}, {}, {})", base, s, e, st)
+                    self.emit_checked(expr.id, "rat_slice_list", &format!("{}, {}, {}, {}", base, s, e, st))
                 }
             }
             ExprKind::FString(parts) => {
@@ -783,13 +796,25 @@ impl<'a> Codegen<'a> {
                     Type::Fn(_, r) => (**r).clone(),
                     _ => Type::Unknown,
                 };
-                let body_s = self.emit_value_coerced(body, Some(&ret_ty), &child_ctx);
+                // The body is a function of its own, also inside a `try`.
+                let raises = self.raising.lambdas.contains(&expr.id);
+                let frames = std::mem::take(&mut self.frames);
+                let returns_err = std::mem::replace(&mut self.returns_err, raises);
+                let mut body_s = self.emit_value_coerced(body, Some(&ret_ty), &child_ctx);
+                self.frames = frames;
+                self.returns_err = returns_err;
+                let mut rust_ret = self.rt(&ret_ty);
+                if raises {
+                    body_s = format!("Ok({})", body_s);
+                    rust_ret = format!("Result<{}, RatPayload>", rust_ret);
+                }
                 format!(
-                    "{{ {}RatFn::new(move |{}: &mut {}| -> {} {{ {}{} }}) }}",
+                    "{{ {}RatFn::{}(move |{}: &mut {}| -> {} {{ {}{} }}) }}",
                     pre,
+                    if raises { "raising" } else { "new" },
                     pat,
                     pty_tup,
-                    self.rt(&ret_ty),
+                    rust_ret,
                     inner_binds,
                     body_s
                 )
@@ -1127,23 +1152,23 @@ impl<'a> Codegen<'a> {
             BinOp::Mul => format!("(({}) * ({}))", lv, rv),
             BinOp::FloorDiv => {
                 if is_float {
-                    format!("rat_floordiv_f({}, {})", lv, rv)
+                    self.emit_checked(id, "rat_floordiv_f", &format!("{}, {}", lv, rv))
                 } else {
                     self.emit_checked(id, "rat_floordiv", &format!("{}, {}", lv, rv))
                 }
             }
             BinOp::Mod => {
                 if is_float {
-                    format!("rat_mod_f({}, {})", lv, rv)
+                    self.emit_checked(id, "rat_mod_f", &format!("{}, {}", lv, rv))
                 } else {
                     self.emit_checked(id, "rat_mod", &format!("{}, {}", lv, rv))
                 }
             }
             BinOp::Pow => {
                 if is_float {
-                    format!("rat_fpow({}, {})", lv, rv)
+                    self.emit_checked(id, "rat_fpow", &format!("{}, {}", lv, rv))
                 } else {
-                    format!("rat_ipow({}, {})", lv, rv)
+                    self.emit_checked(id, "rat_ipow", &format!("{}, {}", lv, rv))
                 }
             }
             BinOp::BitOr => {
@@ -1474,7 +1499,7 @@ impl<'a> Codegen<'a> {
                     ctx,
                 );
                 let rc = escape_rust_type_name(cname);
-                let inner = call_args.call(&format!("{}::__rat_new", rc));
+                let inner = self.call_or_return(call_id, &key, &format!("{}::__rat_new", rc), &call_args);
                 if self.typed.dyn_classes.contains(cname) {
                     format!("{}Dyn::{}({})", rc, rc, self.held(cname, &inner))
                 } else {
@@ -1559,7 +1584,9 @@ impl<'a> Codegen<'a> {
                 } else {
                     self.emit_ref(recv, ctx)
                 };
-                call_args.call(&format!("({}).{}", recv_str, escape_rust_ident(method)))
+                let callee = format!("({}).{}", recv_str, escape_rust_ident(method));
+                let key = format!("{}::{}", protocol, method);
+                self.call_or_return(call_id, &key, &callee, &call_args)
             }
             CallKind::EnumVariant { enum_name, variant } => {
                 let einfo = self.typed.enums.get(enum_name).unwrap().clone();
@@ -1599,7 +1626,7 @@ impl<'a> Codegen<'a> {
                 if self.typed.formats.contains_key(&call_id) {
                     return self.emit_format(call_id, args, ctx);
                 }
-                self.emit_builtin_method(recv, method, args, ctx)
+                self.emit_builtin_method(call_id, recv, method, args, ctx)
             }
             CallKind::Builtin(bname) => {
                 let result = self.typed.node_types.get(&call_id).cloned().unwrap_or(Type::Unknown);
@@ -1636,18 +1663,25 @@ impl<'a> Codegen<'a> {
                     }
                 }
                 "exists" => format!("rat_os_exists({})", self.emit_ref(&args[0].value, ctx)),
-                "read_text" => format!("rat_os_read_text({})", self.emit_ref(&args[0].value, ctx)),
-                "write_text" => format!(
-                    "rat_os_write_text({}, {})",
-                    self.emit_ref(&args[0].value, ctx),
-                    self.emit_ref(&args[1].value, ctx)
-                ),
-                "remove" => format!("rat_os_remove({})", self.emit_ref(&args[0].value, ctx)),
+                "read_text" => {
+                    let path = self.emit_ref(&args[0].value, ctx);
+                    self.emit_checked(call_id, "rat_os_read_text", &path)
+                }
+                "write_text" => {
+                    let path = self.emit_ref(&args[0].value, ctx);
+                    let args = format!("{}, {}", path, self.emit_ref(&args[1].value, ctx));
+                    self.emit_checked(call_id, "rat_os_write_text", &args)
+                }
+                "remove" => {
+                    let path = self.emit_ref(&args[0].value, ctx);
+                    self.emit_checked(call_id, "rat_os_remove", &path)
+                }
                 "listdir" => {
                     if args.is_empty() {
                         "rat_os_listdir(\".\")".to_string()
                     } else {
-                        format!("rat_os_listdir({})", self.emit_ref(&args[0].value, ctx))
+                        let path = self.emit_ref(&args[0].value, ctx);
+                        self.emit_checked(call_id, "rat_os_listdir", &path)
                     }
                 }
                 _ => "()".to_string(),
@@ -1662,7 +1696,7 @@ impl<'a> Codegen<'a> {
                 }
                 _ => "()".to_string(),
             },
-            CallKind::CallableValue => self.emit_callable_call(callee, args, ctx),
+            CallKind::CallableValue => self.emit_callable_call(call_id, callee, args, ctx),
             CallKind::IsInstance { target_class } => {
                 let value = &args[0].value;
                 let ty = self.node_type(value);
@@ -1776,13 +1810,19 @@ impl<'a> Codegen<'a> {
                     format!("({}).set({})", m, v)
                 }
             }
-            CallKind::MathFn(mname) => self.emit_math_fn(mname, args, ctx),
+            CallKind::MathFn(mname) => self.emit_math_fn(call_id, mname, args, ctx),
         }
     }
 
     /// Call a function value. Arguments are copied into a tuple; anything the function changed is
     /// then copied back, matching how direct calls treat modified parameters.
-    fn emit_callable_call(&mut self, callee: &Expr, args: &[CallArg], ctx: &FnCtx) -> String {
+    fn emit_callable_call(
+        &mut self,
+        call_id: NodeId,
+        callee: &Expr,
+        args: &[CallArg],
+        ctx: &FnCtx,
+    ) -> String {
         let param_tys = match self.typed.node_types.get(&callee.id) {
             Some(Type::Fn(ps, _)) => ps.clone(),
             _ => Vec::new(),
@@ -1799,13 +1839,17 @@ impl<'a> Codegen<'a> {
                 write_back.push_str(&format!("*({}) = {}.{}; ", place, tup_var, i));
             }
         }
+        let returns = self.can_return_from(call_id);
+        let wrap = |cg: &Self, call: String| if returns { cg.or_return(&call) } else { call };
+        let call = if returns { "call_or" } else { "call" };
         if write_back.is_empty() {
-            return format!("({}).call(&mut ({}))", func, vals);
+            return wrap(self, format!("({}).{}(&mut ({}))", func, call, vals));
         }
         let ret_var = self.fresh_tmp();
-        format!(
-            "{{ let mut {tup_var} = ({vals}); let {ret_var} = ({func}).call(&mut {tup_var}); {write_back}{ret_var} }}"
-        )
+        let call = format!(
+            "{{ let mut {tup_var} = ({vals}); let {ret_var} = ({func}).{call}(&mut {tup_var}); {write_back}{ret_var} }}"
+        );
+        wrap(self, call)
     }
 
     fn wants_write_back(&self, arg: &Expr, param_ty: Option<&Type>, ctx: &FnCtx) -> bool {
@@ -2161,8 +2205,10 @@ impl<'a> Codegen<'a> {
         format!("matches!({}, {})", p, variants.join(" | "))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn emit_builtin_method(
         &mut self,
+        call_id: NodeId,
         recv: &Expr,
         method: &str,
         args: &[CallArg],
@@ -2204,9 +2250,10 @@ impl<'a> Codegen<'a> {
                 "pop" => {
                     let r = self.emit_mut_ref(recv, ctx);
                     if args.is_empty() {
-                        format!("rat_list_pop({}, None)", r)
+                        self.emit_checked(call_id, "rat_list_pop", &format!("{}, None", r))
                     } else {
-                        format!("rat_list_pop({}, Some({}))", r, arg_tmps[0])
+                        let args = format!("{}, Some({})", r, arg_tmps[0]);
+                        self.emit_checked(call_id, "rat_list_pop", &args)
                     }
                 }
                 "insert" => format!(
@@ -2233,13 +2280,12 @@ impl<'a> Codegen<'a> {
                         }
                         _ => self.emit_ref(v, ctx),
                     };
-                    format!("rat_list_index({}, {})", r, item)
+                    self.emit_checked(call_id, "rat_list_index", &format!("{}, {}", r, item))
                 }
-                "remove" => format!(
-                    "rat_list_remove({}, &{})",
-                    self.emit_mut_ref(recv, ctx),
-                    arg_tmps[0]
-                ),
+                "remove" => {
+                    let args = format!("{}, &{}", self.emit_mut_ref(recv, ctx), arg_tmps[0]);
+                    self.emit_checked(call_id, "rat_list_remove", &args)
+                }
                 _ => "()".to_string(),
             },
             Type::Str => match method {
@@ -2327,11 +2373,10 @@ impl<'a> Codegen<'a> {
                     "({}).iter().map(|(k, v)| (k.clone(), v.clone())).collect::<Vec<_>>()",
                     self.emit_ref(recv, ctx)
                 ),
-                "pop" => format!(
-                    "rat_dict_pop({}, &{})",
-                    self.emit_mut_ref(recv, ctx),
-                    arg_tmps[0]
-                ),
+                "pop" => {
+                    let args = format!("{}, &{}", self.emit_mut_ref(recv, ctx), arg_tmps[0]);
+                    self.emit_checked(call_id, "rat_dict_pop", &args)
+                }
                 "clear" => format!("({}).clear()", self.emit_mut_ref(recv, ctx)),
                 "copy" => format!("({}).clone()", self.emit_ref(recv, ctx)),
                 _ => "()".to_string(),
@@ -2342,17 +2387,19 @@ impl<'a> Codegen<'a> {
                     self.emit_mut_ref(recv, ctx),
                     arg_tmps[0]
                 ),
-                "remove" => format!(
-                    "rat_set_remove({}, &{})",
-                    self.emit_mut_ref(recv, ctx),
-                    arg_tmps[0]
-                ),
+                "remove" => {
+                    let args = format!("{}, &{}", self.emit_mut_ref(recv, ctx), arg_tmps[0]);
+                    self.emit_checked(call_id, "rat_set_remove", &args)
+                }
                 "discard" => format!(
                     "({{ ({}).remove(&{}); }})",
                     self.emit_mut_ref(recv, ctx),
                     arg_tmps[0]
                 ),
-                "pop" => format!("rat_set_pop({})", self.emit_mut_ref(recv, ctx)),
+                "pop" => {
+                    let set = self.emit_mut_ref(recv, ctx);
+                    self.emit_checked(call_id, "rat_set_pop", &set)
+                }
                 "clear" => format!("({}).clear()", self.emit_mut_ref(recv, ctx)),
                 "copy" => format!("({}).clone()", self.emit_ref(recv, ctx)),
                 "union" => format!(
@@ -2525,7 +2572,7 @@ impl<'a> Codegen<'a> {
                 match vals.as_slice() {
                     [stop] => format!("RatRange::new(0i64, {}, 1i64)", stop),
                     [start, stop] => format!("RatRange::new({}, {}, 1i64)", start, stop),
-                    _ => format!("RatRange::new({})", vals.join(", ")),
+                    _ => self.emit_checked(call_id, "rat_range", &vals.join(", ")),
                 }
             }
             "str" => {
@@ -2543,7 +2590,10 @@ impl<'a> Codegen<'a> {
                         let arg = self.emit_ref(a0, ctx);
                         self.emit_checked(call_id, "rat_parse_int", &arg)
                     },
-                    Type::Float => format!("rat_float_to_int({})", self.emit_expr_val(a0, ctx)),
+                    Type::Float => {
+                        let arg = self.emit_expr_val(a0, ctx);
+                        self.emit_checked(call_id, "rat_float_to_int", &arg)
+                    },
                     Type::Bool => format!("(({}) as i64)", self.emit_expr_val(a0, ctx)),
                     _ => self.emit_expr_val(a0, ctx),
                 }
@@ -2570,16 +2620,17 @@ impl<'a> Codegen<'a> {
             "min" | "max" => {
                 if let [a] = args {
                     let v = &a.value;
-                    let t = self.node_type(v);
-                    return match t {
-                        Type::List(_) | Type::Set(_) => {
-                            format!("rat_{}_of(({}).iter()).clone()", name, self.emit_ref(v, ctx))
+                    let best = format!("rat_{}_of", name);
+                    let iter = match self.node_type(v) {
+                        Type::List(_) | Type::Set(_) => "iter",
+                        Type::Dict(_, _) => "keys",
+                        _ => {
+                            let items = self.emit_items(v, ctx);
+                            return self.emit_checked(call_id, &best, &items);
                         }
-                        Type::Dict(_, _) => {
-                            format!("rat_{}_of(({}).keys()).clone()", name, self.emit_ref(v, ctx))
-                        }
-                        _ => format!("rat_{}_of({})", name, self.emit_items(v, ctx)),
                     };
+                    let items = format!("({}).{}()", self.emit_ref(v, ctx), iter);
+                    return format!("{}.clone()", self.emit_checked(call_id, &best, &items));
                 }
                 let op = if name == "min" { "<" } else { ">" };
                 let mut s = String::from("{ ");
@@ -2715,8 +2766,11 @@ impl<'a> Codegen<'a> {
             "open" => {
                 let p = self.emit_ref(&args[0].value, ctx);
                 match param(1) {
-                    Some(m) => format!("rat_open({}, {})", p, self.emit_ref(&m.value, ctx)),
-                    None => format!("rat_open({}, \"r\")", p),
+                    Some(m) => {
+                        let args = format!("{}, {}", p, self.emit_ref(&m.value, ctx));
+                        self.emit_checked(call_id, "rat_open", &args)
+                    }
+                    None => self.emit_checked(call_id, "rat_open", &format!("{}, \"r\"", p)),
                 }
             }
             "round" => {
@@ -2730,7 +2784,7 @@ impl<'a> Codegen<'a> {
                     (Some(n), false) => {
                         format!("rat_round_int_digits({}, {})", x, self.emit_expr_val(&n.value, ctx))
                     }
-                    (None, true) => format!("rat_float_to_int(rat_round_even({}))", x),
+                    (None, true) => self.emit_checked(call_id, "rat_float_to_int", &format!("rat_round_even({})", x)),
                     (None, false) => x,
                 }
             }
@@ -2745,6 +2799,21 @@ impl<'a> Codegen<'a> {
                 } else {
                     format!("rat_sleep_ms({})", ms)
                 }
+            }
+            "map" | "filter" if self.can_return_from(call_id) => {
+                let f = self.emit_expr_val(&args[0].value, ctx);
+                let it = self.emit_for_iter(&args[1].value, ctx);
+                let step = if name == "map" {
+                    let call = self.or_return("__rat_f.call_or(&mut (__rat_x,))");
+                    format!("__rat_out.push({});", call)
+                } else {
+                    let call = self.or_return("__rat_f.call_or(&mut (__rat_x.clone(),))");
+                    format!("if {} {{ __rat_out.push(__rat_x); }}", call)
+                };
+                format!(
+                    "{{ let __rat_f = {}; let mut __rat_out = Vec::new(); for __rat_x in {} {{ {} }} __rat_out }}",
+                    f, it, step
+                )
             }
             "map" => {
                 let f = self.emit_expr_val(&args[0].value, ctx);
@@ -2766,29 +2835,37 @@ impl<'a> Codegen<'a> {
         }
     }
 
-    fn emit_math_fn(&mut self, name: &str, args: &[CallArg], ctx: &FnCtx) -> String {
+    fn emit_math_fn(
+        &mut self,
+        call_id: NodeId,
+        name: &str,
+        args: &[CallArg],
+        ctx: &FnCtx,
+    ) -> String {
         let a0 = self.emit_expr_val(&args[0].value, ctx);
         match name {
-            "sqrt" => format!("rat_sqrt(({}) as f64)", a0),
-            "floor" => format!("rat_float_to_int((({}) as f64).floor())", a0),
-            "ceil" => format!("rat_float_to_int((({}) as f64).ceil())", a0),
+            "sqrt" => self.emit_checked(call_id, "rat_sqrt", &format!("({}) as f64", a0)),
+            "floor" => self.emit_checked(call_id, "rat_float_to_int", &format!("(({}) as f64).floor()", a0)),
+            "ceil" => self.emit_checked(call_id, "rat_float_to_int", &format!("(({}) as f64).ceil()", a0)),
             "sin" | "cos" | "tan" | "exp" => {
                 let x = self.fresh_tmp();
-                format!(
-                    "{{ let {x} = ({a0}) as f64; rat_math_check({x}.{name}(), &[{x}], false) }}"
-                )
+                let check = format!("{x}.{name}(), &[{x}], false");
+                let check = self.emit_checked(call_id, "rat_math_check", &check);
+                format!("{{ let {x} = ({a0}) as f64; {check} }}")
             }
             "log" => {
                 let x = self.fresh_tmp();
-                format!(
-                    "{{ let {x} = ({a0}) as f64; rat_math_check({x}.ln(), &[{x}], {x} == 0.0) }}"
-                )
+                let check = format!("{x}.ln(), &[{x}], {x} == 0.0");
+                let check = self.emit_checked(call_id, "rat_math_check", &check);
+                format!("{{ let {x} = ({a0}) as f64; {check} }}")
             }
             "pow" => {
                 let a1 = self.emit_expr_val(&args[1].value, ctx);
                 let (x, y) = (self.fresh_tmp(), self.fresh_tmp());
+                let check = format!("{x}.powf({y}), &[{x}, {y}], {x} == 0.0 && {y} < 0.0");
+                let check = self.emit_checked(call_id, "rat_math_check", &check);
                 format!(
-                    "{{ let {x} = ({a0}) as f64; let {y} = ({a1}) as f64; rat_math_check({x}.powf({y}), &[{x}, {y}], {x} == 0.0 && {y} < 0.0) }}"
+                    "{{ let {x} = ({a0}) as f64; let {y} = ({a1}) as f64; {check} }}"
                 )
             }
             _ => "0.0".to_string(),

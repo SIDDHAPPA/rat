@@ -134,10 +134,14 @@ impl<'a> Codegen<'a> {
                         let mr = self.emit_mut_ref(value, ctx);
                         match vt {
                             Type::Dict(_, _) => {
-                                self.line(&format!("rat_dict_del({}, &{});", mr, idx_tmp));
+                                let args = format!("{}, &{}", mr, idx_tmp);
+                                let del = self.emit_checked(t.id, "rat_dict_del", &args);
+                                self.line(&format!("{};", del));
                             }
                             _ => {
-                                self.line(&format!("rat_list_del({}, {});", mr, idx_tmp));
+                                let args = format!("{}, {}", mr, idx_tmp);
+                                let del = self.emit_checked(t.id, "rat_list_del", &args);
+                                self.line(&format!("{};", del));
                             }
                         }
                     }
@@ -518,6 +522,12 @@ impl<'a> Codegen<'a> {
         }
     }
 
+    /// `place = name(place, rhs)`, where `name` can raise.
+    fn emit_aug_checked(&mut self, target: &Expr, name: &str, place: &str, rhs: &str) {
+        let v = self.emit_checked(target.id, name, &format!("{}, {}", place, rhs));
+        self.line(&format!("{} = {};", place, v));
+    }
+
     fn emit_aug_assign(&mut self, target: &Expr, op: AugOp, value: &Expr, ctx: &FnCtx) {
         let tgt_ty = self
             .typed
@@ -565,19 +575,19 @@ impl<'a> Codegen<'a> {
             AugOp::Add => self.line(&format!("{} += {};", place, rhs_tmp)),
             AugOp::Sub => self.line(&format!("{} -= {};", place, rhs_tmp)),
             AugOp::Mul => self.line(&format!("{} *= {};", place, rhs_tmp)),
-            AugOp::Div => self.line(&format!("{} = rat_div({}, {});", place, place, rhs_tmp)),
+            AugOp::Div => self.emit_aug_checked(target, "rat_div", &place, &rhs_tmp),
             AugOp::FloorDiv => {
                 if tgt_ty == Type::Float {
-                    self.line(&format!("{} = rat_floordiv_f({}, {});", place, place, rhs_tmp));
+                    self.emit_aug_checked(target, "rat_floordiv_f", &place, &rhs_tmp);
                 } else {
-                    self.line(&format!("{} = rat_floordiv({}, {});", place, place, rhs_tmp));
+                    self.emit_aug_checked(target, "rat_floordiv", &place, &rhs_tmp);
                 }
             }
             AugOp::Mod => {
                 if tgt_ty == Type::Float {
-                    self.line(&format!("{} = rat_mod_f({}, {});", place, place, rhs_tmp));
+                    self.emit_aug_checked(target, "rat_mod_f", &place, &rhs_tmp);
                 } else {
-                    self.line(&format!("{} = rat_mod({}, {});", place, place, rhs_tmp));
+                    self.emit_aug_checked(target, "rat_mod", &place, &rhs_tmp);
                 }
             }
         }
@@ -628,8 +638,14 @@ impl<'a> Codegen<'a> {
                 let idx_tmp = self.fresh_tmp();
                 temps.push((idx_tmp.clone(), idx_val));
                 match vt {
-                    Type::Dict(_, _) => format!("(*rat_dict_mut(&mut ({}), &{}))", base, idx_tmp),
-                    _ => format!("(*rat_at_mut(&mut ({}), {}))", base, idx_tmp),
+                    Type::Dict(_, _) => {
+                        let args = format!("&mut ({}), &{}", base, idx_tmp);
+                        format!("(*{})", self.emit_checked(expr.id, "rat_dict_mut", &args))
+                    },
+                    _ => {
+                        let args = format!("&mut ({}), {}", base, idx_tmp);
+                        format!("(*{})", self.emit_checked(expr.id, "rat_at_mut", &args))
+                    }
                 }
             }
             ExprKind::Call { callee, args } if self.typed.place_root(expr).is_some() => {

@@ -1,0 +1,46 @@
+class A:
+    n: int
+    def __init__(self, n: int):
+        if n < 0:
+            raise ValueError("neg")
+        self.n = n
+    def f(self, k: int) -> int:
+        if k == self.n:
+            raise ValueError(f"A {k}")
+        return k
+    def g(self, k: int) -> int:
+        return self.f(k) + 1
+    def add(self, k: int) -> None:
+        self.n += k
+        if self.n > 5:
+            raise ValueError("big")
+    def plain(self) -> int:
+        return 1
+class B(A):
+    def __init__(self, n: int):
+        super().__init__(n - 1)
+    def f(self, k: int) -> int:
+        if k == 2:
+            raise KeyError("B")
+        return super().f(k) * 10
+class C(B):
+    def add(self, k: int) -> None:
+        self.n -= k
+    def plain(self) -> int:
+        raise ValueError("C")
+def usea(a: A, k: int) -> int:
+    a.add(k)
+    return a.g(k) + a.plain()
+for i in range(4):
+    for k in range(4):
+        try:
+            xs: list[A] = [A(i), B(i), C(i)]
+            for j in range(3):
+                try:
+                    print(xs[j].f(k), xs[j].g(k), usea(xs[j], k), xs[j].n)
+                except KeyError as e:
+                    print("K", e, xs[j].n)
+                except ValueError as e:
+                    print("V", e, xs[j].n)
+        except ValueError as e:
+            print("init", e)

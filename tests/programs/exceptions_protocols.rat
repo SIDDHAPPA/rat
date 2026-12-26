@@ -1,0 +1,27 @@
+class Shape(Protocol):
+    def area(self, k: int) -> int: ...
+class Sq:
+    n: int
+    def area(self, k: int) -> int:
+        if k == 1:
+            raise ValueError("sq")
+        return self.n * k
+class Base:
+    n: int = 2
+    def area(self, k: int) -> int:
+        return self.n + k
+class Sub(Base):
+    def area(self, k: int) -> int:
+        if k == 2:
+            raise KeyError("sub")
+        return super().area(k) * 2
+def tot[T: Shape](s: T, k: int) -> int:
+    return s.area(k)
+xs: list[Shape] = [Sq(3), Base(), Sub()]
+b: Base = Sub()
+for k in range(4):
+    for x in xs:
+        try:
+            print(x.area(k), tot(Sq(1), k), tot(b, k), b.area(k))
+        except (ValueError, KeyError) as e:
+            print(k, e)

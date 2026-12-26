@@ -1,0 +1,40 @@
+init neg
+init neg
+init neg
+init neg
+0 1 2 1
+V A 0 0
+V A 0 0
+V A 1 1
+V A 1 1
+V C -1
+2 3 4 3
+K 'B' 0
+K 'B' 0
+3 4 5 4
+V A 3 3
+V C -3
+0 1 2 2
+0 1 2 1
+V C 1
+1 2 3 3
+V A 1 1
+V A 1 1
+V A 2 2
+K 'B' 1
+K 'B' 1
+3 4 5 5
+30 31 32 4
+V C -2
+0 1 2 3
+0 1 2 2
+V C 2
+1 2 3 4
+10 11 12 3
+V A 1 1
+2 3 4 5
+K 'B' 2
+K 'B' 2
+V A 3 3
+30 31 32 5
+V C -1

@@ -1,0 +1,16 @@
+def r(n: int) -> int:
+    if n > 1:
+        raise ValueError("r")
+    return n
+def outer(n: int) -> int:
+    try:
+        f = lambda x: r(x) + 1
+        xs = [f(k) for k in range(n)]
+        return sum(map(lambda q: r(q), xs)) + len(sorted(xs))
+    except ValueError as e:
+        print("in", e)
+        return -1
+    finally:
+        print("fin")
+for i in range(5):
+    print(outer(i))

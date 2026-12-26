@@ -1,0 +1,23 @@
+def bad(n: int) -> int:
+    if n == 3:
+        raise ValueError("three")
+    return n
+for n in range(2, 6):
+    try:
+        print([bad(x) for x in range(n)])
+        print({bad(x) % 2 for x in range(n)}, {x: bad(x) for x in range(n)})
+    except ValueError as e:
+        print("a", e)
+    try:
+        print(sum(bad(x) for x in range(n)), max(bad(x) for x in range(n)))
+    except ValueError as e:
+        print("b", e)
+    try:
+        print(any(bad(x) == 2 for x in range(n)), all(bad(x) < 9 for x in range(n)), [y for y in range(n) if bad(y) > 0])
+    except ValueError as e:
+        print("c", e)
+    try:
+        for y in [bad(n), 1]:
+            print(y, sorted([bad(n), 2]), [[bad(a) for a in range(b)] for b in range(n)])
+    except ValueError as e:
+        print("d", e)
