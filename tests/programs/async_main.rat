@@ -1,0 +1,8 @@
+# A file with only functions runs `main`, also when it is async
+async def double(n: int) -> int:
+    sleep_ms(1)
+    return n * 2
+
+async def main(start: int = 4) -> None:
+    print("start")
+    print(await double(start))

@@ -275,12 +275,6 @@ pub fn generate_with_mode(
                 cg.line("rat_report_uncaught(__rat_p);");
                 cg.indent -= 1;
                 cg.line("}");
-            } else if typed.has_user_main {
-                cg.line("if let Err(__rat_p) = std::panic::catch_unwind(|| rat_main()) {");
-                cg.indent += 1;
-                cg.line("rat_report_uncaught(__rat_p);");
-                cg.indent -= 1;
-                cg.line("}");
             }
             cg.line("rat_finish_threads();");
         }

@@ -84,7 +84,6 @@ pub fn infer_program(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
             imports: ImportInfo::default(),
             crate_deps: Vec::new(),
             has_toplevel_stmts: false,
-            has_user_main: false,
             toplevel_vars: HashSet::new(),
             operator_calls: HashMap::new(),
             operator_stmts: HashMap::new(),
@@ -803,9 +802,6 @@ impl<'a> Checker<'a> {
         for item in &self.program.items {
             match item {
                 TopItem::Func(f) => {
-                    if f.name == "main" {
-                        self.typed.has_user_main = true;
-                    }
                     self.register_func(&f.name, f, None);
                 }
                 TopItem::ExternFunc(ef) => {

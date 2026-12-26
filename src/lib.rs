@@ -59,9 +59,53 @@ struct CheckedProject {
     crate_deps: Vec<(String, CrateSpec)>,
 }
 
+/// Adds `main()` or `await main()` to a file that defines `main` but has no top-level code.
+fn add_main_call(program: &mut ast::Program) {
+    use ast::{Expr, ExprKind, NodeId, Stmt, StmtKind, TopItem};
+    if program.items.iter().any(|i| matches!(i, TopItem::Stmt(_))) {
+        return;
+    }
+    let main = program.items.iter().find_map(|i| match i {
+        TopItem::Func(f) if f.name == "main" && f.span.file == 0 => Some((f.is_async, f.name_span)),
+        _ => None,
+    });
+    let Some((is_async, span)) = main else {
+        return;
+    };
+    let mut fresh_id = || {
+        program.next_id += 1;
+        NodeId(program.next_id - 1)
+    };
+    let mut expr = |kind| Expr {
+        id: fresh_id(),
+        kind,
+        span,
+    };
+    let callee = Box::new(expr(ExprKind::Name("main".to_string())));
+    let mut call = expr(ExprKind::Call {
+        callee,
+        args: Vec::new(),
+    });
+    if is_async {
+        call = expr(ExprKind::Await(Box::new(call)));
+    }
+    let id = fresh_id();
+    let kind = StmtKind::Expr(call);
+    program.items.push(TopItem::Stmt(Stmt { id, kind, span }));
+}
+
 /// Everything before code generation: load, desugar, check and collect crate dependencies.
-fn check_project(main_src: &str, main_path: &str) -> Result<CheckedProject, CompileError> {
+///
+/// With `run_main`, a file without top-level code runs its `main` function.
+fn check_project(
+    main_src: &str,
+    main_path: &str,
+    run_main: bool,
+) -> Result<CheckedProject, CompileError> {
     let (mut program, map) = modules::load_project(main_src, main_path)?;
+    if run_main {
+        add_main_call(&mut program);
+    }
     if let Err(diags) = inherit::desugar_inheritance(&mut program) {
         return Err((diags, map));
     }
@@ -98,7 +142,7 @@ pub fn compile_project_ext(
     main_src: &str,
     main_path: &str,
 ) -> Result<CompiledProject, CompileError> {
-    let p = check_project(main_src, main_path)?;
+    let p = check_project(main_src, main_path, true)?;
     Ok(CompiledProject {
         rust_src: codegen::generate(&p.program, &p.typed, Some(&p.map)),
         rust_items: rust_items(&p),
@@ -118,7 +162,7 @@ pub fn compile_test_project_ext(
     main_src: &str,
     main_path: &str,
 ) -> Result<(CompiledProject, Vec<String>), CompileError> {
-    let p = check_project(main_src, main_path)?;
+    let p = check_project(main_src, main_path, false)?;
     let mut test_names = Vec::new();
     let mut diags = Vec::new();
     for item in &p.program.items {

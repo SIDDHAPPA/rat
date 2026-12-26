@@ -32,6 +32,8 @@ def main():
     print(f"moved a = {a}")
 ```
 
+A file without top-level code runs its `main()` function, which can also be `async def main()`. If the file has top-level code, that runs instead, and it has to call `main()` itself.
+
 ## How It Works
 
 ```text

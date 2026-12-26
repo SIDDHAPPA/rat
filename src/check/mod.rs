@@ -191,7 +191,6 @@ pub struct Typed {
     pub imports: ImportInfo,
     pub crate_deps: Vec<(String, CrateSpec)>,
     pub has_toplevel_stmts: bool,
-    pub has_user_main: bool,
     pub toplevel_vars: HashSet<String>,
     /// `a + b` on classes: the method call it stands for (see `rewrite`).
     pub operator_calls: HashMap<NodeId, Expr>,
