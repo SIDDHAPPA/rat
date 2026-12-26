@@ -1,0 +1,513 @@
+// Embedded Rat runtime prelude (Rust 2021).
+
+fn rat_init() {
+    std::panic::set_hook(Box::new(|info| {
+        let raw = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            (*s).to_string()
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "runtime error".to_string()
+        };
+        let msg = if raw.contains("attempt to divide by zero")
+            || raw.contains("attempt to calculate the remainder with a divisor of zero")
+        {
+            "division by zero".to_string()
+        } else if raw.contains("attempt to add with overflow")
+            || raw.contains("attempt to subtract with overflow")
+            || raw.contains("attempt to multiply with overflow")
+            || raw.contains("attempt to divide with overflow")
+            || raw.contains("attempt to negate with overflow")
+            || raw.contains("attempt to shift left with overflow")
+            || raw.contains("attempt to shift right with overflow")
+            || raw.contains("overflow")
+        {
+            "integer overflow".to_string()
+        } else {
+            raw
+        };
+        eprintln!("RatError: {}", msg);
+        std::process::exit(1);
+    }));
+}
+
+trait RatShow {
+    fn rat_repr(&self) -> String;
+    fn rat_str(&self) -> String {
+        self.rat_repr()
+    }
+}
+
+impl RatShow for i64 {
+    fn rat_repr(&self) -> String {
+        self.to_string()
+    }
+}
+
+impl RatShow for f64 {
+    fn rat_repr(&self) -> String {
+        if self.is_nan() {
+            "nan".to_string()
+        } else if self.is_infinite() {
+            if self.is_sign_negative() {
+                "-inf".to_string()
+            } else {
+                "inf".to_string()
+            }
+        } else if self.fract() == 0.0 && self.abs() < 1e16 {
+            let v = if *self == 0.0 && self.is_sign_negative() {
+                return "-0.0".to_string();
+            } else {
+                *self as i64
+            };
+            format!("{}.0", v)
+        } else {
+            format!("{}", self)
+        }
+    }
+}
+
+impl RatShow for bool {
+    fn rat_repr(&self) -> String {
+        if *self { "True" } else { "False" }.to_string()
+    }
+}
+
+impl RatShow for String {
+    fn rat_repr(&self) -> String {
+        let escaped = self.replace('\\', "\\\\").replace('\'', "\\'");
+        format!("'{}'", escaped)
+    }
+    fn rat_str(&self) -> String {
+        self.clone()
+    }
+}
+
+impl RatShow for &str {
+    fn rat_repr(&self) -> String {
+        let escaped = self.replace('\\', "\\\\").replace('\'', "\\'");
+        format!("'{}'", escaped)
+    }
+    fn rat_str(&self) -> String {
+        (*self).to_string()
+    }
+}
+
+impl RatShow for () {
+    fn rat_repr(&self) -> String {
+        "None".to_string()
+    }
+}
+
+impl<T: RatShow> RatShow for Vec<T> {
+    fn rat_repr(&self) -> String {
+        let items: Vec<String> = self.iter().map(|x| x.rat_repr()).collect();
+        format!("[{}]", items.join(", "))
+    }
+}
+
+impl<K: RatShow, V: RatShow> RatShow for std::collections::BTreeMap<K, V> {
+    fn rat_repr(&self) -> String {
+        let items: Vec<String> = self
+            .iter()
+            .map(|(k, v)| format!("{}: {}", k.rat_repr(), v.rat_repr()))
+            .collect();
+        format!("{{{}}}", items.join(", "))
+    }
+}
+
+impl<A: RatShow> RatShow for (A,) {
+    fn rat_repr(&self) -> String {
+        format!("({},)", self.0.rat_repr())
+    }
+}
+
+impl<A: RatShow, B: RatShow> RatShow for (A, B) {
+    fn rat_repr(&self) -> String {
+        format!("({}, {})", self.0.rat_repr(), self.1.rat_repr())
+    }
+}
+
+impl<A: RatShow, B: RatShow, C: RatShow> RatShow for (A, B, C) {
+    fn rat_repr(&self) -> String {
+        format!(
+            "({}, {}, {})",
+            self.0.rat_repr(),
+            self.1.rat_repr(),
+            self.2.rat_repr()
+        )
+    }
+}
+
+impl<A: RatShow, B: RatShow, C: RatShow, D: RatShow> RatShow for (A, B, C, D) {
+    fn rat_repr(&self) -> String {
+        format!(
+            "({}, {}, {}, {})",
+            self.0.rat_repr(),
+            self.1.rat_repr(),
+            self.2.rat_repr(),
+            self.3.rat_repr()
+        )
+    }
+}
+
+fn rat_format_value(s: String, align: char, width: usize) -> String {
+    let len = s.chars().count();
+    if len >= width {
+        return s;
+    }
+    let pad = width - len;
+    match align {
+        '>' => format!("{}{}", " ".repeat(pad), s),
+        '<' => format!("{}{}", s, " ".repeat(pad)),
+        '^' => {
+            let left = pad / 2;
+            let right = pad - left;
+            format!("{}{}{}", " ".repeat(left), s, " ".repeat(right))
+        }
+        _ => s,
+    }
+}
+
+fn rat_norm_index(len: usize, idx: i64) -> Option<usize> {
+    let i = if idx < 0 { idx + len as i64 } else { idx };
+    if i < 0 || i >= len as i64 {
+        None
+    } else {
+        Some(i as usize)
+    }
+}
+
+fn rat_at<T>(xs: &Vec<T>, idx: i64) -> &T {
+    match rat_norm_index(xs.len(), idx) {
+        Some(i) => &xs[i],
+        None => panic!("list index out of range"),
+    }
+}
+
+fn rat_at_mut<T>(xs: &mut Vec<T>, idx: i64) -> &mut T {
+    match rat_norm_index(xs.len(), idx) {
+        Some(i) => &mut xs[i],
+        None => panic!("list index out of range"),
+    }
+}
+
+fn rat_list_pop<T>(xs: &mut Vec<T>, idx: Option<i64>) -> T {
+    if xs.is_empty() {
+        panic!("pop from empty list");
+    }
+    match idx {
+        None => xs.pop().unwrap(),
+        Some(i) => match rat_norm_index(xs.len(), i) {
+            Some(pos) => xs.remove(pos),
+            None => panic!("pop index out of range"),
+        },
+    }
+}
+
+fn rat_list_insert<T>(xs: &mut Vec<T>, idx: i64, val: T) {
+    let len = xs.len() as i64;
+    let pos = if idx < 0 {
+        (idx + len).max(0) as usize
+    } else {
+        (idx as usize).min(xs.len())
+    };
+    xs.insert(pos, val);
+}
+
+fn rat_list_index<T: PartialEq>(xs: &Vec<T>, val: &T) -> i64 {
+    match xs.iter().position(|x| x == val) {
+        Some(i) => i as i64,
+        None => panic!("ValueError: item is not in list"),
+    }
+}
+
+fn rat_list_remove<T: PartialEq>(xs: &mut Vec<T>, val: &T) {
+    match xs.iter().position(|x| x == val) {
+        Some(i) => {
+            xs.remove(i);
+        }
+        None => panic!("ValueError: item is not in list"),
+    }
+}
+
+fn rat_list_repeat<T: Clone>(xs: &Vec<T>, n: i64) -> Vec<T> {
+    if n <= 0 {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(xs.len() * (n as usize));
+    for _ in 0..n {
+        out.extend(xs.iter().cloned());
+    }
+    out
+}
+
+fn rat_str_repeat(s: &str, n: i64) -> String {
+    if n <= 0 {
+        String::new()
+    } else {
+        s.repeat(n as usize)
+    }
+}
+
+fn rat_dict_ref<'a, K: Ord + RatShow, V>(
+    d: &'a std::collections::BTreeMap<K, V>,
+    k: &K,
+) -> &'a V {
+    match d.get(k) {
+        Some(v) => v,
+        None => panic!("KeyError: {}", k.rat_repr()),
+    }
+}
+
+fn rat_dict_mut<'a, K: Ord + RatShow, V>(
+    d: &'a mut std::collections::BTreeMap<K, V>,
+    k: &K,
+) -> &'a mut V {
+    match d.get_mut(k) {
+        Some(v) => v,
+        None => panic!("KeyError: {}", k.rat_repr()),
+    }
+}
+
+fn rat_dict_pop<K: Ord + RatShow, V>(
+    d: &mut std::collections::BTreeMap<K, V>,
+    k: &K,
+) -> V {
+    match d.remove(k) {
+        Some(v) => v,
+        None => panic!("KeyError: {}", k.rat_repr()),
+    }
+}
+
+fn rat_floordiv(a: i64, b: i64) -> i64 {
+    if b == 0 {
+        panic!("division by zero");
+    }
+    let q = a.checked_div(b).unwrap_or_else(|| panic!("integer overflow"));
+    let r = a % b;
+    if r != 0 && ((r < 0) != (b < 0)) {
+        q - 1
+    } else {
+        q
+    }
+}
+
+fn rat_floordiv_f(a: f64, b: f64) -> f64 {
+    if b == 0.0 {
+        panic!("division by zero");
+    }
+    (a / b).floor()
+}
+
+fn rat_mod(a: i64, b: i64) -> i64 {
+    if b == 0 {
+        panic!("division by zero");
+    }
+    let r = a % b;
+    if r != 0 && ((r < 0) != (b < 0)) {
+        r + b
+    } else {
+        r
+    }
+}
+
+fn rat_mod_f(a: f64, b: f64) -> f64 {
+    if b == 0.0 {
+        panic!("division by zero");
+    }
+    let r = a % b;
+    if r != 0.0 && ((r < 0.0) != (b < 0.0)) {
+        r + b
+    } else {
+        r
+    }
+}
+
+fn rat_ipow(base: i64, exp: i64) -> i64 {
+    if exp < 0 {
+        panic!("negative exponent in integer power");
+    }
+    base.checked_pow(exp as u32)
+        .unwrap_or_else(|| panic!("integer overflow"))
+}
+
+fn rat_slice_bounds(len: i64, start: Option<i64>, stop: Option<i64>, step: i64) -> Vec<usize> {
+    if step == 0 {
+        panic!("ValueError: slice step cannot be zero");
+    }
+    let mut out = Vec::new();
+    if step > 0 {
+        let mut s = start.unwrap_or(0);
+        let mut e = stop.unwrap_or(len);
+        if s < 0 {
+            s += len;
+        }
+        if e < 0 {
+            e += len;
+        }
+        s = s.clamp(0, len);
+        e = e.clamp(0, len);
+        let mut i = s;
+        while i < e {
+            out.push(i as usize);
+            i += step;
+        }
+    } else {
+        let mut s = start.unwrap_or(len - 1);
+        let mut e = stop.unwrap_or(-len - 1);
+        if s < 0 {
+            s += len;
+        }
+        if e < 0 {
+            e += len;
+        }
+        s = s.clamp(-1, len - 1);
+        e = e.clamp(-1, len - 1);
+        let mut i = s;
+        while i > e {
+            out.push(i as usize);
+            i += step;
+        }
+    }
+    out
+}
+
+fn rat_slice_list<T: Clone>(xs: &Vec<T>, start: Option<i64>, stop: Option<i64>, step: Option<i64>) -> Vec<T> {
+    let idxs = rat_slice_bounds(xs.len() as i64, start, stop, step.unwrap_or(1));
+    idxs.into_iter().map(|i| xs[i].clone()).collect()
+}
+
+fn rat_slice_str(s: &str, start: Option<i64>, stop: Option<i64>, step: Option<i64>) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    let idxs = rat_slice_bounds(chars.len() as i64, start, stop, step.unwrap_or(1));
+    idxs.into_iter().map(|i| chars[i]).collect()
+}
+
+fn rat_str_at(s: &str, idx: i64) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    match rat_norm_index(chars.len(), idx) {
+        Some(i) => chars[i].to_string(),
+        None => panic!("string index out of range"),
+    }
+}
+
+struct RatRange {
+    cur: i64,
+    stop: i64,
+    step: i64,
+}
+
+impl RatRange {
+    fn new(start: i64, stop: i64, step: i64) -> Self {
+        if step == 0 {
+            panic!("ValueError: range() arg 3 must not be zero");
+        }
+        Self {
+            cur: start,
+            stop,
+            step,
+        }
+    }
+}
+
+impl Iterator for RatRange {
+    type Item = i64;
+    fn next(&mut self) -> Option<i64> {
+        if self.step > 0 && self.cur < self.stop {
+            let v = self.cur;
+            self.cur += self.step;
+            Some(v)
+        } else if self.step < 0 && self.cur > self.stop {
+            let v = self.cur;
+            self.cur += self.step;
+            Some(v)
+        } else {
+            None
+        }
+    }
+}
+
+fn rat_input(prompt: &str) -> String {
+    use std::io::Write;
+    if !prompt.is_empty() {
+        print!("{}", prompt);
+        let _ = std::io::stdout().flush();
+    }
+    let mut line = String::new();
+    let _ = std::io::stdin().read_line(&mut line);
+    if line.ends_with('\n') {
+        line.pop();
+        if line.ends_with('\r') {
+            line.pop();
+        }
+    }
+    line
+}
+
+fn rat_parse_int(s: &str) -> i64 {
+    let t = s.trim();
+    match t.parse::<i64>() {
+        Ok(v) => v,
+        Err(_) => panic!("ValueError: invalid literal for int(): '{}'", s),
+    }
+}
+
+fn rat_parse_float(s: &str) -> f64 {
+    let t = s.trim();
+    match t.parse::<f64>() {
+        Ok(v) => v,
+        Err(_) => panic!("ValueError: could not convert string to float: '{}'", s),
+    }
+}
+
+fn rat_round_int(x: f64) -> i64 {
+    x.round_ties_even() as i64
+}
+
+fn rat_round_digits(x: f64, digits: i64) -> f64 {
+    if digits >= 0 {
+        let factor = 10f64.powi(digits as i32);
+        (x * factor).round_ties_even() / factor
+    } else {
+        let factor = 10f64.powi((-digits) as i32);
+        (x / factor).round_ties_even() * factor
+    }
+}
+
+fn rat_sort_list<T: PartialOrd>(xs: &mut Vec<T>) {
+    xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+}
+
+fn rat_sorted<T: Clone + PartialOrd>(xs: &Vec<T>) -> Vec<T> {
+    let mut out = xs.clone();
+    rat_sort_list(&mut out);
+    out
+}
+
+fn rat_str_split(s: &str, sep: Option<&str>) -> Vec<String> {
+    match sep {
+        None => s.split_whitespace().map(|p| p.to_string()).collect(),
+        Some(p) => {
+            if p.is_empty() {
+                panic!("ValueError: empty separator");
+            }
+            s.split(p).map(|part| part.to_string()).collect()
+        }
+    }
+}
+
+fn rat_str_find(s: &str, sub: &str) -> i64 {
+    match s.find(sub) {
+        Some(byte_idx) => s[..byte_idx].chars().count() as i64,
+        None => -1,
+    }
+}
+
+fn rat_str_count(s: &str, sub: &str) -> i64 {
+    if sub.is_empty() {
+        (s.chars().count() + 1) as i64
+    } else {
+        s.matches(sub).count() as i64
+    }
+}

@@ -1,0 +1,139 @@
+pub mod assign;
+pub mod builtins;
+pub mod infer;
+pub mod modes;
+
+use crate::ast::{Expr, NodeId, Program};
+use crate::diagnostics::Diagnostic;
+use crate::types::Type;
+use std::collections::{HashMap, HashSet};
+
+pub const TOPLEVEL_ID: NodeId = NodeId(u32::MAX);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParamMode {
+    Owned,
+    Borrow,
+    BorrowMut,
+}
+
+#[derive(Clone, Debug)]
+pub struct ParamInfo {
+    pub name: String,
+    pub ty: Type,
+    pub default: Option<Expr>,
+}
+
+#[derive(Clone, Debug)]
+pub struct FuncSig {
+    pub key: String,
+    pub name: String,
+    pub params: Vec<ParamInfo>, // excludes `self`
+    pub ret: Type,
+    pub ret_annotated: bool,
+    pub param_modes: Vec<ParamMode>,
+    pub is_method: bool,
+    pub has_self: bool,
+    pub self_mut: bool,
+    pub class_name: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct FieldInfo {
+    pub name: String,
+    pub ty: Type,
+    pub default: Option<Expr>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ClassInfo {
+    pub name: String,
+    pub fields: Vec<FieldInfo>,
+    pub methods: Vec<String>,
+    pub has_init: bool,
+    pub has_str: bool,
+}
+
+#[derive(Clone, Debug)]
+pub enum CallKind {
+    UserFn(String),
+    ClassInit(String),     // has __init__
+    ClassFieldInit(String), // direct field construction
+    ClassMethod { class_name: String, method: String },
+    BuiltinMethod { method: String },
+    Builtin(String),
+    MathFn(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct CallInfo {
+    pub kind: CallKind,
+    /// Maps each callee parameter index to an index in `Call.args` (None => use default).
+    pub arg_map: Vec<Option<usize>>,
+}
+
+#[derive(Clone, Debug)]
+pub enum AttrKind {
+    Field,
+    MathConst(String),
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ImportInfo {
+    pub math_alias: Option<String>,
+    pub math_from: HashMap<String, String>, // local name -> math item name
+}
+
+#[derive(Clone, Debug)]
+pub struct Typed {
+    pub node_types: HashMap<NodeId, Type>,
+    pub func_sigs: HashMap<String, FuncSig>,
+    pub classes: HashMap<String, ClassInfo>,
+    pub locals: HashMap<NodeId, HashMap<String, Type>>,
+    pub call_info: HashMap<NodeId, CallInfo>,
+    pub attr_info: HashMap<NodeId, AttrKind>,
+    pub imports: ImportInfo,
+    pub has_toplevel_stmts: bool,
+    pub has_user_main: bool,
+    pub toplevel_vars: HashSet<String>,
+}
+
+pub fn check(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
+    let mut typed = infer::infer_program(program)?;
+    modes::analyze_modes(program, &mut typed);
+
+    // Definite assignment checks for every function, method, and top-level script.
+    let mut diags = Vec::new();
+    for item in &program.items {
+        match item {
+            crate::ast::TopItem::Func(f) => {
+                let init: HashSet<String> = f.params.iter().map(|p| p.name.clone()).collect();
+                assign::check_definite_assignment(&f.body, init, &mut diags);
+            }
+            crate::ast::TopItem::Class(c) => {
+                for m in &c.methods {
+                    let init: HashSet<String> = m.params.iter().map(|p| p.name.clone()).collect();
+                    assign::check_definite_assignment(&m.body, init, &mut diags);
+                }
+            }
+            _ => {}
+        }
+    }
+    let top_stmts: Vec<crate::ast::Stmt> = program
+        .items
+        .iter()
+        .filter_map(|it| match it {
+            crate::ast::TopItem::Stmt(s) => Some(s.clone()),
+            _ => None,
+        })
+        .collect();
+    if !top_stmts.is_empty() {
+        assign::check_definite_assignment(&top_stmts, HashSet::new(), &mut diags);
+    }
+
+    if diags.is_empty() {
+        Ok(typed)
+    } else {
+        Err(diags)
+    }
+}

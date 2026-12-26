@@ -1,0 +1,345 @@
+pub mod expr;
+pub mod stmt;
+
+use crate::ast::*;
+use crate::check::{FuncSig, ParamMode, Typed, TOPLEVEL_ID};
+use crate::types::{escape_rust_ident, escape_rust_type_name, Type};
+use std::collections::HashMap;
+
+const PRELUDE: &str = include_str!("../runtime/prelude.rs");
+
+pub struct Codegen<'a> {
+    pub typed: &'a Typed,
+    pub out: String,
+    pub indent: usize,
+    pub tmp_counter: u32,
+}
+
+pub struct FnCtx {
+    pub param_modes: HashMap<String, ParamMode>,
+    pub param_types: HashMap<String, Type>,
+    pub has_self: bool,
+    pub self_mut: bool,
+    pub ret_ty: Type,
+}
+
+impl FnCtx {
+    pub fn empty() -> Self {
+        Self {
+            param_modes: HashMap::new(),
+            param_types: HashMap::new(),
+            has_self: false,
+            self_mut: false,
+            ret_ty: Type::None,
+        }
+    }
+
+    pub fn from_sig(sig: &FuncSig) -> Self {
+        let mut param_modes = HashMap::new();
+        let mut param_types = HashMap::new();
+        for (i, p) in sig.params.iter().enumerate() {
+            let mode = sig.param_modes.get(i).copied().unwrap_or(ParamMode::Owned);
+            param_modes.insert(p.name.clone(), mode);
+            param_types.insert(p.name.clone(), p.ty.clone());
+        }
+        if sig.has_self {
+            if let Some(cn) = &sig.class_name {
+                param_types.insert("self".into(), Type::Class(cn.clone()));
+                param_modes.insert(
+                    "self".into(),
+                    if sig.self_mut {
+                        ParamMode::BorrowMut
+                    } else {
+                        ParamMode::Borrow
+                    },
+                );
+            }
+        }
+        Self {
+            param_modes,
+            param_types,
+            has_self: sig.has_self,
+            self_mut: sig.self_mut,
+            ret_ty: sig.ret.clone(),
+        }
+    }
+}
+
+pub fn generate(program: &Program, typed: &Typed) -> String {
+    let mut cg = Codegen {
+        typed,
+        out: String::new(),
+        indent: 0,
+        tmp_counter: 0,
+    };
+
+    cg.line("#![allow(warnings)]");
+    cg.out.push_str(PRELUDE);
+    cg.out.push('\n');
+
+    // Emit classes first.
+    for item in &program.items {
+        if let TopItem::Class(c) = item {
+            cg.emit_class(c);
+            cg.out.push('\n');
+        }
+    }
+
+    // Emit top-level functions.
+    for item in &program.items {
+        if let TopItem::Func(f) = item {
+            cg.emit_func(f, &f.name, None);
+            cg.out.push('\n');
+        }
+    }
+
+    // Emit top-level script statements if any.
+    let top_stmts: Vec<&Stmt> = program
+        .items
+        .iter()
+        .filter_map(|it| match it {
+            TopItem::Stmt(s) => Some(s),
+            _ => None,
+        })
+        .collect();
+    if !top_stmts.is_empty() {
+        cg.line("fn __rat_toplevel() {");
+        cg.indent += 1;
+        cg.tmp_counter = 0;
+        let ctx = FnCtx::empty();
+        cg.emit_hoisted_locals(TOPLEVEL_ID, &ctx);
+        for s in top_stmts {
+            cg.emit_stmt(s, &ctx);
+        }
+        cg.indent -= 1;
+        cg.line("}");
+        cg.out.push('\n');
+    }
+
+    // Emit entry point.
+    cg.line("fn main() {");
+    cg.indent += 1;
+    cg.line("rat_init();");
+    if typed.has_toplevel_stmts {
+        cg.line("__rat_toplevel();");
+    } else if typed.has_user_main {
+        cg.line("rat_main();");
+    }
+    cg.indent -= 1;
+    cg.line("}");
+
+    cg.out
+}
+
+impl<'a> Codegen<'a> {
+    pub fn fresh_tmp(&mut self) -> String {
+        let id = self.tmp_counter;
+        self.tmp_counter += 1;
+        format!("__rat_t{}", id)
+    }
+
+    pub fn line(&mut self, s: &str) {
+        for _ in 0..self.indent {
+            self.out.push_str("    ");
+        }
+        self.out.push_str(s);
+        self.out.push('\n');
+    }
+
+    pub fn rust_fn_name(name: &str) -> String {
+        if name == "main" {
+            "rat_main".to_string()
+        } else {
+            escape_rust_ident(name)
+        }
+    }
+
+    pub fn emit_hoisted_locals(&mut self, fn_id: NodeId, ctx: &FnCtx) {
+        if let Some(locals) = self.typed.locals.get(&fn_id) {
+            let mut names: Vec<(&String, &Type)> = locals.iter().collect();
+            names.sort_by_key(|(n, _)| *n);
+            for (name, ty) in names {
+                if ctx.param_types.contains_key(name) {
+                    continue;
+                }
+                self.line(&format!(
+                    "let mut {}: {};",
+                    escape_rust_ident(name),
+                    ty.to_rust()
+                ));
+            }
+        }
+    }
+
+    fn emit_class(&mut self, c: &ClassDef) {
+        let cname = escape_rust_type_name(&c.name);
+        let cinfo = self.typed.classes.get(&c.name).unwrap();
+
+        self.line("#[derive(Clone, Debug, PartialEq)]");
+        self.line(&format!("struct {} {{", cname));
+        self.indent += 1;
+        for f in &cinfo.fields {
+            self.line(&format!(
+                "{}: {},",
+                escape_rust_ident(&f.name),
+                f.ty.to_rust()
+            ));
+        }
+        self.indent -= 1;
+        self.line("}");
+        self.out.push('\n');
+
+        // Default impl using optional field default expressions.
+        let empty_ctx = FnCtx::empty();
+        self.line(&format!("impl Default for {} {{", cname));
+        self.indent += 1;
+        self.line("fn default() -> Self {");
+        self.indent += 1;
+        self.line("Self {");
+        self.indent += 1;
+        for f in &cinfo.fields {
+            let val = if let Some(d) = &f.default {
+                self.emit_value_coerced(d, Some(&f.ty), &empty_ctx)
+            } else {
+                "Default::default()".to_string()
+            };
+            self.line(&format!("{}: {},", escape_rust_ident(&f.name), val));
+        }
+        self.indent -= 1;
+        self.line("}");
+        self.indent -= 1;
+        self.line("}");
+        self.indent -= 1;
+        self.line("}");
+        self.out.push('\n');
+
+        // RatShow impl.
+        self.line(&format!("impl RatShow for {} {{", cname));
+        self.indent += 1;
+        if cinfo.has_str {
+            self.line("fn rat_repr(&self) -> String {");
+            self.indent += 1;
+            self.line("self.__str__()");
+            self.indent -= 1;
+            self.line("}");
+        } else {
+            self.line("fn rat_repr(&self) -> String {");
+            self.indent += 1;
+            if cinfo.fields.is_empty() {
+                self.line(&format!("format!(\"{}()\")", c.name));
+            } else {
+                let mut parts = Vec::new();
+                for f in &cinfo.fields {
+                    parts.push(format!(
+                        "format!(\"{}={{}}\", self.{}.rat_repr())",
+                        f.name,
+                        escape_rust_ident(&f.name)
+                    ));
+                }
+                self.line(&format!(
+                    "format!(\"{}({{}})\", [{}].join(\", \"))",
+                    c.name,
+                    parts.join(", ")
+                ));
+            }
+            self.indent -= 1;
+            self.line("}");
+        }
+        self.indent -= 1;
+        self.line("}");
+        self.out.push('\n');
+
+        // Methods impl block.
+        if !c.methods.is_empty() {
+            self.line(&format!("impl {} {{", cname));
+            self.indent += 1;
+            for m in &c.methods {
+                let key = format!("{}::{}", c.name, m.name);
+                self.emit_func(m, &key, Some(&c.name));
+                self.out.push('\n');
+            }
+            if cinfo.has_init {
+                let init_key = format!("{}::__init__", c.name);
+                let init_sig = self.typed.func_sigs.get(&init_key).unwrap();
+                let mut param_list = Vec::new();
+                let mut arg_list = Vec::new();
+                for (i, p) in init_sig.params.iter().enumerate() {
+                    let mode = init_sig.param_modes.get(i).copied().unwrap_or(ParamMode::Owned);
+                    let rname = escape_rust_ident(&p.name);
+                    let rty = p.ty.to_rust();
+                    let p_str = match mode {
+                        ParamMode::Owned => format!("{}: {}", rname, rty),
+                        ParamMode::Borrow => format!("{}: &{}", rname, rty),
+                        ParamMode::BorrowMut => format!("{}: &mut {}", rname, rty),
+                    };
+                    param_list.push(p_str);
+                    arg_list.push(rname);
+                }
+                self.line(&format!(
+                    "fn __rat_new({}) -> Self {{",
+                    param_list.join(", ")
+                ));
+                self.indent += 1;
+                self.line("let mut __rat_obj = Self::default();");
+                self.line(&format!(
+                    "__rat_obj.__init__({});",
+                    arg_list.join(", ")
+                ));
+                self.line("__rat_obj");
+                self.indent -= 1;
+                self.line("}");
+            }
+            self.indent -= 1;
+            self.line("}");
+        }
+    }
+
+    fn emit_func(&mut self, f: &FnDef, sig_key: &str, class_name: Option<&str>) {
+        let sig = self.typed.func_sigs.get(sig_key).unwrap();
+        let ctx = FnCtx::from_sig(sig);
+        self.tmp_counter = 0;
+
+        let mut params = Vec::new();
+        if sig.has_self {
+            if sig.self_mut {
+                params.push("&mut self".to_string());
+            } else {
+                params.push("&self".to_string());
+            }
+        }
+        for (i, p) in sig.params.iter().enumerate() {
+            let mode = sig.param_modes.get(i).copied().unwrap_or(ParamMode::Owned);
+            let rname = escape_rust_ident(&p.name);
+            let rty = p.ty.to_rust();
+            match mode {
+                ParamMode::Owned => params.push(format!("mut {}: {}", rname, rty)),
+                ParamMode::Borrow => params.push(format!("mut {}: &{}", rname, rty)),
+                ParamMode::BorrowMut => params.push(format!("mut {}: &mut {}", rname, rty)),
+            }
+        }
+
+        let fn_name = if class_name.is_some() {
+            escape_rust_ident(&f.name)
+        } else {
+            Self::rust_fn_name(&f.name)
+        };
+        let ret_str = if sig.ret == Type::None {
+            String::new()
+        } else {
+            format!(" -> {}", sig.ret.to_rust())
+        };
+        self.line(&format!(
+            "fn {}({}){} {{",
+            fn_name,
+            params.join(", "),
+            ret_str
+        ));
+        self.indent += 1;
+        self.emit_hoisted_locals(f.id, &ctx);
+        for s in &f.body {
+            self.emit_stmt(s, &ctx);
+        }
+        self.indent -= 1;
+        self.line("}");
+    }
+}

@@ -1,0 +1,62 @@
+pub const BUILTIN_NAMES: &[&str] = &[
+    "print",
+    "len",
+    "range",
+    "str",
+    "int",
+    "float",
+    "bool",
+    "abs",
+    "min",
+    "max",
+    "sum",
+    "sorted",
+    "reversed",
+    "enumerate",
+    "zip",
+    "input",
+    "list",
+    "round",
+];
+
+pub const LIST_METHODS: &[&str] = &[
+    "append", "pop", "insert", "extend", "reverse", "sort", "clear", "copy", "index", "remove",
+];
+
+pub const LIST_MUTATING_METHODS: &[&str] = &[
+    "append", "pop", "insert", "extend", "reverse", "sort", "clear", "remove",
+];
+
+pub const STR_METHODS: &[&str] = &[
+    "upper",
+    "lower",
+    "strip",
+    "lstrip",
+    "rstrip",
+    "split",
+    "join",
+    "replace",
+    "startswith",
+    "endswith",
+    "find",
+    "count",
+    "isdigit",
+];
+
+pub const DICT_METHODS: &[&str] = &["get", "keys", "values", "items", "pop", "clear", "copy"];
+
+pub const DICT_MUTATING_METHODS: &[&str] = &["pop", "clear"];
+
+pub const MATH_FUNCTIONS: &[&str] = &["sqrt", "floor", "ceil", "sin", "cos", "tan", "log", "exp", "pow"];
+
+pub const MATH_CONSTANTS: &[&str] = &["pi", "e", "inf"];
+
+pub fn is_mutating_builtin_method(is_list: bool, is_dict: bool, method: &str) -> bool {
+    if is_list {
+        LIST_MUTATING_METHODS.contains(&method)
+    } else if is_dict {
+        DICT_MUTATING_METHODS.contains(&method)
+    } else {
+        false
+    }
+}

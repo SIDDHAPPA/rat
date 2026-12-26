@@ -1,0 +1,303 @@
+use std::collections::HashMap;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Type {
+    Int,
+    Float,
+    Bool,
+    Str,
+    None,
+    List(Box<Type>),
+    Dict(Box<Type>, Box<Type>),
+    Tuple(Vec<Type>),
+    Class(String),
+    Range,
+    Enumerate(Box<Type>),
+    Zip(Box<Type>, Box<Type>),
+    Reversed(Box<Type>),
+    DictKeys(Box<Type>),
+    DictValues(Box<Type>),
+    DictItems(Box<Type>, Box<Type>),
+    Var(u32),
+    Unknown,
+}
+
+impl Type {
+    pub fn is_copy(&self) -> bool {
+        matches!(self, Type::Int | Type::Float | Type::Bool | Type::None)
+    }
+
+    pub fn is_numeric(&self) -> bool {
+        matches!(self, Type::Int | Type::Float)
+    }
+
+    pub fn is_valid_dict_key(&self) -> bool {
+        matches!(self, Type::Int | Type::Str | Type::Bool)
+    }
+
+    pub fn has_unresolved_var(&self) -> bool {
+        match self {
+            Type::Var(_) | Type::Unknown => true,
+            Type::List(t)
+            | Type::Enumerate(t)
+            | Type::Reversed(t)
+            | Type::DictKeys(t)
+            | Type::DictValues(t) => t.has_unresolved_var(),
+            Type::Dict(k, v) | Type::Zip(k, v) | Type::DictItems(k, v) => {
+                k.has_unresolved_var() || v.has_unresolved_var()
+            }
+            Type::Tuple(ts) => ts.iter().any(|t| t.has_unresolved_var()),
+            _ => false,
+        }
+    }
+
+    pub fn display(&self) -> String {
+        match self {
+            Type::Int => "int".into(),
+            Type::Float => "float".into(),
+            Type::Bool => "bool".into(),
+            Type::Str => "str".into(),
+            Type::None => "None".into(),
+            Type::List(t) => format!("list[{}]", t.display()),
+            Type::Dict(k, v) => format!("dict[{}, {}]", k.display(), v.display()),
+            Type::Tuple(ts) => {
+                let inner: Vec<String> = ts.iter().map(|t| t.display()).collect();
+                format!("tuple[{}]", inner.join(", "))
+            }
+            Type::Class(name) => name.clone(),
+            Type::Range => "range".into(),
+            Type::Enumerate(t) => format!("enumerate[{}]", t.display()),
+            Type::Zip(a, b) => format!("zip[{}, {}]", a.display(), b.display()),
+            Type::Reversed(t) => format!("reversed[{}]", t.display()),
+            Type::DictKeys(k) => format!("dict_keys[{}]", k.display()),
+            Type::DictValues(v) => format!("dict_values[{}]", v.display()),
+            Type::DictItems(k, v) => format!("dict_items[{}, {}]", k.display(), v.display()),
+            Type::Var(_) | Type::Unknown => "?".into(),
+        }
+    }
+
+    pub fn to_rust(&self) -> String {
+        match self {
+            Type::Int => "i64".into(),
+            Type::Float => "f64".into(),
+            Type::Bool => "bool".into(),
+            Type::Str => "String".into(),
+            Type::None => "()".into(),
+            Type::List(t) => format!("Vec<{}>", t.to_rust()),
+            Type::Dict(k, v) => format!("std::collections::BTreeMap<{}, {}>", k.to_rust(), v.to_rust()),
+            Type::Tuple(ts) => {
+                if ts.is_empty() {
+                    "()".into()
+                } else if ts.len() == 1 {
+                    format!("({},)", ts[0].to_rust())
+                } else {
+                    let inner: Vec<String> = ts.iter().map(|t| t.to_rust()).collect();
+                    format!("({})", inner.join(", "))
+                }
+            }
+            Type::Class(name) => escape_rust_type_name(name),
+            Type::Range => "RatRange".into(),
+            Type::Enumerate(t) => format!("Vec<(i64, {})>", t.to_rust()),
+            Type::Zip(a, b) => format!("Vec<({}, {})>", a.to_rust(), b.to_rust()),
+            Type::Reversed(t) => format!("Vec<{}>", t.to_rust()),
+            Type::DictKeys(k) => format!("Vec<{}>", k.to_rust()),
+            Type::DictValues(v) => format!("Vec<{}>", v.to_rust()),
+            Type::DictItems(k, v) => format!("Vec<({}, {})>", k.to_rust(), v.to_rust()),
+            Type::Var(_) | Type::Unknown => "()".into(),
+        }
+    }
+
+    pub fn iter_item_type(&self) -> Option<Type> {
+        match self {
+            Type::List(t) | Type::Reversed(t) | Type::DictKeys(t) | Type::DictValues(t) => {
+                Some((**t).clone())
+            }
+            Type::Str => Some(Type::Str),
+            Type::Range => Some(Type::Int),
+            Type::Dict(k, _) => Some((**k).clone()),
+            Type::Enumerate(t) => Some(Type::Tuple(vec![Type::Int, (**t).clone()])),
+            Type::Zip(a, b) => Some(Type::Tuple(vec![(**a).clone(), (**b).clone()])),
+            Type::DictItems(k, v) => Some(Type::Tuple(vec![(**k).clone(), (**v).clone()])),
+            _ => None,
+        }
+    }
+}
+
+pub fn escape_rust_type_name(name: &str) -> String {
+    match name {
+        "Self" | "self" | "super" | "crate" => format!("rat_{}", name),
+        _ if is_rust_keyword(name) => format!("r#{}", name),
+        _ => name.to_string(),
+    }
+}
+
+pub fn escape_rust_ident(name: &str) -> String {
+    match name {
+        "self" | "crate" | "super" | "Self" => format!("rat_{}", name),
+        _ if is_rust_keyword(name) => format!("r#{}", name),
+        _ => name.to_string(),
+    }
+}
+
+pub fn is_rust_keyword(name: &str) -> bool {
+    matches!(
+        name,
+        "as" | "async"
+            | "await"
+            | "break"
+            | "const"
+            | "continue"
+            | "dyn"
+            | "else"
+            | "enum"
+            | "extern"
+            | "false"
+            | "fn"
+            | "for"
+            | "if"
+            | "impl"
+            | "in"
+            | "let"
+            | "loop"
+            | "match"
+            | "mod"
+            | "move"
+            | "mut"
+            | "pub"
+            | "ref"
+            | "return"
+            | "static"
+            | "struct"
+            | "trait"
+            | "true"
+            | "type"
+            | "unsafe"
+            | "use"
+            | "where"
+            | "while"
+            | "abstract"
+            | "become"
+            | "box"
+            | "do"
+            | "final"
+            | "macro"
+            | "override"
+            | "priv"
+            | "try"
+            | "typeof"
+            | "unsized"
+            | "virtual"
+            | "yield"
+    )
+}
+
+#[derive(Default)]
+pub struct TypeStore {
+    next_var: u32,
+    subs: HashMap<u32, Type>,
+}
+
+impl TypeStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn fresh_var(&mut self) -> Type {
+        let id = self.next_var;
+        self.next_var += 1;
+        Type::Var(id)
+    }
+
+    pub fn resolve(&self, ty: &Type) -> Type {
+        let mut cur = ty.clone();
+        while let Type::Var(id) = cur {
+            if let Some(next) = self.subs.get(&id) {
+                cur = next.clone();
+            } else {
+                break;
+            }
+        }
+        cur
+    }
+
+    pub fn deep_resolve(&self, ty: &Type) -> Type {
+        match self.resolve(ty) {
+            Type::List(t) => Type::List(Box::new(self.deep_resolve(&t))),
+            Type::Dict(k, v) => {
+                Type::Dict(Box::new(self.deep_resolve(&k)), Box::new(self.deep_resolve(&v)))
+            }
+            Type::Tuple(ts) => Type::Tuple(ts.iter().map(|t| self.deep_resolve(t)).collect()),
+            Type::Enumerate(t) => Type::Enumerate(Box::new(self.deep_resolve(&t))),
+            Type::Zip(a, b) => {
+                Type::Zip(Box::new(self.deep_resolve(&a)), Box::new(self.deep_resolve(&b)))
+            }
+            Type::Reversed(t) => Type::Reversed(Box::new(self.deep_resolve(&t))),
+            Type::DictKeys(k) => Type::DictKeys(Box::new(self.deep_resolve(&k))),
+            Type::DictValues(v) => Type::DictValues(Box::new(self.deep_resolve(&v))),
+            Type::DictItems(k, v) => Type::DictItems(
+                Box::new(self.deep_resolve(&k)),
+                Box::new(self.deep_resolve(&v)),
+            ),
+            other => other,
+        }
+    }
+
+    fn occurs(&self, var: u32, ty: &Type) -> bool {
+        match self.resolve(ty) {
+            Type::Var(id) => id == var,
+            Type::List(t)
+            | Type::Enumerate(t)
+            | Type::Reversed(t)
+            | Type::DictKeys(t)
+            | Type::DictValues(t) => self.occurs(var, &t),
+            Type::Dict(k, v) | Type::Zip(k, v) | Type::DictItems(k, v) => {
+                self.occurs(var, &k) || self.occurs(var, &v)
+            }
+            Type::Tuple(ts) => ts.iter().any(|t| self.occurs(var, t)),
+            _ => false,
+        }
+    }
+
+    pub fn unify(&mut self, a: &Type, b: &Type) -> Result<Type, (Type, Type)> {
+        let ra = self.resolve(a);
+        let rb = self.resolve(b);
+        if ra == rb {
+            return Ok(ra);
+        }
+        match (&ra, &rb) {
+            (Type::Unknown, _) => Ok(rb),
+            (_, Type::Unknown) => Ok(ra),
+            (Type::Var(id), _) => {
+                if self.occurs(*id, &rb) {
+                    return Err((ra, rb));
+                }
+                self.subs.insert(*id, rb.clone());
+                Ok(rb)
+            }
+            (_, Type::Var(id)) => {
+                if self.occurs(*id, &ra) {
+                    return Err((ra, rb));
+                }
+                self.subs.insert(*id, ra.clone());
+                Ok(ra)
+            }
+            (Type::List(x), Type::List(y)) => {
+                let inner = self.unify(x, y)?;
+                Ok(Type::List(Box::new(inner)))
+            }
+            (Type::Dict(k1, v1), Type::Dict(k2, v2)) => {
+                let k = self.unify(k1, k2)?;
+                let v = self.unify(v1, v2)?;
+                Ok(Type::Dict(Box::new(k), Box::new(v)))
+            }
+            (Type::Tuple(xs), Type::Tuple(ys)) if xs.len() == ys.len() => {
+                let mut out = Vec::with_capacity(xs.len());
+                for (x, y) in xs.iter().zip(ys.iter()) {
+                    out.push(self.unify(x, y)?);
+                }
+                Ok(Type::Tuple(out))
+            }
+            _ => Err((ra, rb)),
+        }
+    }
+}

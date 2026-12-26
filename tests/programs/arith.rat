@@ -1,0 +1,16 @@
+def main():
+    print(10 / 2)
+    print(7 / 2)
+    print(-7 // 2)
+    print(-7 % 2)
+    print(7 // -2)
+    print(7 % -2)
+    print(2 ** 10)
+    print(-2 ** 2)
+    print(1 + 2.5)
+    x: float = 5
+    print(x)
+    print(f"{3.14159:.2f}")
+    print(f"{42:>5}")
+    print(f"{'hi':<5}|")
+    print(f"{'hi':^6}|")

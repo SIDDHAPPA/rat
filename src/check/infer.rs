@@ -1,0 +1,2448 @@
+use crate::ast::*;
+use crate::check::builtins::*;
+use crate::check::*;
+use crate::diagnostics::{find_similar, Diagnostic, Span};
+use crate::types::{Type, TypeStore};
+use std::collections::{HashMap, HashSet};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VisitState {
+    Unvisited,
+    Visiting,
+    Done,
+}
+
+struct Checker<'a> {
+    program: &'a Program,
+    store: TypeStore,
+    typed: Typed,
+    fn_defs: HashMap<String, &'a FnDef>,
+    fn_state: HashMap<String, VisitState>,
+    diags: Vec<Diagnostic>,
+    // Current function context
+    cur_fn_id: NodeId,
+    cur_fn_key: Option<String>,
+    cur_class: Option<String>,
+    cur_locals: HashMap<String, Type>,
+    cur_local_spans: HashMap<String, Span>,
+    cur_params: HashMap<String, Type>,
+    cur_for_vars: HashSet<String>,
+    cur_ret_ty: Type,
+    cur_ret_annotated: bool,
+    cur_saw_return_value: bool,
+}
+
+pub fn infer_program(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
+    let mut checker = Checker {
+        program,
+        store: TypeStore::new(),
+        typed: Typed {
+            node_types: HashMap::new(),
+            func_sigs: HashMap::new(),
+            classes: HashMap::new(),
+            locals: HashMap::new(),
+            call_info: HashMap::new(),
+            attr_info: HashMap::new(),
+            imports: ImportInfo::default(),
+            has_toplevel_stmts: false,
+            has_user_main: false,
+            toplevel_vars: HashSet::new(),
+        },
+        fn_defs: HashMap::new(),
+        fn_state: HashMap::new(),
+        diags: Vec::new(),
+        cur_fn_id: TOPLEVEL_ID,
+        cur_fn_key: None,
+        cur_class: None,
+        cur_locals: HashMap::new(),
+        cur_local_spans: HashMap::new(),
+        cur_params: HashMap::new(),
+        cur_for_vars: HashSet::new(),
+        cur_ret_ty: Type::None,
+        cur_ret_annotated: true,
+        cur_saw_return_value: false,
+    };
+
+    checker.collect_imports();
+    checker.collect_classes();
+    checker.check_class_cycles();
+    checker.collect_functions();
+    checker.collect_toplevel_vars();
+    checker.check_class_field_defaults();
+
+    // Check functions & methods in DFS callee-before-caller order.
+    let keys: Vec<String> = checker.fn_defs.keys().cloned().collect();
+    for k in keys {
+        checker.ensure_checked(&k, Span::dummy());
+    }
+
+    // Check top-level statements.
+    let top_stmts: Vec<&Stmt> = program
+        .items
+        .iter()
+        .filter_map(|it| match it {
+            TopItem::Stmt(s) => Some(s),
+            _ => None,
+        })
+        .collect();
+    if !top_stmts.is_empty() {
+        checker.typed.has_toplevel_stmts = true;
+        checker.cur_fn_id = TOPLEVEL_ID;
+        checker.cur_fn_key = None;
+        checker.cur_class = None;
+        checker.cur_locals = HashMap::new();
+        checker.cur_local_spans = HashMap::new();
+        checker.cur_params = HashMap::new();
+        checker.cur_for_vars = HashSet::new();
+        checker.cur_ret_ty = Type::None;
+        checker.cur_ret_annotated = true;
+        checker.cur_saw_return_value = false;
+
+        for s in top_stmts {
+            checker.check_stmt(s);
+        }
+        checker.finalize_locals(TOPLEVEL_ID);
+    }
+
+    // Deep-resolve every node type and signature type.
+    let resolved_nodes: HashMap<NodeId, Type> = checker
+        .typed
+        .node_types
+        .iter()
+        .map(|(k, v)| (*k, checker.store.deep_resolve(v)))
+        .collect();
+    checker.typed.node_types = resolved_nodes;
+
+    for sig in checker.typed.func_sigs.values_mut() {
+        sig.ret = checker.store.deep_resolve(&sig.ret);
+        for p in &mut sig.params {
+            p.ty = checker.store.deep_resolve(&p.ty);
+        }
+    }
+
+    for locals in checker.typed.locals.values_mut() {
+        for v in locals.values_mut() {
+            *v = checker.store.deep_resolve(v);
+        }
+    }
+
+    if checker.diags.is_empty() {
+        Ok(checker.typed)
+    } else {
+        Err(checker.diags)
+    }
+}
+
+impl<'a> Checker<'a> {
+    fn collect_imports(&mut self) {
+        for item in &self.program.items {
+            if let TopItem::Import(imp) = item {
+                match imp {
+                    ImportStmt::Import {
+                        module,
+                        alias,
+                        span,
+                    } => {
+                        if module == "math" {
+                            let local = alias.clone().unwrap_or_else(|| "math".into());
+                            self.typed.imports.math_alias = Some(local);
+                        } else if module == "typing" {
+                            // Ignored.
+                        } else {
+                            self.diags.push(Diagnostic::new(
+                                format!("module `{}` isn't supported in Rat yet", module),
+                                *span,
+                            ));
+                        }
+                    }
+                    ImportStmt::FromImport {
+                        module,
+                        names,
+                        span,
+                    } => {
+                        if module == "typing" {
+                            // Ignored.
+                        } else if module == "math" {
+                            for (name, alias) in names {
+                                if !MATH_FUNCTIONS.contains(&name.as_str())
+                                    && !MATH_CONSTANTS.contains(&name.as_str())
+                                {
+                                    self.diags.push(Diagnostic::new(
+                                        format!("`math` has no `{}`", name),
+                                        *span,
+                                    ));
+                                    continue;
+                                }
+                                let local = alias.clone().unwrap_or_else(|| name.clone());
+                                self.typed.imports.math_from.insert(local, name.clone());
+                            }
+                        } else {
+                            self.diags.push(Diagnostic::new(
+                                format!("module `{}` isn't supported in Rat yet", module),
+                                *span,
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn collect_classes(&mut self) {
+        // First register class names so field types can reference other classes.
+        for item in &self.program.items {
+            if let TopItem::Class(c) = item {
+                if self.typed.classes.contains_key(&c.name) {
+                    self.diags.push(Diagnostic::new(
+                        format!("class `{}` is defined more than once", c.name),
+                        c.span,
+                    ));
+                    continue;
+                }
+                self.typed.classes.insert(
+                    c.name.clone(),
+                    ClassInfo {
+                        name: c.name.clone(),
+                        fields: Vec::new(),
+                        methods: Vec::new(),
+                        has_init: false,
+                        has_str: false,
+                    },
+                );
+            }
+        }
+
+        // Now resolve field types.
+        for item in &self.program.items {
+            if let TopItem::Class(c) = item {
+                let mut fields = Vec::new();
+                for f in &c.fields {
+                    let ty = self.resolve_type_ann(&f.ann);
+                    fields.push(FieldInfo {
+                        name: f.name.clone(),
+                        ty,
+                        default: f.default.clone(),
+                    });
+                }
+                let mut methods = Vec::new();
+                let mut has_init = false;
+                let mut has_str = false;
+                for m in &c.methods {
+                    methods.push(m.name.clone());
+                    if m.name == "__init__" {
+                        has_init = true;
+                    }
+                    if m.name == "__str__" {
+                        has_str = true;
+                    }
+                }
+                if let Some(info) = self.typed.classes.get_mut(&c.name) {
+                    info.fields = fields;
+                    info.methods = methods;
+                    info.has_init = has_init;
+                    info.has_str = has_str;
+                }
+            }
+        }
+    }
+
+    fn check_class_cycles(&mut self) {
+        let names: Vec<String> = self.typed.classes.keys().cloned().collect();
+        let mut visiting = HashSet::new();
+        let mut visited = HashSet::new();
+        for name in names {
+            self.dfs_class_cycle(&name, &mut visiting, &mut visited);
+        }
+    }
+
+    fn dfs_class_cycle(
+        &mut self,
+        name: &str,
+        visiting: &mut HashSet<String>,
+        visited: &mut HashSet<String>,
+    ) {
+        if visited.contains(name) {
+            return;
+        }
+        visiting.insert(name.to_string());
+        let field_types: Vec<(String, Type)> = self
+            .typed
+            .classes
+            .get(name)
+            .map(|c| c.fields.iter().map(|f| (f.name.clone(), f.ty.clone())).collect())
+            .unwrap_or_default();
+        for (fname, fty) in field_types {
+            let mut deps = Vec::new();
+            collect_direct_class_deps(&fty, &mut deps);
+            for dep in deps {
+                if visiting.contains(&dep) {
+                    let span = self
+                        .program
+                        .items
+                        .iter()
+                        .find_map(|it| match it {
+                            TopItem::Class(c) if c.name == name => {
+                                c.fields.iter().find(|f| f.name == fname).map(|f| f.span)
+                            }
+                            _ => None,
+                        })
+                        .unwrap_or_else(Span::dummy);
+                    self.diags.push(Diagnostic::new(
+                        format!(
+                            "class `{}` contains itself directly via field `{}` (not supported yet)",
+                            name, fname
+                        ),
+                        span,
+                    ));
+                } else {
+                    self.dfs_class_cycle(&dep, visiting, visited);
+                }
+            }
+        }
+        visiting.remove(name);
+        visited.insert(name.to_string());
+    }
+
+    fn check_class_field_defaults(&mut self) {
+        let mut checks = Vec::new();
+        for item in &self.program.items {
+            if let TopItem::Class(c) = item {
+                for f in &c.fields {
+                    if let Some(d) = &f.default {
+                        let ty = self
+                            .typed
+                            .classes
+                            .get(&c.name)
+                            .and_then(|ci| ci.fields.iter().find(|fi| fi.name == f.name))
+                            .map(|fi| fi.ty.clone())
+                            .unwrap_or(Type::Unknown);
+                        checks.push((d, ty));
+                    }
+                }
+            }
+        }
+        for (expr, expected) in checks {
+            let got = self.check_expr(expr, Some(&expected), false);
+            self.check_assign_compat(&expected, &got, expr, None);
+        }
+    }
+
+    fn collect_functions(&mut self) {
+        for item in &self.program.items {
+            match item {
+                TopItem::Func(f) => {
+                    if f.name == "main" {
+                        self.typed.has_user_main = true;
+                    }
+                    self.register_func(&f.name, f, None);
+                }
+                TopItem::Class(c) => {
+                    for m in &c.methods {
+                        let key = format!("{}::{}", c.name, m.name);
+                        self.register_func(&key, m, Some(&c.name));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn register_func(&mut self, key: &str, f: &'a FnDef, class_name: Option<&str>) {
+        let is_method = class_name.is_some();
+        let has_self = is_method && f.params.first().map(|p| p.name == "self").unwrap_or(false);
+        let mut params = Vec::new();
+        for (i, p) in f.params.iter().enumerate() {
+            if i == 0 && has_self {
+                continue;
+            }
+            let ty = if let Some(ann) = &p.ann {
+                self.resolve_type_ann(ann)
+            } else {
+                self.diags.push(Diagnostic::new(
+                    format!(
+                        "parameter `{}` needs a type, e.g. `{}: int`",
+                        p.name, p.name
+                    ),
+                    p.span,
+                ));
+                Type::Unknown
+            };
+            params.push(ParamInfo {
+                name: p.name.clone(),
+                ty,
+                default: p.default.clone(),
+            });
+        }
+
+        let (ret, ret_annotated) = if let Some(ann) = &f.ret_ann {
+            (self.resolve_type_ann(ann), true)
+        } else if f.name == "__init__" && is_method {
+            (Type::None, true)
+        } else {
+            (self.store.fresh_var(), false)
+        };
+
+        self.typed.func_sigs.insert(
+            key.to_string(),
+            FuncSig {
+                key: key.to_string(),
+                name: f.name.clone(),
+                params,
+                ret,
+                ret_annotated,
+                param_modes: Vec::new(),
+                is_method,
+                has_self,
+                self_mut: false,
+                class_name: class_name.map(|s| s.to_string()),
+            },
+        );
+        self.fn_defs.insert(key.to_string(), f);
+        self.fn_state.insert(key.to_string(), VisitState::Unvisited);
+    }
+
+    fn collect_toplevel_vars(&mut self) {
+        for item in &self.program.items {
+            if let TopItem::Stmt(s) = item {
+                collect_stmt_assigned_vars(s, &mut self.typed.toplevel_vars);
+            }
+        }
+    }
+
+    fn resolve_type_ann(&mut self, ann: &TypeAnn) -> Type {
+        match &ann.kind {
+            TypeAnnKind::None => Type::None,
+            TypeAnnKind::Named(name) => match name.as_str() {
+                "int" => Type::Int,
+                "float" => Type::Float,
+                "bool" => Type::Bool,
+                "str" => Type::Str,
+                "None" => Type::None,
+                "list" | "List" => {
+                    self.diags.push(Diagnostic::new(
+                        format!("`{}` needs an item type, e.g. `list[int]`", name),
+                        ann.span,
+                    ));
+                    Type::Unknown
+                }
+                "dict" | "Dict" => {
+                    self.diags.push(Diagnostic::new(
+                        format!("`{}` needs key and value types, e.g. `dict[str, int]`", name),
+                        ann.span,
+                    ));
+                    Type::Unknown
+                }
+                "tuple" | "Tuple" => {
+                    self.diags.push(Diagnostic::new(
+                        format!("`{}` needs element types, e.g. `tuple[int, str]`", name),
+                        ann.span,
+                    ));
+                    Type::Unknown
+                }
+                other if self.typed.classes.contains_key(other) => Type::Class(other.to_string()),
+                "Optional" | "Union" | "Any" | "Callable" => {
+                    self.diags.push(Diagnostic::new(
+                        format!("`{}` isn't supported in Rat yet", name),
+                        ann.span,
+                    ));
+                    Type::Unknown
+                }
+                other => {
+                    self.diags.push(Diagnostic::new(
+                        format!("unknown type `{}`", other),
+                        ann.span,
+                    ));
+                    Type::Unknown
+                }
+            },
+            TypeAnnKind::Generic(name, args) => match name.as_str() {
+                "list" | "List" => {
+                    if args.len() != 1 {
+                        self.diags.push(Diagnostic::new(
+                            "`list` expects 1 type parameter, e.g. `list[int]`",
+                            ann.span,
+                        ));
+                        return Type::Unknown;
+                    }
+                    Type::List(Box::new(self.resolve_type_ann(&args[0])))
+                }
+                "dict" | "Dict" => {
+                    if args.len() != 2 {
+                        self.diags.push(Diagnostic::new(
+                            "`dict` expects 2 type parameters, e.g. `dict[str, int]`",
+                            ann.span,
+                        ));
+                        return Type::Unknown;
+                    }
+                    let k = self.resolve_type_ann(&args[0]);
+                    if k != Type::Unknown && !k.is_valid_dict_key() {
+                        self.diags.push(Diagnostic::new(
+                            format!("dict key must be `int`, `str`, or `bool`, not `{}`", k.display()),
+                            args[0].span,
+                        ));
+                    }
+                    let v = self.resolve_type_ann(&args[1]);
+                    Type::Dict(Box::new(k), Box::new(v))
+                }
+                "tuple" | "Tuple" => {
+                    let ts: Vec<Type> = args.iter().map(|a| self.resolve_type_ann(a)).collect();
+                    Type::Tuple(ts)
+                }
+                other => {
+                    self.diags.push(Diagnostic::new(
+                        format!("`{}` isn't supported in Rat yet", other),
+                        ann.span,
+                    ));
+                    Type::Unknown
+                }
+            },
+        }
+    }
+
+    fn ensure_checked(&mut self, key: &str, call_span: Span) {
+        let state = self
+            .fn_state
+            .get(key)
+            .copied()
+            .unwrap_or(VisitState::Done);
+        if state == VisitState::Done {
+            return;
+        }
+        if state == VisitState::Visiting {
+            let sig = self.typed.func_sigs.get(key).unwrap();
+            if !sig.ret_annotated {
+                let param_str = sig
+                    .params
+                    .iter()
+                    .map(|p| format!("{}: {}", p.name, p.ty.display()))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                self.diags.push(Diagnostic::new(
+                    format!(
+                        "recursive function `{}` needs a return type: `def {}({}) -> int:`",
+                        sig.name, sig.name, param_str
+                    ),
+                    call_span,
+                ));
+            }
+            return;
+        }
+
+        let Some(fdef) = self.fn_defs.get(key).copied() else {
+            return;
+        };
+        let sig = self.typed.func_sigs.get(key).unwrap().clone();
+
+        // Save caller context.
+        let saved_fn_id = self.cur_fn_id;
+        let saved_fn_key = self.cur_fn_key.clone();
+        let saved_class = self.cur_class.clone();
+        let saved_locals = std::mem::take(&mut self.cur_locals);
+        let saved_local_spans = std::mem::take(&mut self.cur_local_spans);
+        let saved_params = std::mem::take(&mut self.cur_params);
+        let saved_for_vars = std::mem::take(&mut self.cur_for_vars);
+        let saved_ret_ty = std::mem::replace(&mut self.cur_ret_ty, sig.ret.clone());
+        let saved_ret_ann = std::mem::replace(&mut self.cur_ret_annotated, sig.ret_annotated);
+        let saved_saw_ret = std::mem::replace(&mut self.cur_saw_return_value, false);
+
+        self.fn_state.insert(key.to_string(), VisitState::Visiting);
+        self.cur_fn_id = fdef.id;
+        self.cur_fn_key = Some(key.to_string());
+        self.cur_class = sig.class_name.clone();
+
+        if sig.has_self {
+            if let Some(cn) = &sig.class_name {
+                self.cur_params
+                    .insert("self".to_string(), Type::Class(cn.clone()));
+            }
+        }
+        for p in &sig.params {
+            self.cur_params.insert(p.name.clone(), p.ty.clone());
+            if let Some(d) = &p.default {
+                let got = self.check_expr(d, Some(&p.ty), false);
+                self.check_assign_compat(&p.ty, &got, d, None);
+            }
+        }
+
+        for s in &fdef.body {
+            self.check_stmt(s);
+        }
+
+        if !self.cur_ret_annotated {
+            let final_ret = if !self.cur_saw_return_value {
+                let _ = self.store.unify(&self.cur_ret_ty, &Type::None);
+                Type::None
+            } else {
+                self.store.deep_resolve(&self.cur_ret_ty)
+            };
+            if let Some(s) = self.typed.func_sigs.get_mut(key) {
+                s.ret = final_ret;
+            }
+        }
+
+        // Check __str__ returns str.
+        if sig.is_method && sig.name == "__str__" {
+            let r = self
+                .typed
+                .func_sigs
+                .get(key)
+                .map(|s| self.store.deep_resolve(&s.ret))
+                .unwrap_or(Type::None);
+            if r != Type::Str && r != Type::Unknown {
+                self.diags.push(Diagnostic::new(
+                    format!("`__str__` must return `str`, not `{}`", r.display()),
+                    fdef.name_span,
+                ));
+            }
+        }
+
+        self.finalize_locals(fdef.id);
+        self.fn_state.insert(key.to_string(), VisitState::Done);
+
+        // Restore caller context.
+        self.cur_fn_id = saved_fn_id;
+        self.cur_fn_key = saved_fn_key;
+        self.cur_class = saved_class;
+        self.cur_locals = saved_locals;
+        self.cur_local_spans = saved_local_spans;
+        self.cur_params = saved_params;
+        self.cur_for_vars = saved_for_vars;
+        self.cur_ret_ty = saved_ret_ty;
+        self.cur_ret_annotated = saved_ret_ann;
+        self.cur_saw_return_value = saved_saw_ret;
+    }
+
+    fn finalize_locals(&mut self, fn_id: NodeId) {
+        let mut out = HashMap::new();
+        let locals = std::mem::take(&mut self.cur_locals);
+        let spans = std::mem::take(&mut self.cur_local_spans);
+        for (name, ty) in locals {
+            let resolved = self.store.deep_resolve(&ty);
+            if resolved.has_unresolved_var() && !matches!(resolved, Type::Unknown) {
+                let span = spans.get(&name).copied().unwrap_or_else(Span::dummy);
+                let msg = match &resolved {
+                    Type::List(_) => format!(
+                        "can't tell what type of items `{}` holds; write `{}: list[int] = []`",
+                        name, name
+                    ),
+                    Type::Dict(_, _) => format!(
+                        "can't tell what types `{}` holds; write `{}: dict[str, int] = {{}}`",
+                        name, name
+                    ),
+                    _ => format!(
+                        "can't infer type for `{}`; add a type annotation",
+                        name
+                    ),
+                };
+                self.diags.push(Diagnostic::new(msg, span));
+            }
+            out.insert(name, resolved);
+        }
+        self.typed.locals.insert(fn_id, out);
+    }
+
+    fn lookup_var(&self, name: &str) -> Option<Type> {
+        if let Some(t) = self.cur_params.get(name) {
+            return Some(self.store.resolve(t));
+        }
+        if let Some(t) = self.cur_locals.get(name) {
+            return Some(self.store.resolve(t));
+        }
+        None
+    }
+
+    fn bind_var(&mut self, name: &str, new_ty: Type, span: Span, is_int_lit: bool) {
+        if let Some(existing) = self
+            .cur_params
+            .get(name)
+            .or_else(|| self.cur_locals.get(name))
+            .cloned()
+        {
+            let re = self.store.deep_resolve(&existing);
+            let rn = self.store.deep_resolve(&new_ty);
+            if re == Type::Float && rn == Type::Int && is_int_lit {
+                return;
+            }
+            if re == Type::Unknown || rn == Type::Unknown {
+                return;
+            }
+            if let Err((a, b)) = self.store.unify(&existing, &new_ty) {
+                let ad = self.store.deep_resolve(&a).display();
+                let bd = self.store.deep_resolve(&b).display();
+                self.diags.push(Diagnostic::new(
+                    format!("`{}` was {}, now {}", name, ad, bd),
+                    span,
+                ));
+            }
+        } else {
+            self.cur_locals.insert(name.to_string(), new_ty);
+            self.cur_local_spans.insert(name.to_string(), span);
+        }
+    }
+
+    fn check_assign_compat(
+        &mut self,
+        expected: &Type,
+        got: &Type,
+        expr: &Expr,
+        help: Option<String>,
+    ) {
+        let re = self.store.deep_resolve(expected);
+        let rg = self.store.deep_resolve(got);
+        if re == Type::Unknown || rg == Type::Unknown {
+            return;
+        }
+        if re == Type::Float && rg == Type::Int {
+            return;
+        }
+        if let Err((a, b)) = self.store.unify(expected, got) {
+            let ad = self.store.deep_resolve(&a).display();
+            let bd = self.store.deep_resolve(&b).display();
+            let mut d = Diagnostic::new(format!("expected `{}`, got `{}`", ad, bd), expr.span);
+            if let Some(h) = help {
+                d = d.with_help(h);
+            }
+            self.diags.push(d);
+        }
+    }
+
+    fn check_stmt(&mut self, stmt: &Stmt) {
+        match &stmt.kind {
+            StmtKind::Pass | StmtKind::Break | StmtKind::Continue => {}
+            StmtKind::Expr(e) => {
+                // Bare string literal is a docstring and ignored.
+                if matches!(e.kind, ExprKind::Str(_)) {
+                    return;
+                }
+                self.check_expr(e, None, false);
+            }
+            StmtKind::Return(opt) => {
+                if let Some(e) = opt {
+                    self.cur_saw_return_value = true;
+                    let ret_expected = self.store.deep_resolve(&self.cur_ret_ty);
+                    let hint = if !ret_expected.has_unresolved_var() && ret_expected != Type::Unknown {
+                        Some(ret_expected.clone())
+                    } else {
+                        None
+                    };
+                    let got = self.check_expr(e, hint.as_ref(), false);
+                    let re = self.store.resolve(&self.cur_ret_ty);
+                    let rg = self.store.resolve(&got);
+                    if re == Type::Float && rg == Type::Int {
+                        return;
+                    }
+                    if let Err((a, b)) = self.store.unify(&self.cur_ret_ty, &got) {
+                        let ad = self.store.deep_resolve(&a).display();
+                        let bd = self.store.deep_resolve(&b).display();
+                        self.diags.push(Diagnostic::new(
+                            format!("expected return type `{}`, got `{}`", ad, bd),
+                            e.span,
+                        ));
+                    }
+                } else {
+                    if self.cur_ret_annotated {
+                        let re = self.store.resolve(&self.cur_ret_ty);
+                        if re != Type::None && re != Type::Unknown {
+                            self.diags.push(Diagnostic::new(
+                                format!("expected return value of type `{}`", re.display()),
+                                stmt.span,
+                            ));
+                        }
+                    } else {
+                        let _ = self.store.unify(&self.cur_ret_ty, &Type::None);
+                    }
+                }
+            }
+            StmtKind::Assign { target, ann, value } => {
+                let ann_ty = ann.as_ref().map(|a| self.resolve_type_ann(a));
+                let val_ty = self.check_expr(value, ann_ty.as_ref(), false);
+                let is_int_lit = matches!(value.kind, ExprKind::Int(_));
+
+                if let Some(at) = ann_ty {
+                    self.check_assign_compat(&at, &val_ty, value, None);
+                    self.assign_target(target, at, value.span, is_int_lit);
+                } else {
+                    self.assign_target(target, val_ty, value.span, is_int_lit);
+                }
+            }
+            StmtKind::AugAssign { target, op, value } => {
+                // Check mutating non-Copy for-loop variable.
+                if let Some(root) = target_root_name(target) {
+                    if self.cur_for_vars.contains(root) {
+                        if let Some(rty) = self.lookup_var(root) {
+                            if !rty.is_copy() {
+                                self.diags.push(Diagnostic::new(
+                                    format!(
+                                        "changing `{}` here won't change the list (Rat copies items in a for loop); use `for i in range(len(points)): points[i].x += 1`",
+                                        root
+                                    ),
+                                    stmt.span,
+                                ));
+                            }
+                        }
+                    }
+                }
+                let tgt_ty = self.check_expr(target, None, false);
+                let val_ty = self.check_expr(value, None, false);
+                let rt = self.store.deep_resolve(&tgt_ty);
+                let rv = self.store.deep_resolve(&val_ty);
+                if rt == Type::Unknown || rv == Type::Unknown {
+                    return;
+                }
+                match (op, &rt, &rv) {
+                    (AugOp::Add, Type::Str, Type::Str) => {}
+                    (AugOp::Add, Type::List(a), Type::List(b)) => {
+                        if self.store.unify(a, b).is_err() {
+                            self.diags.push(Diagnostic::new(
+                                format!("can't extend `{}` with `{}`", rt.display(), rv.display()),
+                                stmt.span,
+                            ));
+                        }
+                    }
+                    (_, Type::Int, Type::Int) => {
+                        if *op == AugOp::Div {
+                            self.diags.push(Diagnostic::new(
+                                format!("`int` cannot hold the `float` result of `/=`"),
+                                stmt.span,
+                            ));
+                        }
+                    }
+                    (_, Type::Float, Type::Int | Type::Float) => {}
+                    _ => {
+                        self.diags.push(Diagnostic::new(
+                            format!(
+                                "can't apply `{}` to `{}` and `{}`",
+                                aug_op_str(*op),
+                                rt.display(),
+                                rv.display()
+                            ),
+                            stmt.span,
+                        ));
+                    }
+                }
+            }
+            StmtKind::If {
+                branches,
+                else_body,
+            } => {
+                if branches.len() == 1
+                    && else_body.is_none()
+                    && is_name_main_guard(&branches[0].0)
+                {
+                    for s in &branches[0].1 {
+                        self.check_stmt(s);
+                    }
+                    return;
+                }
+                for (cond, body) in branches {
+                    self.check_condition(cond);
+                    for s in body {
+                        self.check_stmt(s);
+                    }
+                }
+                if let Some(eb) = else_body {
+                    for s in eb {
+                        self.check_stmt(s);
+                    }
+                }
+            }
+            StmtKind::While { cond, body } => {
+                self.check_condition(cond);
+                for s in body {
+                    self.check_stmt(s);
+                }
+            }
+            StmtKind::For { target, iter, body } => {
+                let iter_ty = self.check_expr(iter, None, false);
+                let ri = self.store.deep_resolve(&iter_ty);
+                let item_ty = match ri.iter_item_type() {
+                    Some(t) => t,
+                    None if ri == Type::Unknown => Type::Unknown,
+                    None => {
+                        self.diags.push(Diagnostic::new(
+                            format!("`{}` is not iterable", ri.display()),
+                            iter.span,
+                        ));
+                        Type::Unknown
+                    }
+                };
+                let mut added_for_vars = Vec::new();
+                match target {
+                    ForTarget::Name(name, id, span) => {
+                        self.typed.node_types.insert(*id, item_ty.clone());
+                        self.bind_var(name, item_ty.clone(), *span, false);
+                        if !item_ty.is_copy() {
+                            self.cur_for_vars.insert(name.clone());
+                            added_for_vars.push(name.clone());
+                        }
+                    }
+                    ForTarget::Tuple(items) => {
+                        let resolved_item = self.store.deep_resolve(&item_ty);
+                        match resolved_item {
+                            Type::Tuple(ts) if ts.len() == items.len() => {
+                                for ((name, id, span), t) in items.iter().zip(ts.into_iter()) {
+                                    self.typed.node_types.insert(*id, t.clone());
+                                    self.bind_var(name, t.clone(), *span, false);
+                                    if !t.is_copy() {
+                                        self.cur_for_vars.insert(name.clone());
+                                        added_for_vars.push(name.clone());
+                                    }
+                                }
+                            }
+                            Type::Unknown => {
+                                for (name, id, span) in items {
+                                    self.typed.node_types.insert(*id, Type::Unknown);
+                                    self.bind_var(name, Type::Unknown, *span, false);
+                                }
+                            }
+                            other => {
+                                self.diags.push(Diagnostic::new(
+                                    format!(
+                                        "can't unpack `{}` into {} variables",
+                                        other.display(),
+                                        items.len()
+                                    ),
+                                    iter.span,
+                                ));
+                                for (name, id, span) in items {
+                                    self.typed.node_types.insert(*id, Type::Unknown);
+                                    self.bind_var(name, Type::Unknown, *span, false);
+                                }
+                            }
+                        }
+                    }
+                }
+                for s in body {
+                    self.check_stmt(s);
+                }
+                for v in added_for_vars {
+                    self.cur_for_vars.remove(&v);
+                }
+            }
+        }
+    }
+
+    fn assign_target(&mut self, target: &Expr, val_ty: Type, span: Span, is_int_lit: bool) {
+        match &target.kind {
+            ExprKind::Name(name) => {
+                self.bind_var(name, val_ty.clone(), target.span, is_int_lit);
+                let final_ty = self
+                    .lookup_var(name)
+                    .unwrap_or_else(|| val_ty.clone());
+                self.typed.node_types.insert(target.id, final_ty);
+            }
+            ExprKind::Tuple(elts) => {
+                let rv = self.store.deep_resolve(&val_ty);
+                match rv {
+                    Type::Tuple(ts) if ts.len() == elts.len() => {
+                        for (e, t) in elts.iter().zip(ts.into_iter()) {
+                            self.assign_target(e, t, span, false);
+                        }
+                    }
+                    Type::Unknown => {
+                        for e in elts {
+                            self.assign_target(e, Type::Unknown, span, false);
+                        }
+                    }
+                    other => {
+                        self.diags.push(Diagnostic::new(
+                            format!(
+                                "can't unpack `{}` into {} targets",
+                                other.display(),
+                                elts.len()
+                            ),
+                            target.span,
+                        ));
+                        for e in elts {
+                            self.assign_target(e, Type::Unknown, span, false);
+                        }
+                    }
+                }
+            }
+            ExprKind::Attr { .. } | ExprKind::Index { .. } => {
+                if let Some(root) = target_root_name(target) {
+                    if self.cur_for_vars.contains(root) {
+                        if let Some(rty) = self.lookup_var(root) {
+                            if !rty.is_copy() {
+                                self.diags.push(Diagnostic::new(
+                                    format!(
+                                        "changing `{}` here won't change the list (Rat copies items in a for loop); use `for i in range(len(points)): points[i].x += 1`",
+                                        root
+                                    ),
+                                    target.span,
+                                ));
+                            }
+                        }
+                    }
+                }
+                if let ExprKind::Index { value, index } = &target.kind {
+                    let vt = self.check_expr(value, None, false);
+                    let rvt = self.store.deep_resolve(&vt);
+                    match rvt {
+                        Type::List(elem) => {
+                            let it = self.check_expr(index, Some(&Type::Int), false);
+                            self.check_assign_compat(&Type::Int, &it, index, None);
+                            let _ = self.store.unify(&elem, &val_ty).map_err(|(a, b)| {
+                                self.diags.push(Diagnostic::new(
+                                    format!(
+                                        "expected `{}`, got `{}`",
+                                        self.store.deep_resolve(&a).display(),
+                                        self.store.deep_resolve(&b).display()
+                                    ),
+                                    span,
+                                ));
+                            });
+                            self.typed
+                                .node_types
+                                .insert(target.id, self.store.resolve(&elem));
+                        }
+                        Type::Dict(k, v) => {
+                            let kt = self.check_expr(index, Some(&k), false);
+                            if !self.store.deep_resolve(&kt).is_valid_dict_key()
+                                && self.store.deep_resolve(&kt) != Type::Unknown
+                            {
+                                self.diags.push(Diagnostic::new(
+                                    format!(
+                                        "dict key must be `int`, `str`, or `bool`, not `{}`",
+                                        self.store.deep_resolve(&kt).display()
+                                    ),
+                                    index.span,
+                                ));
+                            }
+                            let _ = self.store.unify(&k, &kt).map_err(|(a, b)| {
+                                self.diags.push(Diagnostic::new(
+                                    format!(
+                                        "expected dict key `{}`, got `{}`",
+                                        self.store.deep_resolve(&a).display(),
+                                        self.store.deep_resolve(&b).display()
+                                    ),
+                                    index.span,
+                                ));
+                            });
+                            let _ = self.store.unify(&v, &val_ty).map_err(|(a, b)| {
+                                self.diags.push(Diagnostic::new(
+                                    format!(
+                                        "expected dict value `{}`, got `{}`",
+                                        self.store.deep_resolve(&a).display(),
+                                        self.store.deep_resolve(&b).display()
+                                    ),
+                                    span,
+                                ));
+                            });
+                            self.typed
+                                .node_types
+                                .insert(target.id, self.store.resolve(&v));
+                        }
+                        Type::Str => {
+                            self.diags.push(Diagnostic::new(
+                                "strings are immutable; can't assign to an index",
+                                target.span,
+                            ));
+                        }
+                        Type::Unknown => {}
+                        other => {
+                            self.diags.push(Diagnostic::new(
+                                format!("can't assign to index of `{}`", other.display()),
+                                target.span,
+                            ));
+                        }
+                    }
+                } else {
+                    let tgt_ty = self.check_expr(target, None, false);
+                    let rt = self.store.deep_resolve(&tgt_ty);
+                    let rv = self.store.deep_resolve(&val_ty);
+                    if rt != Type::Unknown && rv != Type::Unknown && !(rt == Type::Float && rv == Type::Int) {
+                        if let Err((a, b)) = self.store.unify(&tgt_ty, &val_ty) {
+                            self.diags.push(Diagnostic::new(
+                                format!(
+                                    "expected `{}`, got `{}`",
+                                    self.store.deep_resolve(&a).display(),
+                                    self.store.deep_resolve(&b).display()
+                                ),
+                                span,
+                            ));
+                        }
+                    }
+                }
+            }
+            _ => {
+                self.diags.push(Diagnostic::new(
+                    "invalid assignment target",
+                    target.span,
+                ));
+            }
+        }
+    }
+
+    fn check_condition(&mut self, expr: &Expr) {
+        let ty = self.check_expr(expr, None, true);
+        let rt = self.store.deep_resolve(&ty);
+        if !matches!(
+            rt,
+            Type::Bool
+                | Type::Int
+                | Type::Float
+                | Type::Str
+                | Type::List(_)
+                | Type::Dict(_, _)
+                | Type::Unknown
+        ) {
+            self.diags.push(Diagnostic::new(
+                format!("can't use `{}` as a condition", rt.display()),
+                expr.span,
+            ));
+        }
+    }
+
+    fn check_expr(&mut self, expr: &Expr, expected: Option<&Type>, in_cond: bool) -> Type {
+        let ty = match &expr.kind {
+            ExprKind::Int(_) => {
+                if matches!(expected.map(|t| self.store.resolve(t)), Some(Type::Float)) {
+                    Type::Float
+                } else {
+                    Type::Int
+                }
+            }
+            ExprKind::Float(_) => Type::Float,
+            ExprKind::Str(_) => Type::Str,
+            ExprKind::Bool(_) => Type::Bool,
+            ExprKind::None => Type::None,
+            ExprKind::Name(name) => self.check_name(name, expr.span),
+            ExprKind::FString(parts) => {
+                for p in parts {
+                    if let FStringPart::Expr {
+                        expr: sub,
+                        format_spec,
+                        spec_span,
+                    } = p
+                    {
+                        let st = self.check_expr(sub, None, false);
+                        if let Some(spec) = format_spec {
+                            if !is_valid_format_spec(spec) {
+                                self.diags.push(Diagnostic::new(
+                                    format!("unsupported format spec `{}`", spec),
+                                    spec_span.unwrap_or(sub.span),
+                                ));
+                            } else if spec.starts_with('.') && spec.ends_with('f') {
+                                let rs = self.store.deep_resolve(&st);
+                                if !rs.is_numeric() && rs != Type::Unknown {
+                                    self.diags.push(Diagnostic::new(
+                                        format!(
+                                            "format spec `{}` requires a number, not `{}`",
+                                            spec,
+                                            rs.display()
+                                        ),
+                                        spec_span.unwrap_or(sub.span),
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+                Type::Str
+            }
+            ExprKind::Unary { op, expr: inner } => {
+                let it = self.check_expr(inner, None, *op == UnaryOp::Not && in_cond);
+                let ri = self.store.deep_resolve(&it);
+                match op {
+                    UnaryOp::Not => {
+                        if !in_cond && ri != Type::Bool && ri != Type::Unknown {
+                            // `not x` returning bool works in conditions and on bools;
+                            // allow truthiness in `not` as a bool expr if in condition, else hint.
+                            if matches!(
+                                ri,
+                                Type::Int
+                                    | Type::Float
+                                    | Type::Str
+                                    | Type::List(_)
+                                    | Type::Dict(_, _)
+                            ) {
+                                self.diags.push(
+                                    Diagnostic::new(
+                                        format!(
+                                            "`not` on `{}` is only allowed inside conditions (`if`/`while`)",
+                                            ri.display()
+                                        ),
+                                        expr.span,
+                                    )
+                                    .with_help("write an explicit check like `x == 0` or `len(xs) == 0`"),
+                                );
+                            } else {
+                                self.diags.push(Diagnostic::new(
+                                    format!("can't apply `not` to `{}`", ri.display()),
+                                    expr.span,
+                                ));
+                            }
+                        }
+                        Type::Bool
+                    }
+                    UnaryOp::Neg | UnaryOp::Pos => {
+                        if ri.is_numeric() || ri == Type::Unknown {
+                            ri
+                        } else {
+                            self.diags.push(Diagnostic::new(
+                                format!("can't apply unary `{}` to `{}`", if *op == UnaryOp::Neg { "-" } else { "+" }, ri.display()),
+                                expr.span,
+                            ));
+                            Type::Unknown
+                        }
+                    }
+                    UnaryOp::BitNot => {
+                        if ri == Type::Int || ri == Type::Unknown {
+                            Type::Int
+                        } else {
+                            self.diags.push(Diagnostic::new(
+                                format!("can't apply `~` to `{}`", ri.display()),
+                                expr.span,
+                            ));
+                            Type::Unknown
+                        }
+                    }
+                }
+            }
+            ExprKind::Binary { op, left, right } => {
+                self.check_binary(*op, left, right, expr.span, in_cond)
+            }
+            ExprKind::Compare { left, ops } => {
+                let mut prev_ty = self.check_expr(left, None, false);
+                for (op, rhs) in ops {
+                    let rhs_ty = self.check_expr(rhs, None, false);
+                    let lp = self.store.deep_resolve(&prev_ty);
+                    let rr = self.store.deep_resolve(&rhs_ty);
+                    match op {
+                        CmpOp::In | CmpOp::NotIn => match &rr {
+                            Type::List(elem) => {
+                                if self.store.unify(elem, &lp).is_err() && lp != Type::Unknown {
+                                    self.diags.push(Diagnostic::new(
+                                        format!(
+                                            "can't check `{}` in `{}`",
+                                            lp.display(),
+                                            rr.display()
+                                        ),
+                                        rhs.span,
+                                    ));
+                                }
+                            }
+                            Type::Dict(k, _) => {
+                                if self.store.unify(k, &lp).is_err() && lp != Type::Unknown {
+                                    self.diags.push(Diagnostic::new(
+                                        format!(
+                                            "can't check `{}` in `{}`",
+                                            lp.display(),
+                                            rr.display()
+                                        ),
+                                        rhs.span,
+                                    ));
+                                }
+                            }
+                            Type::Str => {
+                                if lp != Type::Str && lp != Type::Unknown {
+                                    self.diags.push(Diagnostic::new(
+                                        format!("`in str` requires `str`, not `{}`", lp.display()),
+                                        left.span,
+                                    ));
+                                }
+                            }
+                            Type::Unknown => {}
+                            other => {
+                                self.diags.push(Diagnostic::new(
+                                    format!("can't use `in` on `{}`", other.display()),
+                                    rhs.span,
+                                ));
+                            }
+                        },
+                        CmpOp::Eq | CmpOp::NotEq => {
+                            if lp != Type::Unknown && rr != Type::Unknown && lp != rr {
+                                if !(lp.is_numeric() && rr.is_numeric()) {
+                                    self.diags.push(Diagnostic::new(
+                                        format!(
+                                            "can't compare `{}` and `{}`",
+                                            lp.display(),
+                                            rr.display()
+                                        ),
+                                        rhs.span,
+                                    ));
+                                }
+                            }
+                        }
+                        _ => {
+                            if lp != Type::Unknown && rr != Type::Unknown && lp != rr {
+                                if !(lp.is_numeric() && rr.is_numeric()) {
+                                    self.diags.push(Diagnostic::new(
+                                        format!(
+                                            "can't compare `{}` and `{}`",
+                                            lp.display(),
+                                            rr.display()
+                                        ),
+                                        rhs.span,
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    prev_ty = rhs_ty;
+                }
+                Type::Bool
+            }
+            ExprKind::List(elts) => {
+                let elem_hint = match expected.map(|t| self.store.deep_resolve(t)) {
+                    Some(Type::List(inner)) => Some(*inner),
+                    _ => None,
+                };
+                if elts.is_empty() {
+                    let elem = elem_hint.unwrap_or_else(|| self.store.fresh_var());
+                    Type::List(Box::new(elem))
+                } else {
+                    let elem = elem_hint.unwrap_or_else(|| self.store.fresh_var());
+                    let mut saw_float = false;
+                    let mut all_num = true;
+                    for e in elts {
+                        let et = self.check_expr(e, None, false);
+                        let re = self.store.deep_resolve(&et);
+                        if re == Type::Float {
+                            saw_float = true;
+                        }
+                        if !re.is_numeric() && re != Type::Unknown {
+                            all_num = false;
+                        }
+                    }
+                    if all_num && saw_float {
+                        let _ = self.store.unify(&elem, &Type::Float);
+                        Type::List(Box::new(Type::Float))
+                    } else {
+                        for e in elts {
+                            let et = self.typed.node_types.get(&e.id).cloned().unwrap_or(Type::Unknown);
+                            if let Err((a, b)) = self.store.unify(&elem, &et) {
+                                self.diags.push(Diagnostic::new(
+                                    format!(
+                                        "list elements must have the same type: expected `{}`, got `{}`",
+                                        self.store.deep_resolve(&a).display(),
+                                        self.store.deep_resolve(&b).display()
+                                    ),
+                                    e.span,
+                                ));
+                            }
+                        }
+                        Type::List(Box::new(self.store.resolve(&elem)))
+                    }
+                }
+            }
+            ExprKind::Tuple(elts) => {
+                let ts: Vec<Type> = elts
+                    .iter()
+                    .map(|e| self.check_expr(e, None, false))
+                    .collect();
+                Type::Tuple(ts)
+            }
+            ExprKind::Dict(entries) => {
+                let (kh, vh) = match expected.map(|t| self.store.deep_resolve(t)) {
+                    Some(Type::Dict(k, v)) => (Some(*k), Some(*v)),
+                    _ => (None, None),
+                };
+                let key_ty = kh.unwrap_or_else(|| self.store.fresh_var());
+                let val_ty = vh.unwrap_or_else(|| self.store.fresh_var());
+                for (k, v) in entries {
+                    let kt = self.check_expr(k, None, false);
+                    let rkt = self.store.deep_resolve(&kt);
+                    if rkt != Type::Unknown && !rkt.is_valid_dict_key() {
+                        self.diags.push(Diagnostic::new(
+                            format!("dict key must be `int`, `str`, or `bool`, not `{}`", rkt.display()),
+                            k.span,
+                        ));
+                    }
+                    if let Err((a, b)) = self.store.unify(&key_ty, &kt) {
+                        self.diags.push(Diagnostic::new(
+                            format!(
+                                "dict keys must match: expected `{}`, got `{}`",
+                                self.store.deep_resolve(&a).display(),
+                                self.store.deep_resolve(&b).display()
+                            ),
+                            k.span,
+                        ));
+                    }
+                    let vt = self.check_expr(v, None, false);
+                    if let Err((a, b)) = self.store.unify(&val_ty, &vt) {
+                        self.diags.push(Diagnostic::new(
+                            format!(
+                                "dict values must match: expected `{}`, got `{}`",
+                                self.store.deep_resolve(&a).display(),
+                                self.store.deep_resolve(&b).display()
+                            ),
+                            v.span,
+                        ));
+                    }
+                }
+                Type::Dict(
+                    Box::new(self.store.resolve(&key_ty)),
+                    Box::new(self.store.resolve(&val_ty)),
+                )
+            }
+            ExprKind::ListComp {
+                elt,
+                target,
+                iter,
+                cond,
+            } => {
+                let iter_ty = self.check_expr(iter, None, false);
+                let ri = self.store.deep_resolve(&iter_ty);
+                let item_ty = ri.iter_item_type().unwrap_or(Type::Unknown);
+                match target {
+                    ForTarget::Name(name, id, span) => {
+                        self.typed.node_types.insert(*id, item_ty.clone());
+                        self.bind_var(name, item_ty, *span, false);
+                    }
+                    ForTarget::Tuple(items) => {
+                        if let Type::Tuple(ts) = self.store.deep_resolve(&item_ty) {
+                            for ((name, id, span), t) in items.iter().zip(ts.into_iter()) {
+                                self.typed.node_types.insert(*id, t.clone());
+                                self.bind_var(name, t, *span, false);
+                            }
+                        }
+                    }
+                }
+                if let Some(c) = cond {
+                    self.check_condition(c);
+                }
+                let et = self.check_expr(elt, None, false);
+                Type::List(Box::new(et))
+            }
+            ExprKind::Index { value, index } => {
+                let vt = self.check_expr(value, None, false);
+                let rv = self.store.deep_resolve(&vt);
+                match rv {
+                    Type::List(elem) => {
+                        let it = self.check_expr(index, Some(&Type::Int), false);
+                        self.check_assign_compat(&Type::Int, &it, index, None);
+                        self.store.resolve(&elem)
+                    }
+                    Type::Str => {
+                        let it = self.check_expr(index, Some(&Type::Int), false);
+                        self.check_assign_compat(&Type::Int, &it, index, None);
+                        Type::Str
+                    }
+                    Type::Dict(k, v) => {
+                        let kt = self.check_expr(index, Some(&k), false);
+                        if let Err((a, b)) = self.store.unify(&k, &kt) {
+                            self.diags.push(Diagnostic::new(
+                                format!(
+                                    "expected dict key `{}`, got `{}`",
+                                    self.store.deep_resolve(&a).display(),
+                                    self.store.deep_resolve(&b).display()
+                                ),
+                                index.span,
+                            ));
+                        }
+                        self.store.resolve(&v)
+                    }
+                    Type::Tuple(ts) => {
+                        if let ExprKind::Int(idx) = index.kind {
+                            let i = if idx < 0 {
+                                ts.len() as i64 + idx
+                            } else {
+                                idx
+                            };
+                            if i >= 0 && (i as usize) < ts.len() {
+                                ts[i as usize].clone()
+                            } else {
+                                self.diags.push(Diagnostic::new(
+                                    format!("tuple index {} out of range", idx),
+                                    index.span,
+                                ));
+                                Type::Unknown
+                            }
+                        } else {
+                            self.diags.push(Diagnostic::new(
+                                "tuple index must be a constant integer",
+                                index.span,
+                            ));
+                            Type::Unknown
+                        }
+                    }
+                    Type::Unknown => Type::Unknown,
+                    other => {
+                        self.diags.push(Diagnostic::new(
+                            format!("`{}` does not support indexing", other.display()),
+                            expr.span,
+                        ));
+                        Type::Unknown
+                    }
+                }
+            }
+            ExprKind::Slice {
+                value,
+                start,
+                stop,
+                step,
+            } => {
+                let vt = self.check_expr(value, None, false);
+                if let Some(s) = start {
+                    let st = self.check_expr(s, Some(&Type::Int), false);
+                    self.check_assign_compat(&Type::Int, &st, s, None);
+                }
+                if let Some(s) = stop {
+                    let st = self.check_expr(s, Some(&Type::Int), false);
+                    self.check_assign_compat(&Type::Int, &st, s, None);
+                }
+                if let Some(s) = step {
+                    let st = self.check_expr(s, Some(&Type::Int), false);
+                    self.check_assign_compat(&Type::Int, &st, s, None);
+                }
+                let rv = self.store.deep_resolve(&vt);
+                match rv {
+                    Type::List(_) | Type::Str | Type::Unknown => rv,
+                    other => {
+                        self.diags.push(Diagnostic::new(
+                            format!("`{}` does not support slicing", other.display()),
+                            expr.span,
+                        ));
+                        Type::Unknown
+                    }
+                }
+            }
+            ExprKind::Attr { value, name } => {
+                if let ExprKind::Name(obj_name) = &value.kind {
+                    if self.typed.imports.math_alias.as_deref() == Some(obj_name.as_str()) {
+                        if MATH_CONSTANTS.contains(&name.as_str()) {
+                            self.typed
+                                .attr_info
+                                .insert(expr.id, AttrKind::MathConst(name.clone()));
+                            return self.record_type(expr.id, Type::Float);
+                        }
+                        self.diags.push(Diagnostic::new(
+                            format!("`math` has no constant `{}`", name),
+                            expr.span,
+                        ));
+                        return self.record_type(expr.id, Type::Unknown);
+                    }
+                }
+                let vt = self.check_expr(value, None, false);
+                let rv = self.store.deep_resolve(&vt);
+                match rv {
+                    Type::Class(cn) => {
+                        if let Some(ci) = self.typed.classes.get(&cn) {
+                            if let Some(fi) = ci.fields.iter().find(|f| f.name == *name) {
+                                self.typed.attr_info.insert(expr.id, AttrKind::Field);
+                                fi.ty.clone()
+                            } else {
+                                let cands: Vec<&str> =
+                                    ci.fields.iter().map(|f| f.name.as_str()).collect();
+                                let mut d = Diagnostic::new(
+                                    format!("`{}` has no field `{}`", cn, name),
+                                    expr.span,
+                                );
+                                if let Some(s) = find_similar(name, cands) {
+                                    d = d.with_help(format!("did you mean `{}`?", s));
+                                }
+                                self.diags.push(d);
+                                Type::Unknown
+                            }
+                        } else {
+                            Type::Unknown
+                        }
+                    }
+                    Type::Unknown => Type::Unknown,
+                    other => {
+                        self.diags.push(Diagnostic::new(
+                            format!("`{}` has no attribute `{}`", other.display(), name),
+                            expr.span,
+                        ));
+                        Type::Unknown
+                    }
+                }
+            }
+            ExprKind::Call { callee, args } => self.check_call(expr.id, callee, args, expr.span),
+        };
+        self.record_type(expr.id, ty)
+    }
+
+    fn record_type(&mut self, id: NodeId, ty: Type) -> Type {
+        self.typed.node_types.insert(id, ty.clone());
+        ty
+    }
+
+    fn check_name(&mut self, name: &str, span: Span) -> Type {
+        if let Some(t) = self.lookup_var(name) {
+            return t;
+        }
+        if let Some(math_item) = self.typed.imports.math_from.get(name) {
+            if MATH_CONSTANTS.contains(&math_item.as_str()) {
+                return Type::Float;
+            }
+        }
+        if self.cur_fn_id != TOPLEVEL_ID && self.typed.toplevel_vars.contains(name) {
+            self.diags.push(Diagnostic::new(
+                "globals aren't supported yet; pass it as a parameter",
+                span,
+            ));
+            return Type::Unknown;
+        }
+        let mut cands: Vec<String> = Vec::new();
+        cands.extend(self.cur_params.keys().cloned());
+        cands.extend(self.cur_locals.keys().cloned());
+        let mut d = Diagnostic::new(format!("`{}` is not defined", name), span);
+        if let Some(s) = find_similar(name, cands.iter().map(|s| s.as_str())) {
+            d = d.with_help(format!("did you mean `{}`?", s));
+        }
+        self.diags.push(d);
+        Type::Unknown
+    }
+
+    fn check_binary(
+        &mut self,
+        op: BinOp,
+        left: &Expr,
+        right: &Expr,
+        span: Span,
+        in_cond: bool,
+    ) -> Type {
+        let lt = self.check_expr(left, None, in_cond && matches!(op, BinOp::And | BinOp::Or));
+        let rt = self.check_expr(right, None, in_cond && matches!(op, BinOp::And | BinOp::Or));
+        let rl = self.store.deep_resolve(&lt);
+        let rr = self.store.deep_resolve(&rt);
+        if rl == Type::Unknown || rr == Type::Unknown {
+            return if matches!(op, BinOp::And | BinOp::Or) {
+                Type::Bool
+            } else {
+                Type::Unknown
+            };
+        }
+
+        match op {
+            BinOp::And | BinOp::Or => {
+                if !in_cond && (rl != Type::Bool || rr != Type::Bool) {
+                    self.diags.push(
+                        Diagnostic::new(
+                            format!(
+                                "`{}` on `{}` and `{}` is only allowed inside conditions (`if`/`while`)",
+                                if op == BinOp::And { "and" } else { "or" },
+                                rl.display(),
+                                rr.display()
+                            ),
+                            span,
+                        )
+                        .with_help("use `bool` values or write an explicit `if`/`else`"),
+                    );
+                }
+                Type::Bool
+            }
+            BinOp::Add => match (&rl, &rr) {
+                (Type::Int, Type::Int) => Type::Int,
+                (Type::Float, Type::Float)
+                | (Type::Int, Type::Float)
+                | (Type::Float, Type::Int) => Type::Float,
+                (Type::Str, Type::Str) => Type::Str,
+                (Type::List(a), Type::List(b)) => {
+                    if let Err((x, y)) = self.store.unify(a, b) {
+                        self.diags.push(Diagnostic::new(
+                            format!(
+                                "can't concatenate `{}` and `{}`",
+                                Type::List(Box::new(self.store.deep_resolve(&x))).display(),
+                                Type::List(Box::new(self.store.deep_resolve(&y))).display()
+                            ),
+                            span,
+                        ));
+                    }
+                    Type::List(Box::new(self.store.resolve(a)))
+                }
+                _ => {
+                    let mut d = Diagnostic::new(
+                        format!("can't add `{}` and `{}`", rl.display(), rr.display()),
+                        span,
+                    );
+                    if (rl == Type::Int && rr == Type::Str) || (rl == Type::Str && rr == Type::Int)
+                    {
+                        d = d.with_help("convert with str(...)");
+                    }
+                    self.diags.push(d);
+                    Type::Unknown
+                }
+            },
+            BinOp::Sub => match (&rl, &rr) {
+                (Type::Int, Type::Int) => Type::Int,
+                (Type::Float, Type::Float)
+                | (Type::Int, Type::Float)
+                | (Type::Float, Type::Int) => Type::Float,
+                _ => {
+                    self.diags.push(Diagnostic::new(
+                        format!("can't subtract `{}` and `{}`", rl.display(), rr.display()),
+                        span,
+                    ));
+                    Type::Unknown
+                }
+            },
+            BinOp::Mul => match (&rl, &rr) {
+                (Type::Int, Type::Int) => Type::Int,
+                (Type::Float, Type::Float)
+                | (Type::Int, Type::Float)
+                | (Type::Float, Type::Int) => Type::Float,
+                (Type::Str, Type::Int) | (Type::Int, Type::Str) => Type::Str,
+                (Type::List(a), Type::Int) | (Type::Int, Type::List(a)) => {
+                    Type::List(a.clone())
+                }
+                _ => {
+                    self.diags.push(Diagnostic::new(
+                        format!("can't multiply `{}` and `{}`", rl.display(), rr.display()),
+                        span,
+                    ));
+                    Type::Unknown
+                }
+            },
+            BinOp::Div => {
+                if rl.is_numeric() && rr.is_numeric() {
+                    Type::Float
+                } else {
+                    self.diags.push(Diagnostic::new(
+                        format!("can't divide `{}` and `{}`", rl.display(), rr.display()),
+                        span,
+                    ));
+                    Type::Unknown
+                }
+            }
+            BinOp::FloorDiv | BinOp::Mod | BinOp::Pow => match (&rl, &rr) {
+                (Type::Int, Type::Int) => Type::Int,
+                (Type::Float, Type::Float)
+                | (Type::Int, Type::Float)
+                | (Type::Float, Type::Int) => Type::Float,
+                _ => {
+                    self.diags.push(Diagnostic::new(
+                        format!(
+                            "can't apply `{}` to `{}` and `{}`",
+                            bin_op_str(op),
+                            rl.display(),
+                            rr.display()
+                        ),
+                        span,
+                    ));
+                    Type::Unknown
+                }
+            },
+            BinOp::BitOr | BinOp::BitXor | BinOp::BitAnd | BinOp::Shl | BinOp::Shr => {
+                if rl == Type::Int && rr == Type::Int {
+                    Type::Int
+                } else {
+                    self.diags.push(Diagnostic::new(
+                        format!(
+                            "bitwise `{}` requires `int` operands, got `{}` and `{}`",
+                            bin_op_str(op),
+                            rl.display(),
+                            rr.display()
+                        ),
+                        span,
+                    ));
+                    Type::Unknown
+                }
+            }
+        }
+    }
+
+    fn check_call(
+        &mut self,
+        call_id: NodeId,
+        callee: &Expr,
+        args: &[CallArg],
+        span: Span,
+    ) -> Type {
+        // Method call or math.fn call
+        if let ExprKind::Attr { value, name } = &callee.kind {
+            if let ExprKind::Name(obj_name) = &value.kind {
+                if self.typed.imports.math_alias.as_deref() == Some(obj_name.as_str()) {
+                    return self.check_math_call(call_id, name, args, span);
+                }
+            }
+            let recv_ty = self.check_expr(value, None, false);
+            let rr = self.store.deep_resolve(&recv_ty);
+            match rr {
+                Type::Class(cn) => {
+                    return self.check_class_method_call(call_id, &cn, name, args, span);
+                }
+                Type::List(_) | Type::Str | Type::Dict(_, _) => {
+                    return self.check_builtin_method_call(call_id, &rr, name, args, span);
+                }
+                Type::Float | Type::Int => {
+                    // Convenience: support `.sqrt()`? Keep strict unless in math.
+                    self.diags.push(Diagnostic::new(
+                        format!("`{}` has no method `{}`", rr.display(), name),
+                        callee.span,
+                    ));
+                    return Type::Unknown;
+                }
+                Type::Unknown => return Type::Unknown,
+                other => {
+                    self.diags.push(Diagnostic::new(
+                        format!("`{}` has no method `{}`", other.display(), name),
+                        callee.span,
+                    ));
+                    return Type::Unknown;
+                }
+            }
+        }
+
+        // Direct call by name
+        let ExprKind::Name(name) = &callee.kind else {
+            self.diags.push(Diagnostic::new(
+                "only calling named functions, classes, and methods is supported",
+                callee.span,
+            ));
+            return Type::Unknown;
+        };
+
+        // 1. `from math import fn`
+        if let Some(math_name) = self.typed.imports.math_from.get(name).cloned() {
+            return self.check_math_call(call_id, &math_name, args, span);
+        }
+
+        // 2. User function
+        if self.typed.func_sigs.contains_key(name) {
+            self.ensure_checked(name, span);
+            let sig = self.typed.func_sigs.get(name).unwrap().clone();
+            let arg_map = self.match_args(&sig.name, &sig.params, args, span);
+            self.typed.call_info.insert(
+                call_id,
+                CallInfo {
+                    kind: CallKind::UserFn(name.clone()),
+                    arg_map,
+                },
+            );
+            return self.store.deep_resolve(&sig.ret);
+        }
+
+        // 3. Class constructor
+        if let Some(ci) = self.typed.classes.get(name).cloned() {
+            if ci.has_init {
+                let key = format!("{}::__init__", name);
+                self.ensure_checked(&key, span);
+                let sig = self.typed.func_sigs.get(&key).unwrap().clone();
+                let arg_map = self.match_args(name, &sig.params, args, span);
+                self.typed.call_info.insert(
+                    call_id,
+                    CallInfo {
+                        kind: CallKind::ClassInit(name.clone()),
+                        arg_map,
+                    },
+                );
+            } else {
+                let pseudo_params: Vec<ParamInfo> = ci
+                    .fields
+                    .iter()
+                    .map(|f| ParamInfo {
+                        name: f.name.clone(),
+                        ty: f.ty.clone(),
+                        default: f.default.clone(),
+                    })
+                    .collect();
+                let arg_map = self.match_args(name, &pseudo_params, args, span);
+                self.typed.call_info.insert(
+                    call_id,
+                    CallInfo {
+                        kind: CallKind::ClassFieldInit(name.clone()),
+                        arg_map,
+                    },
+                );
+            }
+            return Type::Class(name.clone());
+        }
+
+        // 4. Builtin function
+        if BUILTIN_NAMES.contains(&name.as_str()) {
+            return self.check_builtin_call(call_id, name, args, span);
+        }
+
+        let mut cands: Vec<&str> = Vec::new();
+        cands.extend(BUILTIN_NAMES.iter().copied());
+        cands.extend(self.typed.func_sigs.keys().map(|s| s.as_str()).filter(|k| !k.contains("::")));
+        cands.extend(self.typed.classes.keys().map(|s| s.as_str()));
+        let mut d = Diagnostic::new(format!("unknown function `{}`", name), callee.span);
+        if let Some(s) = find_similar(name, cands) {
+            d = d.with_help(format!("did you mean `{}`?", s));
+        } else {
+            d = d.with_help(format!("supported builtins: {}", BUILTIN_NAMES.join(", ")));
+        }
+        self.diags.push(d);
+        Type::Unknown
+    }
+
+    fn match_args(
+        &mut self,
+        fn_name: &str,
+        params: &[ParamInfo],
+        args: &[CallArg],
+        span: Span,
+    ) -> Vec<Option<usize>> {
+        let mut map: Vec<Option<usize>> = vec![None; params.len()];
+        let mut pos_idx = 0usize;
+        let mut saw_kw = false;
+
+        for (ai, arg) in args.iter().enumerate() {
+            if let Some(kw) = &arg.name {
+                saw_kw = true;
+                if let Some(pi) = params.iter().position(|p| p.name == *kw) {
+                    if map[pi].is_some() {
+                        self.diags.push(Diagnostic::new(
+                            format!("duplicate argument `{}` for `{}`", kw, fn_name),
+                            arg.span,
+                        ));
+                    } else {
+                        map[pi] = Some(ai);
+                    }
+                } else {
+                    self.diags.push(Diagnostic::new(
+                        format!("`{}` has no parameter named `{}`", fn_name, kw),
+                        arg.span,
+                    ));
+                }
+            } else {
+                if saw_kw {
+                    self.diags.push(Diagnostic::new(
+                        "positional argument cannot follow keyword argument",
+                        arg.span,
+                    ));
+                    continue;
+                }
+                if pos_idx >= params.len() {
+                    self.diags.push(Diagnostic::new(
+                        format!(
+                            "`{}` expects at most {} argument(s), got {}",
+                            fn_name,
+                            params.len(),
+                            args.len()
+                        ),
+                        arg.span,
+                    ));
+                    continue;
+                }
+                map[pos_idx] = Some(ai);
+                pos_idx += 1;
+            }
+        }
+
+        for (pi, p) in params.iter().enumerate() {
+            if let Some(ai) = map[pi] {
+                let got = self.check_expr(&args[ai].value, Some(&p.ty), false);
+                self.check_assign_compat(&p.ty, &got, &args[ai].value, None);
+            } else if p.default.is_none() {
+                self.diags.push(Diagnostic::new(
+                    format!("missing required argument `{}` for `{}`", p.name, fn_name),
+                    span,
+                ));
+            }
+        }
+
+        map
+    }
+
+    fn check_math_call(
+        &mut self,
+        call_id: NodeId,
+        name: &str,
+        args: &[CallArg],
+        span: Span,
+    ) -> Type {
+        let expected_arity = if name == "pow" { 2 } else { 1 };
+        if !MATH_FUNCTIONS.contains(&name) {
+            self.diags.push(Diagnostic::new(
+                format!(
+                    "unknown math function `{}` (supported: {})",
+                    name,
+                    MATH_FUNCTIONS.join(", ")
+                ),
+                span,
+            ));
+            return Type::Unknown;
+        }
+        if args.len() != expected_arity {
+            self.diags.push(Diagnostic::new(
+                format!(
+                    "`math.{}` expects {} argument(s), got {}",
+                    name,
+                    expected_arity,
+                    args.len()
+                ),
+                span,
+            ));
+        }
+        for a in args {
+            let t = self.check_expr(&a.value, Some(&Type::Float), false);
+            let rt = self.store.deep_resolve(&t);
+            if !rt.is_numeric() && rt != Type::Unknown {
+                self.diags.push(Diagnostic::new(
+                    format!("`math.{}` expects a number, got `{}`", name, rt.display()),
+                    a.span,
+                ));
+            }
+        }
+        self.typed.call_info.insert(
+            call_id,
+            CallInfo {
+                kind: CallKind::MathFn(name.to_string()),
+                arg_map: (0..args.len()).map(Some).collect(),
+            },
+        );
+        if matches!(name, "floor" | "ceil") {
+            Type::Int
+        } else {
+            Type::Float
+        }
+    }
+
+    fn check_class_method_call(
+        &mut self,
+        call_id: NodeId,
+        class_name: &str,
+        method: &str,
+        args: &[CallArg],
+        span: Span,
+    ) -> Type {
+        let key = format!("{}::{}", class_name, method);
+        if !self.typed.func_sigs.contains_key(&key) {
+            let methods: Vec<String> = self
+                .typed
+                .classes
+                .get(class_name)
+                .map(|c| c.methods.clone())
+                .unwrap_or_default();
+            let mut d = Diagnostic::new(
+                format!("`{}` has no method `{}`", class_name, method),
+                span,
+            );
+            if let Some(s) = find_similar(method, methods.iter().map(|s| s.as_str())) {
+                d = d.with_help(format!("did you mean `{}`?", s));
+            } else if !methods.is_empty() {
+                d = d.with_help(format!("methods on `{}`: {}", class_name, methods.join(", ")));
+            }
+            self.diags.push(d);
+            return Type::Unknown;
+        }
+        self.ensure_checked(&key, span);
+        let sig = self.typed.func_sigs.get(&key).unwrap().clone();
+        let arg_map = self.match_args(method, &sig.params, args, span);
+        self.typed.call_info.insert(
+            call_id,
+            CallInfo {
+                kind: CallKind::ClassMethod {
+                    class_name: class_name.to_string(),
+                    method: method.to_string(),
+                },
+                arg_map,
+            },
+        );
+        self.store.deep_resolve(&sig.ret)
+    }
+
+    fn check_builtin_method_call(
+        &mut self,
+        call_id: NodeId,
+        recv_ty: &Type,
+        method: &str,
+        args: &[CallArg],
+        span: Span,
+    ) -> Type {
+        for a in args {
+            self.check_expr(&a.value, None, false);
+        }
+        let arg_map = (0..args.len()).map(Some).collect();
+        self.typed.call_info.insert(
+            call_id,
+            CallInfo {
+                kind: CallKind::BuiltinMethod {
+                    method: method.to_string(),
+                },
+                arg_map,
+            },
+        );
+
+        match recv_ty {
+            Type::List(elem) => match method {
+                "append" | "remove" => {
+                    if args.len() != 1 {
+                        self.diags.push(Diagnostic::new(
+                            format!("`{}` expects 1 argument, got {}", method, args.len()),
+                            span,
+                        ));
+                    } else {
+                        let at = self.typed.node_types.get(&args[0].value.id).cloned().unwrap_or(Type::Unknown);
+                        let _ = self.store.unify(elem, &at).map_err(|(a, b)| {
+                            self.diags.push(Diagnostic::new(
+                                format!(
+                                    "expected `{}`, got `{}`",
+                                    self.store.deep_resolve(&a).display(),
+                                    self.store.deep_resolve(&b).display()
+                                ),
+                                args[0].span,
+                            ));
+                        });
+                    }
+                    Type::None
+                }
+                "pop" => {
+                    if args.len() > 1 {
+                        self.diags.push(Diagnostic::new(
+                            "`pop` expects 0 or 1 arguments",
+                            span,
+                        ));
+                    }
+                    self.store.resolve(elem)
+                }
+                "insert" => {
+                    if args.len() != 2 {
+                        self.diags.push(Diagnostic::new(
+                            "`insert` expects 2 arguments (index, item)",
+                            span,
+                        ));
+                    } else {
+                        let at = self.typed.node_types.get(&args[1].value.id).cloned().unwrap_or(Type::Unknown);
+                        let _ = self.store.unify(elem, &at);
+                    }
+                    Type::None
+                }
+                "extend" => {
+                    if args.len() != 1 {
+                        self.diags.push(Diagnostic::new("`extend` expects 1 argument", span));
+                    } else {
+                        let at = self.typed.node_types.get(&args[0].value.id).cloned().unwrap_or(Type::Unknown);
+                        let _ = self.store.unify(recv_ty, &at);
+                    }
+                    Type::None
+                }
+                "reverse" | "sort" | "clear" => {
+                    if !args.is_empty() {
+                        self.diags.push(Diagnostic::new(
+                            format!("`{}` takes no arguments", method),
+                            span,
+                        ));
+                    }
+                    Type::None
+                }
+                "copy" => recv_ty.clone(),
+                "index" => {
+                    if args.len() != 1 {
+                        self.diags.push(Diagnostic::new("`index` expects 1 argument", span));
+                    }
+                    Type::Int
+                }
+                other => {
+                    self.diags.push(
+                        Diagnostic::new(format!("`list` has no method `{}`", other), span)
+                            .with_help(format!("supported list methods: {}", LIST_METHODS.join(", "))),
+                    );
+                    Type::Unknown
+                }
+            },
+            Type::Str => match method {
+                "upper" | "lower" | "strip" | "lstrip" | "rstrip" => Type::Str,
+                "split" => Type::List(Box::new(Type::Str)),
+                "join" => {
+                    if args.len() != 1 {
+                        self.diags.push(Diagnostic::new("`join` expects 1 argument", span));
+                    }
+                    Type::Str
+                }
+                "replace" => {
+                    if args.len() != 2 {
+                        self.diags.push(Diagnostic::new("`replace` expects 2 arguments", span));
+                    }
+                    Type::Str
+                }
+                "startswith" | "endswith" | "isdigit" => Type::Bool,
+                "find" | "count" => Type::Int,
+                other => {
+                    self.diags.push(
+                        Diagnostic::new(format!("`str` has no method `{}`", other), span)
+                            .with_help(format!("supported str methods: {}", STR_METHODS.join(", "))),
+                    );
+                    Type::Unknown
+                }
+            },
+            Type::Dict(k, v) => match method {
+                "get" => {
+                    if args.is_empty() || args.len() > 2 {
+                        self.diags.push(Diagnostic::new(
+                            "`get` expects 1 or 2 arguments (key[, default])",
+                            span,
+                        ));
+                    } else {
+                        let kt = self.typed.node_types.get(&args[0].value.id).cloned().unwrap_or(Type::Unknown);
+                        let _ = self.store.unify(k, &kt);
+                        if args.len() == 2 {
+                            let dt = self.typed.node_types.get(&args[1].value.id).cloned().unwrap_or(Type::Unknown);
+                            let _ = self.store.unify(v, &dt);
+                        }
+                    }
+                    self.store.resolve(v)
+                }
+                "keys" => Type::DictKeys(k.clone()),
+                "values" => Type::DictValues(v.clone()),
+                "items" => Type::DictItems(k.clone(), v.clone()),
+                "pop" => {
+                    if args.len() != 1 {
+                        self.diags.push(Diagnostic::new("`pop` expects 1 argument", span));
+                    } else {
+                        let kt = self.typed.node_types.get(&args[0].value.id).cloned().unwrap_or(Type::Unknown);
+                        let _ = self.store.unify(k, &kt);
+                    }
+                    self.store.resolve(v)
+                }
+                "clear" => Type::None,
+                "copy" => recv_ty.clone(),
+                other => {
+                    self.diags.push(
+                        Diagnostic::new(format!("`dict` has no method `{}`", other), span)
+                            .with_help(format!("supported dict methods: {}", DICT_METHODS.join(", "))),
+                    );
+                    Type::Unknown
+                }
+            },
+            _ => Type::Unknown,
+        }
+    }
+
+    fn check_builtin_call(
+        &mut self,
+        call_id: NodeId,
+        name: &str,
+        args: &[CallArg],
+        span: Span,
+    ) -> Type {
+        for a in args {
+            self.check_expr(&a.value, None, false);
+        }
+        self.typed.call_info.insert(
+            call_id,
+            CallInfo {
+                kind: CallKind::Builtin(name.to_string()),
+                arg_map: (0..args.len()).map(Some).collect(),
+            },
+        );
+        let arg_ty = |i: usize, this: &Self| {
+            args.get(i)
+                .and_then(|a| this.typed.node_types.get(&a.value.id))
+                .map(|t| this.store.deep_resolve(t))
+                .unwrap_or(Type::Unknown)
+        };
+
+        match name {
+            "print" => Type::None,
+            "len" => {
+                if args.len() != 1 {
+                    self.diags.push(Diagnostic::new("`len` expects 1 argument", span));
+                }
+                Type::Int
+            }
+            "range" => {
+                if args.is_empty() || args.len() > 3 {
+                    self.diags.push(Diagnostic::new(
+                        "`range` expects 1 to 3 arguments",
+                        span,
+                    ));
+                }
+                Type::Range
+            }
+            "str" => Type::Str,
+            "int" => {
+                if args.len() != 1 {
+                    self.diags.push(Diagnostic::new("`int` expects 1 argument", span));
+                }
+                Type::Int
+            }
+            "float" => {
+                if args.len() != 1 {
+                    self.diags.push(Diagnostic::new("`float` expects 1 argument", span));
+                }
+                Type::Float
+            }
+            "bool" => {
+                if args.len() != 1 {
+                    self.diags.push(Diagnostic::new("`bool` expects 1 argument", span));
+                }
+                Type::Bool
+            }
+            "abs" => {
+                let t = arg_ty(0, self);
+                if t == Type::Float {
+                    Type::Float
+                } else {
+                    Type::Int
+                }
+            }
+            "min" | "max" => {
+                if args.len() == 1 {
+                    match arg_ty(0, self) {
+                        Type::List(inner) => *inner,
+                        other => other,
+                    }
+                } else if args.len() >= 2 {
+                    let mut has_float = false;
+                    for i in 0..args.len() {
+                        if arg_ty(i, self) == Type::Float {
+                            has_float = true;
+                        }
+                    }
+                    if has_float {
+                        Type::Float
+                    } else {
+                        arg_ty(0, self)
+                    }
+                } else {
+                    self.diags.push(Diagnostic::new(
+                        format!("`{}` expects at least 1 argument", name),
+                        span,
+                    ));
+                    Type::Unknown
+                }
+            }
+            "sum" => match arg_ty(0, self) {
+                Type::List(inner) => *inner,
+                _ => Type::Int,
+            },
+            "sorted" => match arg_ty(0, self) {
+                Type::List(inner) => Type::List(inner),
+                Type::Str => Type::List(Box::new(Type::Str)),
+                Type::Dict(k, _) => Type::List(k),
+                other => Type::List(Box::new(other)),
+            },
+            "reversed" => match arg_ty(0, self) {
+                Type::List(inner) => Type::Reversed(inner),
+                Type::Str => Type::Reversed(Box::new(Type::Str)),
+                Type::Range => Type::Reversed(Box::new(Type::Int)),
+                other => Type::Reversed(Box::new(other)),
+            },
+            "enumerate" => {
+                let t = arg_ty(0, self);
+                Type::Enumerate(Box::new(t.iter_item_type().unwrap_or(Type::Unknown)))
+            }
+            "zip" => {
+                if args.len() != 2 {
+                    self.diags.push(Diagnostic::new("`zip` expects 2 arguments", span));
+                }
+                let a = arg_ty(0, self).iter_item_type().unwrap_or(Type::Unknown);
+                let b = arg_ty(1, self).iter_item_type().unwrap_or(Type::Unknown);
+                Type::Zip(Box::new(a), Box::new(b))
+            }
+            "input" => Type::Str,
+            "list" => {
+                if args.is_empty() {
+                    Type::List(Box::new(self.store.fresh_var()))
+                } else {
+                    let t = arg_ty(0, self);
+                    Type::List(Box::new(t.iter_item_type().unwrap_or(Type::Unknown)))
+                }
+            }
+            "round" => {
+                if args.len() == 2 {
+                    Type::Float
+                } else {
+                    Type::Int
+                }
+            }
+            _ => Type::Unknown,
+        }
+    }
+}
+
+fn collect_direct_class_deps(ty: &Type, out: &mut Vec<String>) {
+    match ty {
+        Type::Class(c) => out.push(c.clone()),
+        Type::Tuple(ts) => {
+            for t in ts {
+                collect_direct_class_deps(t, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_stmt_assigned_vars(stmt: &Stmt, out: &mut HashSet<String>) {
+    match &stmt.kind {
+        StmtKind::Assign { target, .. } => collect_target_names(target, out),
+        StmtKind::If {
+            branches,
+            else_body,
+        } => {
+            for (_, b) in branches {
+                for s in b {
+                    collect_stmt_assigned_vars(s, out);
+                }
+            }
+            if let Some(eb) = else_body {
+                for s in eb {
+                    collect_stmt_assigned_vars(s, out);
+                }
+            }
+        }
+        StmtKind::While { body, .. } | StmtKind::For { body, .. } => {
+            for s in body {
+                collect_stmt_assigned_vars(s, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_target_names(expr: &Expr, out: &mut HashSet<String>) {
+    match &expr.kind {
+        ExprKind::Name(n) => {
+            out.insert(n.clone());
+        }
+        ExprKind::Tuple(elts) => {
+            for e in elts {
+                collect_target_names(e, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn target_root_name(expr: &Expr) -> Option<&str> {
+    match &expr.kind {
+        ExprKind::Name(n) => Some(n.as_str()),
+        ExprKind::Attr { value, .. } | ExprKind::Index { value, .. } => target_root_name(value),
+        _ => None,
+    }
+}
+
+fn is_valid_format_spec(spec: &str) -> bool {
+    if spec.is_empty() {
+        return true;
+    }
+    if let Some(rest) = spec.strip_prefix('.') {
+        if let Some(digits) = rest.strip_suffix('f') {
+            return !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit());
+        }
+        return false;
+    }
+    let first = spec.chars().next().unwrap();
+    if matches!(first, '>' | '<' | '^') {
+        let rest = &spec[1..];
+        return !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit());
+    }
+    false
+}
+
+fn aug_op_str(op: AugOp) -> &'static str {
+    match op {
+        AugOp::Add => "+=",
+        AugOp::Sub => "-=",
+        AugOp::Mul => "*=",
+        AugOp::Div => "/=",
+        AugOp::FloorDiv => "//=",
+        AugOp::Mod => "%=",
+    }
+}
+
+fn bin_op_str(op: BinOp) -> &'static str {
+    match op {
+        BinOp::Or => "or",
+        BinOp::And => "and",
+        BinOp::BitOr => "|",
+        BinOp::BitXor => "^",
+        BinOp::BitAnd => "&",
+        BinOp::Shl => "<<",
+        BinOp::Shr => ">>",
+        BinOp::Add => "+",
+        BinOp::Sub => "-",
+        BinOp::Mul => "*",
+        BinOp::Div => "/",
+        BinOp::FloorDiv => "//",
+        BinOp::Mod => "%",
+        BinOp::Pow => "**",
+    }
+}

@@ -1,0 +1,3 @@
+def main():
+    name = "Rat"
+    print(f"Hello, {name}!")

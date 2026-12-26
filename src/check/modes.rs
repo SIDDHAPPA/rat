@@ -1,0 +1,397 @@
+use crate::ast::*;
+use crate::check::builtins::is_mutating_builtin_method;
+use crate::check::{CallKind, ParamMode, Typed};
+use crate::types::Type;
+use std::collections::{HashMap, HashSet};
+
+/// Compute parameter passing modes (`Owned`, `Borrow`, `BorrowMut`) and method
+/// receiver mutability (`&self` vs `&mut self`) to a fixpoint across all
+/// functions and methods.
+pub fn analyze_modes(program: &Program, typed: &mut Typed) {
+    // Initialize Copy params to Owned (passed by value) and non-Copy params to Borrow.
+    for sig in typed.func_sigs.values_mut() {
+        sig.param_modes = sig
+            .params
+            .iter()
+            .map(|p| {
+                if p.ty.is_copy() {
+                    ParamMode::Owned
+                } else {
+                    ParamMode::Borrow
+                }
+            })
+            .collect();
+        sig.self_mut = false;
+    }
+
+    // Collect function bodies by sig key.
+    let mut fn_bodies: Vec<(String, &FnDef)> = Vec::new();
+    for item in &program.items {
+        match item {
+            TopItem::Func(f) => {
+                fn_bodies.push((f.name.clone(), f));
+            }
+            TopItem::Class(c) => {
+                for m in &c.methods {
+                    fn_bodies.push((format!("{}::{}", c.name, m.name), m));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    loop {
+        let mut changed = false;
+        let snapshot_sigs = typed.func_sigs.clone();
+
+        for (sig_key, fdef) in &fn_bodies {
+            let mut rebound: HashSet<String> = HashSet::new();
+            let mut mutated: HashSet<String> = HashSet::new();
+
+            for stmt in &fdef.body {
+                visit_stmt(stmt, &snapshot_sigs, typed, &mut rebound, &mut mutated);
+            }
+
+            let sig = typed.func_sigs.get_mut(sig_key).unwrap();
+            if sig.is_method && sig.has_self {
+                let want_mut = mutated.contains("self");
+                if want_mut && !sig.self_mut {
+                    sig.self_mut = true;
+                    changed = true;
+                }
+            }
+
+            for (i, p) in sig.params.iter().enumerate() {
+                if p.ty.is_copy() {
+                    continue;
+                }
+                let old = sig.param_modes[i];
+                let new_mode = if rebound.contains(&p.name) {
+                    ParamMode::Owned
+                } else if mutated.contains(&p.name) {
+                    ParamMode::BorrowMut
+                } else {
+                    ParamMode::Borrow
+                };
+                // Monotone lattice: Borrow < BorrowMut < Owned
+                let merged = merge_mode(old, new_mode);
+                if merged != old {
+                    sig.param_modes[i] = merged;
+                    changed = true;
+                }
+            }
+        }
+
+        if !changed {
+            break;
+        }
+    }
+}
+
+fn merge_mode(a: ParamMode, b: ParamMode) -> ParamMode {
+    use ParamMode::*;
+    match (a, b) {
+        (Owned, _) | (_, Owned) => Owned,
+        (BorrowMut, _) | (_, BorrowMut) => BorrowMut,
+        _ => Borrow,
+    }
+}
+
+fn root_name(expr: &Expr) -> Option<&str> {
+    match &expr.kind {
+        ExprKind::Name(n) => Some(n.as_str()),
+        ExprKind::Attr { value, .. } => root_name(value),
+        ExprKind::Index { value, .. } => root_name(value),
+        _ => None,
+    }
+}
+
+fn mark_target(target: &Expr, rebound: &mut HashSet<String>, mutated: &mut HashSet<String>) {
+    match &target.kind {
+        ExprKind::Name(n) => {
+            rebound.insert(n.clone());
+        }
+        ExprKind::Tuple(elts) => {
+            for e in elts {
+                mark_target(e, rebound, mutated);
+            }
+        }
+        ExprKind::Attr { .. } | ExprKind::Index { .. } => {
+            if let Some(r) = root_name(target) {
+                mutated.insert(r.to_string());
+            }
+        }
+        _ => {}
+    }
+}
+
+fn visit_stmt(
+    stmt: &Stmt,
+    sigs: &HashMap<String, crate::check::FuncSig>,
+    typed: &Typed,
+    rebound: &mut HashSet<String>,
+    mutated: &mut HashSet<String>,
+) {
+    match &stmt.kind {
+        StmtKind::Assign { target, value, .. } => {
+            visit_expr(value, sigs, typed, rebound, mutated);
+            visit_target_subexprs(target, sigs, typed, rebound, mutated);
+            mark_target(target, rebound, mutated);
+        }
+        StmtKind::AugAssign { target, op, value } => {
+            visit_expr(value, sigs, typed, rebound, mutated);
+            visit_target_subexprs(target, sigs, typed, rebound, mutated);
+            match &target.kind {
+                ExprKind::Name(n) => {
+                    let ty = typed.node_types.get(&target.id);
+                    if matches!(ty, Some(Type::List(_))) && *op == AugOp::Add {
+                        mutated.insert(n.clone());
+                    } else if matches!(ty, Some(Type::Str)) && *op == AugOp::Add {
+                        rebound.insert(n.clone());
+                    } else {
+                        rebound.insert(n.clone());
+                    }
+                }
+                ExprKind::Attr { .. } | ExprKind::Index { .. } => {
+                    if let Some(r) = root_name(target) {
+                        mutated.insert(r.to_string());
+                    }
+                }
+                _ => {}
+            }
+        }
+        StmtKind::Expr(e) => visit_expr(e, sigs, typed, rebound, mutated),
+        StmtKind::Return(Some(e)) => visit_expr(e, sigs, typed, rebound, mutated),
+        StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue | StmtKind::Pass => {}
+        StmtKind::If {
+            branches,
+            else_body,
+        } => {
+            for (c, b) in branches {
+                visit_expr(c, sigs, typed, rebound, mutated);
+                for s in b {
+                    visit_stmt(s, sigs, typed, rebound, mutated);
+                }
+            }
+            if let Some(eb) = else_body {
+                for s in eb {
+                    visit_stmt(s, sigs, typed, rebound, mutated);
+                }
+            }
+        }
+        StmtKind::While { cond, body } => {
+            visit_expr(cond, sigs, typed, rebound, mutated);
+            for s in body {
+                visit_stmt(s, sigs, typed, rebound, mutated);
+            }
+        }
+        StmtKind::For { target, iter, body } => {
+            visit_expr(iter, sigs, typed, rebound, mutated);
+            match target {
+                ForTarget::Name(n, _, _) => {
+                    rebound.insert(n.clone());
+                }
+                ForTarget::Tuple(items) => {
+                    for (n, _, _) in items {
+                        rebound.insert(n.clone());
+                    }
+                }
+            }
+            for s in body {
+                visit_stmt(s, sigs, typed, rebound, mutated);
+            }
+        }
+    }
+}
+
+fn visit_target_subexprs(
+    target: &Expr,
+    sigs: &HashMap<String, crate::check::FuncSig>,
+    typed: &Typed,
+    rebound: &mut HashSet<String>,
+    mutated: &mut HashSet<String>,
+) {
+    match &target.kind {
+        ExprKind::Index { value, index } => {
+            visit_target_subexprs(value, sigs, typed, rebound, mutated);
+            visit_expr(index, sigs, typed, rebound, mutated);
+        }
+        ExprKind::Attr { value, .. } => {
+            visit_target_subexprs(value, sigs, typed, rebound, mutated);
+        }
+        ExprKind::Tuple(elts) => {
+            for e in elts {
+                visit_target_subexprs(e, sigs, typed, rebound, mutated);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn visit_expr(
+    expr: &Expr,
+    sigs: &HashMap<String, crate::check::FuncSig>,
+    typed: &Typed,
+    rebound: &mut HashSet<String>,
+    mutated: &mut HashSet<String>,
+) {
+    match &expr.kind {
+        ExprKind::Unary { expr: inner, .. } => visit_expr(inner, sigs, typed, rebound, mutated),
+        ExprKind::Binary { left, right, .. } => {
+            visit_expr(left, sigs, typed, rebound, mutated);
+            visit_expr(right, sigs, typed, rebound, mutated);
+        }
+        ExprKind::Compare { left, ops } => {
+            visit_expr(left, sigs, typed, rebound, mutated);
+            for (_, r) in ops {
+                visit_expr(r, sigs, typed, rebound, mutated);
+            }
+        }
+        ExprKind::Attr { value, .. } => visit_expr(value, sigs, typed, rebound, mutated),
+        ExprKind::Index { value, index } => {
+            visit_expr(value, sigs, typed, rebound, mutated);
+            visit_expr(index, sigs, typed, rebound, mutated);
+        }
+        ExprKind::Slice {
+            value,
+            start,
+            stop,
+            step,
+        } => {
+            visit_expr(value, sigs, typed, rebound, mutated);
+            if let Some(s) = start {
+                visit_expr(s, sigs, typed, rebound, mutated);
+            }
+            if let Some(s) = stop {
+                visit_expr(s, sigs, typed, rebound, mutated);
+            }
+            if let Some(s) = step {
+                visit_expr(s, sigs, typed, rebound, mutated);
+            }
+        }
+        ExprKind::List(elts) | ExprKind::Tuple(elts) => {
+            for e in elts {
+                visit_expr(e, sigs, typed, rebound, mutated);
+            }
+        }
+        ExprKind::Dict(entries) => {
+            for (k, v) in entries {
+                visit_expr(k, sigs, typed, rebound, mutated);
+                visit_expr(v, sigs, typed, rebound, mutated);
+            }
+        }
+        ExprKind::FString(parts) => {
+            for p in parts {
+                if let FStringPart::Expr { expr, .. } = p {
+                    visit_expr(expr, sigs, typed, rebound, mutated);
+                }
+            }
+        }
+        ExprKind::ListComp {
+            elt,
+            target,
+            iter,
+            cond,
+        } => {
+            visit_expr(iter, sigs, typed, rebound, mutated);
+            match target {
+                ForTarget::Name(n, _, _) => {
+                    rebound.insert(n.clone());
+                }
+                ForTarget::Tuple(items) => {
+                    for (n, _, _) in items {
+                        rebound.insert(n.clone());
+                    }
+                }
+            }
+            if let Some(c) = cond {
+                visit_expr(c, sigs, typed, rebound, mutated);
+            }
+            visit_expr(elt, sigs, typed, rebound, mutated);
+        }
+        ExprKind::Call { callee, args } => {
+            for a in args {
+                visit_expr(&a.value, sigs, typed, rebound, mutated);
+            }
+            if let Some(cinfo) = typed.call_info.get(&expr.id) {
+                match &cinfo.kind {
+                    CallKind::UserFn(fname) => {
+                        if let Some(sig) = sigs.get(fname) {
+                            for (param_idx, arg_idx) in cinfo.arg_map.iter().enumerate() {
+                                if let Some(ai) = arg_idx {
+                                    if sig.param_modes.get(param_idx) == Some(&ParamMode::BorrowMut)
+                                    {
+                                        if let Some(r) = root_name(&args[*ai].value) {
+                                            mutated.insert(r.to_string());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    CallKind::ClassMethod { class_name, method } => {
+                        if let ExprKind::Attr { value: recv, .. } = &callee.kind {
+                            visit_expr(recv, sigs, typed, rebound, mutated);
+                            let key = format!("{}::{}", class_name, method);
+                            if let Some(sig) = sigs.get(&key) {
+                                if sig.self_mut {
+                                    if let Some(r) = root_name(recv) {
+                                        mutated.insert(r.to_string());
+                                    }
+                                }
+                                for (param_idx, arg_idx) in cinfo.arg_map.iter().enumerate() {
+                                    if let Some(ai) = arg_idx {
+                                        if sig.param_modes.get(param_idx)
+                                            == Some(&ParamMode::BorrowMut)
+                                        {
+                                            if let Some(r) = root_name(&args[*ai].value) {
+                                                mutated.insert(r.to_string());
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    CallKind::BuiltinMethod { method } => {
+                        if let ExprKind::Attr { value: recv, .. } = &callee.kind {
+                            visit_expr(recv, sigs, typed, rebound, mutated);
+                            let recv_ty = typed.node_types.get(&recv.id);
+                            let is_list = matches!(recv_ty, Some(Type::List(_)));
+                            let is_dict = matches!(recv_ty, Some(Type::Dict(_, _)));
+                            if is_mutating_builtin_method(is_list, is_dict, method) {
+                                if let Some(r) = root_name(recv) {
+                                    mutated.insert(r.to_string());
+                                }
+                            }
+                        }
+                    }
+                    CallKind::ClassInit(cls) => {
+                        let key = format!("{}::__init__", cls);
+                        if let Some(sig) = sigs.get(&key) {
+                            for (param_idx, arg_idx) in cinfo.arg_map.iter().enumerate() {
+                                if let Some(ai) = arg_idx {
+                                    if sig.param_modes.get(param_idx) == Some(&ParamMode::BorrowMut)
+                                    {
+                                        if let Some(r) = root_name(&args[*ai].value) {
+                                            mutated.insert(r.to_string());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    CallKind::ClassFieldInit(_) | CallKind::Builtin(_) | CallKind::MathFn(_) => {}
+                }
+            } else {
+                visit_expr(callee, sigs, typed, rebound, mutated);
+            }
+        }
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Str(_)
+        | ExprKind::Bool(_)
+        | ExprKind::None
+        | ExprKind::Name(_) => {}
+    }
+}
