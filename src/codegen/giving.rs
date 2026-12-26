@@ -583,6 +583,37 @@ impl<'a> Finder<'_, 'a> {
         }
     }
 
+    /// Can `s` surely not raise an exception?
+    fn is_safe_stmt(&self, s: &Stmt) -> bool {
+        match &s.kind {
+            StmtKind::Pass => true,
+            StmtKind::Assign { target, value, .. } => field_path(target).is_some() && self.is_safe(value),
+            StmtKind::Expr(e) => match &e.kind {
+                ExprKind::Str(_) => true,
+                ExprKind::Call { callee, args } => {
+                    let ExprKind::Attr { value: list, name } = &callee.kind else {
+                        return false;
+                    };
+                    let Type::List(item) = self.cg.node_type(list) else {
+                        return false;
+                    };
+                    let is_known = match name.as_str() {
+                        "append" | "reverse" | "clear" => true,
+                        // A key can fail, and so can comparing objects, or floats with a NaN.
+                        "sort" => {
+                            matches!(*item, Type::Int | Type::Bool | Type::Str)
+                                && args.iter().all(|a| a.name.as_deref() == Some("reverse"))
+                        }
+                        _ => false,
+                    };
+                    is_known && field_path(list).is_some() && args.iter().all(|a| self.is_safe(&a.value))
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
     /// Do `stmts` return a value, without any chance of an exception?
     fn is_safe_tail(&self, stmts: &[Stmt]) -> bool {
         for s in stmts {
@@ -1089,10 +1120,11 @@ impl<'a> Finder<'_, 'a> {
     }
 
     /// What to save of `field` before it changes: as few and as small parts as possible, none
-    /// inside another one.
-    fn saves(&self, stmts: &'a [Stmt], store: &Store<'a>) -> Vec<Save> {
+    /// inside another one. Nothing can go wrong in `safe`, the last ones of `stmts`, or after them.
+    fn saves(&self, stmts: &'a [Stmt], safe: &[Stmt], store: &Store<'a>) -> Vec<Save> {
         let of_field = |f: &&'a Expr| self.changes(stmts, f, Some(store.stmt.id));
         let mut changes: Vec<Change> = store.fields.iter().flat_map(of_field).collect();
+        changes.retain(|c| !safe.iter().any(|s| s.id == c.stmt));
         let path = |e: &Expr| field_path(e).unwrap_or_default();
         changes.sort_by_key(|c| path(c.place).len());
         let mut saves: Vec<Save> = Vec::new();
@@ -1199,14 +1231,19 @@ impl<'a> Finder<'_, 'a> {
         }
         let has_store = |s: &Stmt| stores.iter().any(|store| store.stmt.id == s.id);
         let start = body.iter().position(|s| any_stmt(std::slice::from_ref(s), &has_store))?;
-        // Nothing can go wrong after the last statement.
         let gives_undo = is_super_init_key(key);
-        if gives_undo || start + 1 < body.len() || !has_store(&body[start]) {
+        // Nothing can go wrong from here on, unless a child class goes on after it.
+        let safe_from = match gives_undo {
+            true => body.len(),
+            false => body.iter().rposition(|s| !self.is_safe_stmt(s)).map_or(0, |i| i + 1),
+        };
+        let is_safe = safe_from <= start || safe_from == start + 1 && has_store(&body[start]);
+        if gives_undo || !is_safe {
             let stores = stores.iter().map(|store| GuardedStore {
                 stmt: store.stmt.id,
                 field: (store.lent.is_none() || store.after.is_some()).then(|| store.fields[0].clone()),
                 is_lent: store.lent.is_some(),
-                saves: self.saves(&body[start..], store),
+                saves: self.saves(&body[start..], &body[safe_from..], store),
             });
             moves.guard = Some(Guard { start: body[start].id, param, stores: stores.collect(), gives_undo });
         }

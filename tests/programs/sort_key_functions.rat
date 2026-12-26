@@ -1,0 +1,138 @@
+# Keys that are functions or variables, and constructors where nothing fails after sorting.
+class Item:
+    key: int
+    name: str
+    parts: list[int]
+
+
+def weight(i: Item) -> int:
+    return i.key * 10 + len(i.parts)
+
+
+def spoil(i: Item) -> int:
+    i.parts.append(i.key)
+    return i.key
+
+
+def picky(i: Item) -> int:
+    if i.key == 13:
+        raise ValueError("picky")
+    return -i.key
+
+
+def among(i: Item) -> int:
+    return 5 - i.key
+
+
+def order(items: list[Item], key: Callable[[Item], int]) -> list[Item]:
+    out = sorted(items, key=key)
+    items.sort(key=key, reverse=True)
+    print([i.key for i in items])
+    return out
+
+
+def choose(kind: int) -> Callable[[Item], int]:
+    if kind == 0:
+        return weight
+    if kind == 1:
+        return spoil
+    if kind == 2:
+        return lambda i: i.parts.pop() if len(i.parts) > 0 else 0
+    if kind == 3:
+        return picky
+    return lambda i: i.key % 3
+
+
+def show(items: list[Item]):
+    print([f"{i.key}{i.name}{i.parts}" for i in items])
+
+
+shared = [Item(3, "c", [1, 2]), Item(1, "a", []), Item(13, "p", [5]), Item(2, "d", [4])]
+for kind in range(5):
+    f = choose(kind)
+    g = f
+    try:
+        show(order(shared, g))
+        shared.sort(key=f)
+    except ValueError as e:
+        print("error:", e)
+    show(shared)
+shared.sort(key=among)
+show(shared)
+words = ["ccc", "a", "bb"]
+words.sort(key=len)
+print(words)
+
+
+class Nums:
+    nums: list[int]
+    n: int = 0
+    big: list[Item]
+
+    def __init__(self, nums: list[int], big: list[Item], bad: int):
+        self.nums = nums
+        self.big = big
+        self.nums.append(bad)
+        self.n = 10 // bad
+        self.nums.sort()
+        self.big.reverse()
+        self.nums.append(0)
+        self.n = bad
+
+
+class Safe:
+    nums: list[int]
+    last: int
+
+    def __init__(self, nums: list[int], last: int):
+        self.nums = nums
+        self.nums.sort(reverse=True)
+        self.nums.reverse()
+        self.last = last
+
+
+class Floats:
+    nums: list[float]
+    n: int = 0
+
+    def __init__(self, nums: list[float], bad: int):
+        self.nums = nums
+        self.nums.sort()
+        self.n = 1 // bad
+        self.nums.sort(reverse=True)
+
+
+class Child(Safe):
+    n: int
+
+    def __init__(self, nums: list[int], last: int):
+        super().__init__(nums, last)
+        self.n = 6 // last
+
+
+class Hold:
+    a: Nums
+    b: Safe
+    c: Floats
+    d: Child
+
+
+h = Hold(Nums([3, 1], shared, 1), Safe([2, 3, 1], 1), Floats([0.5, -1.0], 1), Child([5, 6], 1))
+for bad in [2, 0, 3, 0, 1]:
+    for which in range(5):
+        try:
+            if which == 0:
+                h.a = Nums(h.a.nums, [], bad)
+            elif which == 1:
+                h.a = Nums([bad], h.a.big, bad)
+            elif which == 2:
+                h.b = Safe(h.b.nums, 6 // bad)
+            elif which == 3:
+                h.c.nums.append(0.25)
+                h.c = Floats(h.c.nums, bad)
+            else:
+                h.d.nums.append(bad)
+                h.d = Child(h.d.nums, bad)
+        except ZeroDivisionError as e:
+            print("error:", e)
+        print(h.a.nums, h.a.n, len(h.a.big), h.b.nums, h.b.last, h.c.nums, h.d.nums, h.d.n)

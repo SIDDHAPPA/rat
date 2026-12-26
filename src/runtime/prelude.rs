@@ -1916,23 +1916,21 @@ fn rat_sort_by_key<T: Clone, K: PartialOrd>(
     xs: &mut Vec<T>,
     key: &RatFn<(T,), K>,
     reverse: bool,
-    only_reads: bool,
     order: Option<&mut RatOrder>,
 ) {
-    rat_ok(rat_sort_by_key_or(xs, key, reverse, only_reads, order))
+    rat_ok(rat_sort_by_key_or(xs, key, reverse, order))
 }
 
-/// Leaves `xs` as it was if `key` or a comparison raises an exception. `only_reads` says that
-/// `key` doesn't change its item, so it needs no copy.
+/// Leaves `xs` as it was if `key` or a comparison raises an exception.
 fn rat_sort_by_key_or<T: Clone, K: PartialOrd>(
     xs: &mut Vec<T>,
     key: &RatFn<(T,), K>,
     reverse: bool,
-    only_reads: bool,
     order: Option<&mut RatOrder>,
 ) -> Result<(), RatPayload> {
     let mut keys = Vec::with_capacity(xs.len());
-    if only_reads {
+    if key.only_reads {
+        // It needs no copies of the items.
         let mut items: Vec<(T,)> = std::mem::take(xs).into_iter().map(|x| (x,)).collect();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             for (i, x) in items.iter_mut().enumerate() {
@@ -2366,7 +2364,11 @@ impl<T: RatShow> RatShow for RatMutex<T> {
 
 /// A callable value. Arguments are passed by `&mut` so that a function which modifies its
 /// parameter can hand the change back to the caller.
-struct RatFn<Args, R>(RatCode<Args, R>);
+struct RatFn<Args, R> {
+    code: RatCode<Args, R>,
+    /// Does it surely leave its arguments as they are?
+    only_reads: bool,
+}
 
 enum RatCode<Args, R> {
     Missing,
@@ -2377,17 +2379,18 @@ enum RatCode<Args, R> {
 
 impl<Args, R> Clone for RatFn<Args, R> {
     fn clone(&self) -> Self {
-        Self(match &self.0 {
+        let code = match &self.code {
             RatCode::Missing => RatCode::Missing,
             RatCode::Plain(f) => RatCode::Plain(f.clone()),
             RatCode::Raising(f) => RatCode::Raising(f.clone()),
-        })
+        };
+        Self { code, only_reads: self.only_reads }
     }
 }
 
 impl<Args, R> Default for RatFn<Args, R> {
     fn default() -> Self {
-        Self(RatCode::Missing)
+        Self { code: RatCode::Missing, only_reads: false }
     }
 }
 
@@ -2417,18 +2420,22 @@ impl<Args, R> RatShow for RatFn<Args, R> {
 
 impl<Args, R> RatFn<Args, R> {
     fn new<F: Fn(&mut Args) -> R + Send + Sync + 'static>(f: F) -> Self {
-        Self(RatCode::Plain(std::sync::Arc::new(f)))
+        Self { code: RatCode::Plain(std::sync::Arc::new(f)), only_reads: false }
     }
 
     fn raising<F>(f: F) -> Self
     where
         F: Fn(&mut Args) -> Result<R, RatPayload> + Send + Sync + 'static,
     {
-        Self(RatCode::Raising(std::sync::Arc::new(f)))
+        Self { code: RatCode::Raising(std::sync::Arc::new(f)), only_reads: false }
+    }
+
+    fn reading(self) -> Self {
+        Self { only_reads: true, ..self }
     }
 
     fn address(&self) -> usize {
-        match &self.0 {
+        match &self.code {
             RatCode::Missing => 0,
             RatCode::Plain(f) => std::sync::Arc::as_ptr(f) as *const () as usize,
             RatCode::Raising(f) => std::sync::Arc::as_ptr(f) as *const () as usize,
@@ -2436,14 +2443,14 @@ impl<Args, R> RatFn<Args, R> {
     }
 
     fn call(&self, args: &mut Args) -> R {
-        match &self.0 {
+        match &self.code {
             RatCode::Plain(f) => f(args),
             _ => rat_ok(self.call_or(args)),
         }
     }
 
     fn call_or(&self, args: &mut Args) -> Result<R, RatPayload> {
-        match &self.0 {
+        match &self.code {
             RatCode::Plain(f) => Ok(f(args)),
             RatCode::Raising(f) => f(args),
             RatCode::Missing => {

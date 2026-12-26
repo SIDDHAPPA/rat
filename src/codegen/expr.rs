@@ -639,13 +639,14 @@ impl<'a> Codegen<'a> {
                         ("new", "")
                     };
                     return format!(
-                        "RatFn::{}(|{}: &mut {}| {{ {}{}({}) }})",
+                        "RatFn::{}(|{}: &mut {}| {{ {}{}({}) }}){}",
                         new,
                         pat,
                         pty_tup,
                         rname,
                         suffix,
-                        pass.join(", ")
+                        pass.join(", "),
+                        if sig.param_modes.contains(&ParamMode::BorrowMut) { "" } else { ".reading()" }
                     );
                 }
                 if let Some(e) = self.self_enum(expr, ctx) {
@@ -879,14 +880,15 @@ impl<'a> Codegen<'a> {
                     rust_ret = format!("Result<{}, RatPayload>", rust_ret);
                 }
                 format!(
-                    "{{ {}RatFn::{}(move |{}: &mut {}| -> {} {{ {}{} }}) }}",
+                    "{{ {}RatFn::{}(move |{}: &mut {}| -> {} {{ {}{} }}){} }}",
                     pre,
                     if raises { "raising" } else { "new" },
                     pat,
                     pty_tup,
                     rust_ret,
                     inner_binds,
-                    body_s
+                    body_s,
+                    if self.only_reads(body) { ".reading()" } else { "" }
                 )
             }
             ExprKind::Unary { op, expr: inner } => {
@@ -2075,11 +2077,8 @@ impl<'a> Codegen<'a> {
         (*call == call_id).then(|| format!("{}.as_mut()", order))
     }
 
-    /// Is `key` a lambda that surely doesn't change what it is given?
-    fn only_reads(&self, key: &Expr) -> bool {
-        let ExprKind::Lambda { body, .. } = &key.kind else {
-            return false;
-        };
+    /// Does the lambda with this body surely leave what it is given as it is?
+    fn only_reads(&self, body: &Expr) -> bool {
         let mut ok = !self.has_changing_operators();
         body.walk(&mut |e| {
             ok &= match &e.kind {
@@ -2456,11 +2455,8 @@ impl<'a> Codegen<'a> {
                     let reverse = arg("reverse").unwrap_or("false".to_string());
                     match arg("key") {
                         Some(key) => {
-                            let only_reads = args
-                                .iter()
-                                .any(|a| a.name.as_deref() == Some("key") && self.only_reads(&a.value));
                             let order = self.noted_order(call_id).unwrap_or("None".to_string());
-                            let args = format!("{}, &{}, {}, {}, {}", list, key, reverse, only_reads, order);
+                            let args = format!("{}, &{}, {}, {}", list, key, reverse, order);
                             self.emit_checked(call_id, "rat_sort_by_key", &args)
                         }
                         None => match self.noted_order(call_id) {
@@ -2943,10 +2939,8 @@ impl<'a> Codegen<'a> {
                     lets.push_str(&format!("let __rat_{} = {}; ", name, v));
                 }
                 let reverse = if param(2).is_some() { "__rat_reverse" } else { "false" };
-                let only_reads =
-                    args.iter().any(|a| a.name.as_deref() == Some("key") && self.only_reads(&a.value));
                 let sort = if param(1).is_some() {
-                    let args = format!("&mut __rat_items, &__rat_key, {}, {}, None", reverse, only_reads);
+                    let args = format!("&mut __rat_items, &__rat_key, {}, None", reverse);
                     self.emit_checked(call_id, "rat_sort_by_key", &args)
                 } else {
                     format!("rat_sort_list(&mut __rat_items, {})", reverse)
