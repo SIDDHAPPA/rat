@@ -46,6 +46,8 @@ pub struct Codegen<'a> {
     pub kept_var: Option<String>,
     pub guarded: Option<giving::Guarded>,
     pub waiting: Vec<giving::Waiting>,
+    /// A sort or reversal, and the variable for the old order of its list.
+    pub noted_order: Option<(NodeId, String)>,
     /// Parameters whose values were moved into fields, and the places of those fields.
     pub stored_params: HashMap<String, String>,
     /// The fields of `self` that methods read.
@@ -161,6 +163,7 @@ pub fn generate_with_mode(
         kept_var: None,
         guarded: None,
         waiting: Vec::new(),
+        noted_order: None,
         stored_params: HashMap::new(),
         self_reads: HashMap::new(),
         in_constant: false,

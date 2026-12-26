@@ -1,0 +1,58 @@
+# Keys for sorting that return, change or look up things.
+class Item:
+    name: str
+    tags: list[str]
+    count: dict[str, int]
+
+    def rank(self) -> int:
+        return len(self.tags)
+
+    def spend(self) -> int:
+        self.tags.append("used")
+        return len(self.tags)
+
+
+def items() -> list[Item]:
+    return [Item("b", ["y", "x"], {"n": 2}), Item("C", [], {"n": 3}), Item("a", ["z"], {})]
+
+
+def show(xs: list[Item]):
+    print([f"{i.name}{i.tags}{i.count}" for i in xs])
+
+
+words = ["b", "C", "a", "B"]
+words.sort(key=lambda s: s)
+print(words)
+words.sort(key=lambda s: s.lower())
+print(words)
+rows = [[3, 1], [2], [1, 5, 0]]
+rows.sort(key=lambda r: r)
+print(rows)
+rows.sort(key=lambda r: sorted(r))
+print(rows)
+rows.sort(key=lambda r: r.pop())
+print(rows)
+rows = [[3, 1], [2], [1, 5, 0]]
+print(sorted(rows, key=lambda r: r.pop()), rows)
+rows.sort(key=lambda r: [x * 2 for x in r if x > 1])
+print(rows)
+xs = items()
+xs.sort(key=lambda i: i.name.lower())
+show(xs)
+xs.sort(key=lambda i: i.rank())
+show(xs)
+xs.sort(key=lambda i: i.spend())
+show(xs)
+xs.sort(key=lambda i: i.count.get("n", 0), reverse=True)
+show(xs)
+xs.sort(key=lambda i: i.tags.pop() if len(i.tags) > 0 else "")
+show(xs)
+try:
+    xs.sort(key=lambda i: i.count["n"])
+except KeyError as e:
+    print("KeyError", e)
+show(xs)
+xs.sort(key=lambda i: len(xs) + len(i.name))
+show(xs)
+xs.sort(key=lambda i: (i.rank(), i.name))
+show(xs)

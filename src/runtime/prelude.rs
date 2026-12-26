@@ -1860,32 +1860,104 @@ fn rat_sort_list<T: PartialOrd>(xs: &mut Vec<T>, reverse: bool) {
     }
 }
 
+/// Which items a list had, and in which order, to undo sorting it and adding items.
+struct RatOrder {
+    len: usize,
+    /// The old position of each item, once that has changed. New items have none.
+    from: Option<Vec<usize>>,
+}
+
+impl RatOrder {
+    fn new(len: usize) -> Self {
+        RatOrder { len, from: None }
+    }
+
+    /// Notes that the item at `moved[i]` is now at `i`.
+    fn note(&mut self, moved: &[usize]) {
+        let from = self.from.take().unwrap_or_else(|| (0..self.len).collect());
+        self.from = Some(moved.iter().map(|i| from.get(*i).copied().unwrap_or(usize::MAX)).collect());
+    }
+
+    fn restore<T>(self, xs: &mut Vec<T>) {
+        let Some(from) = self.from else {
+            return xs.truncate(self.len);
+        };
+        let items = std::mem::take(xs).into_iter().zip(from);
+        let mut items: Vec<(T, usize)> = items.filter(|(_, i)| *i < self.len).collect();
+        items.sort_by_key(|(_, i)| *i);
+        xs.extend(items.into_iter().map(|(x, _)| x));
+    }
+}
+
+/// Puts the item at `moved[i]` at `i`.
+fn rat_reorder<T>(xs: &mut Vec<T>, moved: &[usize], order: Option<&mut RatOrder>) {
+    let mut items: Vec<Option<T>> = std::mem::take(xs).into_iter().map(Some).collect();
+    xs.extend(moved.iter().filter_map(|i| items[*i].take()));
+    if let Some(order) = order {
+        order.note(moved);
+    }
+}
+
+fn rat_sort_list_noted<T: PartialOrd>(xs: &mut Vec<T>, reverse: bool, order: Option<&mut RatOrder>) {
+    let mut moved: Vec<usize> = (0..xs.len()).collect();
+    moved.sort_by(|a, b| {
+        let (a, b) = if reverse { (b, a) } else { (a, b) };
+        xs[*a].partial_cmp(&xs[*b]).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    rat_reorder(xs, &moved, order);
+}
+
+fn rat_reverse_noted<T>(xs: &mut Vec<T>, order: Option<&mut RatOrder>) {
+    let moved: Vec<usize> = (0..xs.len()).rev().collect();
+    rat_reorder(xs, &moved, order);
+}
+
 fn rat_sort_by_key<T: Clone, K: PartialOrd>(
     xs: &mut Vec<T>,
     key: &RatFn<(T,), K>,
     reverse: bool,
+    only_reads: bool,
+    order: Option<&mut RatOrder>,
 ) {
-    rat_ok(rat_sort_by_key_or(xs, key, reverse))
+    rat_ok(rat_sort_by_key_or(xs, key, reverse, only_reads, order))
 }
 
-/// Leaves `xs` as it was if `key` or a comparison raises an exception.
+/// Leaves `xs` as it was if `key` or a comparison raises an exception. `only_reads` says that
+/// `key` doesn't change its item, so it needs no copy.
 fn rat_sort_by_key_or<T: Clone, K: PartialOrd>(
     xs: &mut Vec<T>,
     key: &RatFn<(T,), K>,
     reverse: bool,
+    only_reads: bool,
+    order: Option<&mut RatOrder>,
 ) -> Result<(), RatPayload> {
     let mut keys = Vec::with_capacity(xs.len());
-    for (i, x) in xs.iter().enumerate() {
-        keys.push((key.call_or(&mut (x.clone(),))?, i));
-    }
-    let order = |a: &K, b: &K| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal);
-    if reverse {
-        keys.sort_by(|a, b| order(&b.0, &a.0));
+    if only_reads {
+        let mut items: Vec<(T,)> = std::mem::take(xs).into_iter().map(|x| (x,)).collect();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            for (i, x) in items.iter_mut().enumerate() {
+                keys.push((key.call_or(x)?, i));
+            }
+            Ok(())
+        }));
+        xs.extend(items.into_iter().map(|(x,)| x));
+        match result {
+            Ok(result) => result?,
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
     } else {
-        keys.sort_by(|a, b| order(&a.0, &b.0));
+        for (i, x) in xs.iter().enumerate() {
+            keys.push((key.call_or(&mut (x.clone(),))?, i));
+        }
     }
-    let mut items: Vec<Option<T>> = std::mem::take(xs).into_iter().map(Some).collect();
-    xs.extend(keys.iter().filter_map(|(_, i)| items[*i].take()));
+    let compare = |a: &K, b: &K| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal);
+    if reverse {
+        keys.sort_by(|a, b| compare(&b.0, &a.0));
+    } else {
+        keys.sort_by(|a, b| compare(&a.0, &b.0));
+    }
+    let moved: Vec<usize> = keys.into_iter().map(|(_, i)| i).collect();
+    rat_reorder(xs, &moved, order);
     Ok(())
 }
 

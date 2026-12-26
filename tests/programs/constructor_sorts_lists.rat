@@ -1,0 +1,107 @@
+# Constructors that sort or reverse a stored list, and then fail.
+class Item:
+    key: int
+    name: str
+    parts: list[int]
+
+
+def weight(i: Item) -> int:
+    return i.key * 10 + len(i.parts)
+
+
+def spoil(i: Item) -> int:
+    i.parts.append(i.key)
+    return i.key
+
+
+def picky(i: Item) -> int:
+    if i.key == 13:
+        raise ValueError("picky")
+    return -i.key
+
+
+class Box:
+    items: list[Item]
+    names: list[str]
+    nums: list[int]
+    n: int = 0
+
+    def __init__(self, items: list[Item], names: list[str], nums: list[int], how: int, bad: int):
+        self.items = items
+        self.names = names
+        self.nums = nums
+        if how == 0:
+            self.items.sort(key=lambda i: i.key)
+        elif how == 1:
+            self.items.append(Item(5, "new", [1]))
+            self.items.sort(key=lambda i: weight(i), reverse=True)
+            self.items.append(Item(4, "newer", []))
+            self.items.reverse()
+        elif how == 2:
+            self.items.sort(key=lambda i: spoil(i))
+            self.items.sort(key=lambda i: i.name)
+        elif how == 3:
+            self.items.sort(key=lambda i: picky(i))
+        elif how == 4:
+            self.items.reverse()
+            self.items.sort(key=lambda i: 100 // (i.key - 13))
+        elif how == 5:
+            self.items.sort(key=lambda i: i.key)
+            self.items.pop()
+            self.items.reverse()
+        else:
+            for k in range(3):
+                self.items.sort(key=lambda i: (i.key + k) % 3)
+                self.items.append(Item(k, "loop", [k]))
+        self.names.sort()
+        self.names.append("zz")
+        self.names.sort(reverse=True)
+        self.nums.sort()
+        self.nums.reverse()
+        self.n = 10 // bad
+        self.names.reverse()
+        if bad == 2:
+            raise ValueError("two")
+
+
+class Holder:
+    box: Box
+    log: int = 0
+
+
+def show(b: Box):
+    print([f"{i.key}{i.name}{i.parts}" for i in b.items], b.names, b.nums, b.n)
+
+
+def fresh() -> Box:
+    items = [Item(3, "c", [1, 2]), Item(1, "a", []), Item(3, "b", [3]), Item(2, "d", [4])]
+    return Box(items, ["q", "b", "q", "a"], [3, 1, 2], 9, 1)
+
+
+for how in range(7):
+    for bad in [0, 2, 1]:
+        for extra in [0, 13]:
+            h = Holder(fresh())
+            h.box.items.append(Item(extra, "x", [9]))
+            h.box.items.insert(0, Item(7, "y", [8]))
+            for which in range(3):
+                try:
+                    if which == 0:
+                        h.box = Box(h.box.items, ["m", "k"], [2, 5], how, bad)
+                    elif which == 1:
+                        h.box = Box([Item(1, "one", [])], h.box.names, [1], how, bad)
+                    else:
+                        h.box = Box([Item(2, "two", [])], ["r"], h.box.nums, how, bad)
+                except (ValueError, ZeroDivisionError) as e:
+                    print("error:", e)
+                show(h.box)
+
+# sorted, and sort outside constructors
+xs = [Item(3, "c", [1]), Item(1, "a", []), Item(2, "b", [])]
+print([i.name for i in sorted(xs, key=lambda i: spoil(i))], [len(i.parts) for i in xs])
+print([i.name for i in sorted(xs, key=lambda i: i.key, reverse=True)])
+xs.append(Item(13, "p", []))
+try:
+    xs.sort(key=lambda i: picky(i))
+except ValueError as e:
+    print(e, [i.name for i in xs])

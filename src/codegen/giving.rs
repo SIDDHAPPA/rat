@@ -78,13 +78,22 @@ pub struct GuardedStore {
     pub saves: Vec<Save>,
 }
 
+/// What is enough to save of a value.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum How {
+    /// The length: the list only gets longer.
+    Len,
+    /// The length and the order: the list is sorted or reversed too.
+    Order,
+    Copy,
+}
+
 /// A part of the stored value whose old value is saved before the first statement that may
 /// change it.
 #[derive(Clone)]
 pub struct Save {
     pub place: Expr,
-    /// The list only gets longer, so its length is enough.
-    pub only_len: bool,
+    pub how: How,
     /// The statements that may change it. True if the statement replaces the value, so that the
     /// old one can be moved.
     pub at: Vec<(NodeId, bool)>,
@@ -164,7 +173,7 @@ struct Change<'a> {
     stmt: NodeId,
     /// The part that changes.
     place: &'a Expr,
-    only_len: bool,
+    how: How,
     replaces: bool,
 }
 
@@ -685,7 +694,7 @@ impl<'a> Finder<'_, 'a> {
                         let kind = self.cg.typed.call_info.get(&e.id).map(|c| &c.kind);
                         touches(e, path) && !matches!(kind, Some(CallKind::Builtin(_)))
                     }
-                    _ => self.has_changing_operators() && touches(e, path),
+                    _ => self.cg.has_changing_operators() && touches(e, path),
                 }
         });
         found
@@ -990,38 +999,45 @@ impl<'a> Finder<'_, 'a> {
         };
         let hits = |e: &Expr| access(e).is_some_and(|(v, f)| v == "self" && f.is_none_or(|f| f == name));
         for s in stmts.iter().filter(|s| Some(s.id) != except) {
-            let mut add = |place: &'a Expr, only_len, replaces| {
-                found.push(Change { stmt: s.id, place, only_len, replaces });
+            let mut add = |place: &'a Expr, how, replaces| {
+                found.push(Change { stmt: s.id, place, how, replaces });
             };
             let part = |e: &'a Expr| self.plain_part(e).unwrap_or(field);
             let is_list = |e: &Expr| matches!(self.cg.declared_type(e), Type::List(_)) && field_path(e).is_some();
             match &s.kind {
                 StmtKind::Assign { target, value, .. } => match &target.kind {
                     ExprKind::Tuple(items) if items.iter().any(|t| access(t).is_none() || hits(t)) => {
-                        add(field, false, false)
+                        add(field, How::Copy, false)
                     }
                     _ if hits(target) => {
                         let replaces = self.can_take(target)
                             && self.is_safe(value)
                             && field_path(target).is_some_and(|p| !touches(value, &p));
-                        add(part(target), false, replaces);
+                        add(part(target), How::Copy, replaces);
                     }
                     _ => {}
                 },
                 StmtKind::AugAssign { target, op, .. } if hits(target) => {
-                    add(part(target), *op == AugOp::Add && is_list(target), false)
+                    let grows = *op == AugOp::Add && is_list(target);
+                    add(part(target), if grows { How::Len } else { How::Copy }, false)
                 }
                 StmtKind::Delete(targets) => {
-                    targets.iter().filter(|t| hits(t)).for_each(|t| add(part(t), false, false))
+                    targets.iter().filter(|t| hits(t)).for_each(|t| add(part(t), How::Copy, false))
                 }
-                StmtKind::With { ctx_expr, .. } if hits(ctx_expr) => add(field, false, false),
+                StmtKind::With { ctx_expr, .. } if hits(ctx_expr) => add(field, How::Copy, false),
                 StmtKind::Expr(Expr { id, kind: ExprKind::Call { callee, args }, .. }) => {
                     if let (Some(CallKind::BuiltinMethod { method }), ExprKind::Attr { value, .. }) =
                         (self.cg.typed.call_info.get(id).map(|c| &c.kind), &callee.kind)
                     {
                         if self.is_mutating(value, method) && hits(value) {
-                            let grows = matches!(method.as_str(), "append" | "extend");
-                            add(part(value), grows && is_list(value), false);
+                            // The order of numbers takes as much space as the numbers.
+                            let has_big_items = matches!(self.cg.node_type(value), Type::List(t) if !t.is_copy());
+                            let how = match method.as_str() {
+                                "append" | "extend" if is_list(value) => How::Len,
+                                "sort" | "reverse" if is_list(value) && has_big_items => How::Order,
+                                _ => How::Copy,
+                            };
+                            add(part(value), how, false);
                         }
                         // Only the rest of the statement is left to look at.
                         let mut found = false;
@@ -1033,7 +1049,7 @@ impl<'a> Finder<'_, 'a> {
                         look(value);
                         args.iter().for_each(|a| look(&a.value));
                         if found {
-                            add(field, false, false);
+                            add(field, How::Copy, false);
                         }
                         continue;
                     }
@@ -1041,7 +1057,7 @@ impl<'a> Finder<'_, 'a> {
                 _ => {}
             }
             if self.expr_changes(s, field) {
-                add(field, false, false);
+                add(field, How::Copy, false);
             }
             s.blocks().into_iter().for_each(|b| self.add_changes(b, field, except, found));
         }
@@ -1085,12 +1101,12 @@ impl<'a> Finder<'_, 'a> {
             match saves.iter_mut().find(|s| overlaps(&p, &path(&s.place))) {
                 Some(save) => {
                     let is_same = path(&save.place) == p;
-                    save.only_len &= is_same && c.only_len;
+                    save.how = if is_same { save.how.max(c.how) } else { How::Copy };
                     save.at.push((c.stmt, is_same && c.replaces));
                 }
                 None => saves.push(Save {
                     place: c.place.clone(),
-                    only_len: c.only_len,
+                    how: c.how,
                     at: vec![(c.stmt, c.replaces)],
                 }),
             }
@@ -1368,7 +1384,7 @@ impl<'a> Finder<'_, 'a> {
         let typed = self.cg.typed;
         let ExprKind::Call { callee, args } = &e.kind else {
             // Operators may be methods that change their object.
-            return self.has_changing_operators() && e.children().into_iter().any(hits);
+            return self.cg.has_changing_operators() && e.children().into_iter().any(hits);
         };
         let receiver = match &callee.kind {
             ExprKind::Attr { value, .. } => Some(value.as_ref()),
@@ -1408,21 +1424,22 @@ impl<'a> Finder<'_, 'a> {
                 || seen.insert((key.clone(), name.to_string())) && self.may_change(&f.body, name, field, seen)
         })
     }
+}
 
-    fn has_changing_operators(&self) -> bool {
+impl Codegen<'_> {
+    /// Can an operator, as a method of a class, change its object?
+    pub fn has_changing_operators(&self) -> bool {
         let known = [
             "__init__", "__enter__", "__exit__", "__iadd__", "__isub__", "__imul__", "__itruediv__",
             "__ifloordiv__", "__imod__",
         ];
-        self.cg.typed.func_sigs.iter().any(|(key, sig)| {
+        self.typed.func_sigs.iter().any(|(key, sig)| {
             let method = key.split_once("::").map_or("", |(_, m)| m);
             let is_operator = method.starts_with("__") && !method.starts_with("__rat_") && method.ends_with("__") && !known.contains(&method);
             is_operator && (sig.self_mut || sig.param_modes.contains(&ParamMode::BorrowMut))
         })
     }
-}
 
-impl Codegen<'_> {
     /// Can the value be moved out of the variable or field that `e` reads?
     pub fn is_taken(&self, e: &Expr) -> bool {
         let id = &e.id;

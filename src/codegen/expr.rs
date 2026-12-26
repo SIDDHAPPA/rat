@@ -2069,6 +2069,50 @@ impl<'a> Codegen<'a> {
         Some(sig.params.iter().map(|p| p.ty.clone()).collect())
     }
 
+    /// Where the sort or reversal `call_id` has to note the old order, if anywhere.
+    fn noted_order(&self, call_id: NodeId) -> Option<String> {
+        let (call, order) = self.noted_order.as_ref()?;
+        (*call == call_id).then(|| format!("{}.as_mut()", order))
+    }
+
+    /// Is `key` a lambda that surely doesn't change what it is given?
+    fn only_reads(&self, key: &Expr) -> bool {
+        let ExprKind::Lambda { body, .. } = &key.kind else {
+            return false;
+        };
+        let mut ok = !self.has_changing_operators();
+        body.walk(&mut |e| {
+            ok &= match &e.kind {
+                ExprKind::Lambda { .. } | ExprKind::Await(_) => false,
+                ExprKind::Call { callee, .. } => {
+                    let key = match self.typed.call_info.get(&e.id).map(|c| &c.kind) {
+                        Some(CallKind::Builtin(_)) => return,
+                        Some(CallKind::BuiltinMethod { method, .. }) => {
+                            if let ExprKind::Attr { value, .. } = &callee.kind {
+                                let ty = self.node_type(value);
+                                let is_dict = matches!(ty, Type::Dict(_, _) | Type::HashDict(_, _));
+                                let is_list = matches!(ty, Type::List(_));
+                                ok &= !is_mutating_builtin_method(is_list, is_dict, method);
+                            }
+                            return;
+                        }
+                        Some(CallKind::UserFn(f)) => f.clone(),
+                        Some(CallKind::ClassMethod { class_name, method }) => format!("{}::{}", class_name, method),
+                        _ => {
+                            ok = false;
+                            return;
+                        }
+                    };
+                    self.typed.func_sigs.get(&key).is_some_and(|s| {
+                        !s.self_mut && !s.is_async && !s.param_modes.contains(&ParamMode::BorrowMut)
+                    })
+                }
+                _ => true,
+            }
+        });
+        ok
+    }
+
     /// Must arguments be stored in variables first, to run in the order they are written?
     /// `order` lists the position in the call of each value, in parameter order.
     fn needs_call_order(&self, vals: &[(usize, &Expr)]) -> bool {
@@ -2396,7 +2440,13 @@ impl<'a> Codegen<'a> {
                     arg_tmps[1]
                 ),
                 "extend" => format!("({}).extend({})", self.emit_mut_ref(recv, ctx), arg_tmps[0]),
-                "reverse" => format!("({}).reverse()", self.emit_mut_ref(recv, ctx)),
+                "reverse" => {
+                    let list = self.emit_mut_ref(recv, ctx);
+                    match self.noted_order(call_id) {
+                        Some(order) => format!("rat_reverse_noted({}, {})", list, order),
+                        None => format!("({}).reverse()", list),
+                    }
+                }
                 "sort" => {
                     let arg = |name: &str| {
                         let i = args.iter().position(|a| a.name.as_deref() == Some(name))?;
@@ -2406,10 +2456,17 @@ impl<'a> Codegen<'a> {
                     let reverse = arg("reverse").unwrap_or("false".to_string());
                     match arg("key") {
                         Some(key) => {
-                            let args = format!("{}, &{}, {}", list, key, reverse);
+                            let only_reads = args
+                                .iter()
+                                .any(|a| a.name.as_deref() == Some("key") && self.only_reads(&a.value));
+                            let order = self.noted_order(call_id).unwrap_or("None".to_string());
+                            let args = format!("{}, &{}, {}, {}, {}", list, key, reverse, only_reads, order);
                             self.emit_checked(call_id, "rat_sort_by_key", &args)
                         }
-                        None => format!("rat_sort_list({}, {})", list, reverse),
+                        None => match self.noted_order(call_id) {
+                            Some(order) => format!("rat_sort_list_noted({}, {}, {})", list, reverse, order),
+                            None => format!("rat_sort_list({}, {})", list, reverse),
+                        },
                     }
                 }
                 "clear" => format!("({}).clear()", self.emit_mut_ref(recv, ctx)),
@@ -2886,8 +2943,10 @@ impl<'a> Codegen<'a> {
                     lets.push_str(&format!("let __rat_{} = {}; ", name, v));
                 }
                 let reverse = if param(2).is_some() { "__rat_reverse" } else { "false" };
+                let only_reads =
+                    args.iter().any(|a| a.name.as_deref() == Some("key") && self.only_reads(&a.value));
                 let sort = if param(1).is_some() {
-                    let args = format!("&mut __rat_items, &__rat_key, {}", reverse);
+                    let args = format!("&mut __rat_items, &__rat_key, {}, {}, None", reverse, only_reads);
                     self.emit_checked(call_id, "rat_sort_by_key", &args)
                 } else {
                     format!("rat_sort_list(&mut __rat_items, {})", reverse)

@@ -2,7 +2,7 @@ use crate::ast::*;
 use crate::check::changes::{field_path, is_inside};
 use crate::check::{AttrKind, ParamMode};
 use crate::codegen::expr::{literal_index, tuple_position};
-use crate::codegen::giving::{Guard, Guarded, Waiting};
+use crate::codegen::giving::{Guard, Guarded, How, Waiting};
 use crate::codegen::{Codegen, FnCtx, Frame};
 use crate::types::{escape_rust_ident, escape_rust_type_name, Type};
 
@@ -87,6 +87,8 @@ impl<'a> Codegen<'a> {
     fn emit_storing(&mut self, s: &Stmt, stored: &mut Vec<String>, ctx: &FnCtx) {
         self.emit_saves(s, ctx);
         self.emit_stmt(s, ctx);
+        // Other versions of the function have other variables.
+        self.noted_order = None;
         if self.delayed(s).is_empty() {
             if let Some(flag) = self.guarded.as_ref().and_then(|g| g.moved.get(&s.id)) {
                 self.line(&format!("{} = true;", flag));
@@ -112,8 +114,13 @@ impl<'a> Codegen<'a> {
         let saves = self.guarded.as_ref().and_then(|g| g.saves.get(&s.id)).cloned();
         for (flag, old, save, is_moved) in saves.unwrap_or_default() {
             let place = self.emit_raw_ref(&save.place, ctx);
-            let value = if save.only_len {
+            if let (How::Order, StmtKind::Expr(call)) = (save.how, &s.kind) {
+                self.noted_order = Some((call.id, old.clone()));
+            }
+            let value = if save.how == How::Len {
                 format!("(*({})).len()", place)
+            } else if save.how == How::Order {
+                format!("RatOrder::new((*({})).len())", place)
             } else if is_moved {
                 format!("std::mem::take({})", place)
             } else {
@@ -146,9 +153,10 @@ impl<'a> Codegen<'a> {
                     guarded.saves.entry(*stmt).or_default().push(entry);
                 }
                 let place = self.emit_raw_ref(&save.place, ctx);
-                let back = match save.only_len {
-                    true => format!("(*({})).truncate(__rat_v)", place),
-                    false => format!("*({}) = __rat_v", place),
+                let back = match save.how {
+                    How::Len => format!("(*({})).truncate(__rat_v)", place),
+                    How::Order => format!("__rat_v.restore({})", place),
+                    How::Copy => format!("*({}) = __rat_v", place),
                 };
                 restore.push_str(&format!("if let Some(__rat_v) = {} {{ {}; }} ", old, back));
             }
