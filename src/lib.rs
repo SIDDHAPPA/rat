@@ -1,4 +1,5 @@
 pub mod diagnostics;
+pub mod lexer;
 
 use diagnostics::Diagnostic;
 
