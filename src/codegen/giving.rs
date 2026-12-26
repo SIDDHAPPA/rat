@@ -17,7 +17,8 @@
 
 use crate::ast::*;
 use crate::check::changes::{field_path, is_inside};
-use crate::check::modes::is_init;
+use crate::check::builtins::is_mutating_builtin_method;
+use crate::check::modes::{collect_pat_rebound, is_init};
 use crate::check::{AttrKind, CallKind, ParamMode};
 use crate::codegen::Codegen;
 use crate::types::Type;
@@ -36,8 +37,40 @@ pub struct Moves {
     /// Statements `x.right = y` that move `y`, but give it back if there is an exception later.
     /// Holds both places.
     pub put_back: HashMap<NodeId, (Expr, Expr)>,
-    /// Statements `self.next = next` after which `next` is read from `self.next`.
-    pub stored: HashMap<NodeId, (String, Expr)>,
+    /// Statements `self.next = next` after which `next` is read from `self.next`. A call of
+    /// `super().__init__` can store more than one.
+    pub stored: HashMap<NodeId, Vec<(String, Expr)>>,
+    /// In an `__init__` that is lent a parameter: how to give it back after an exception.
+    pub guard: Option<Guard>,
+}
+
+/// How an `__init__` gives back the parameter `param` if there is an exception in the statement
+/// `start` or after it.
+#[derive(Clone)]
+pub struct Guard {
+    pub start: NodeId,
+    pub param: Expr,
+    pub stores: Vec<GuardedStore>,
+}
+
+/// A statement that moves the parameter into `field`, and what may be changed there later.
+#[derive(Clone)]
+pub struct GuardedStore {
+    pub stmt: NodeId,
+    pub field: Expr,
+    pub saves: Vec<Save>,
+}
+
+/// A part of the stored value whose old value is saved before the first statement that may
+/// change it.
+#[derive(Clone)]
+pub struct Save {
+    pub place: Expr,
+    /// The list only gets longer, so its length is enough.
+    pub only_len: bool,
+    /// The statements that may change it. True if the statement replaces the value, so that the
+    /// old one can be moved.
+    pub at: Vec<(NodeId, bool)>,
 }
 
 #[derive(Default)]
@@ -45,6 +78,16 @@ pub struct Giving {
     /// What can be moved in all versions.
     pub everywhere: Moves,
     pub versions: HashMap<Version, Moves>,
+}
+
+/// What `emit_block` has to do for the `Guard` of the `__init__` that it writes.
+#[derive(Default)]
+pub struct Guarded {
+    /// Statements that store the parameter, and the variable that says so.
+    pub moved: HashMap<NodeId, String>,
+    /// What to save before a statement: the variable of the store, the variable for the old
+    /// value, what to save, and whether to move it.
+    pub saves: HashMap<NodeId, Vec<(String, String, Save, bool)>>,
 }
 
 pub fn version_suffix(param: usize) -> String {
@@ -68,7 +111,17 @@ struct Store<'a> {
     value: &'a Expr,
     /// The call of another `__init__` that stores it, and the version of that to lend it to.
     lent: Option<(NodeId, Version)>,
-    rest: &'a [Stmt],
+    /// Is the parameter read after `stmt`?
+    is_read: bool,
+}
+
+/// A statement that may change a stored value.
+struct Change<'a> {
+    stmt: NodeId,
+    /// The part that changes.
+    place: &'a Expr,
+    only_len: bool,
+    replaces: bool,
 }
 
 pub fn is_init_key(key: &str) -> bool {
@@ -93,6 +146,52 @@ fn stmts_read(stmts: &[Stmt], var: &str) -> bool {
     let mut found = false;
     walk_stmts(stmts, &mut |e| found |= matches!(&e.kind, ExprKind::Name(n) if n == var));
     found
+}
+
+/// The expressions of `s` itself, without those in its blocks.
+fn own_exprs(s: &Stmt) -> Vec<&Expr> {
+    match &s.kind {
+        StmtKind::Assign { target, value, .. } | StmtKind::AugAssign { target, value, .. } => vec![value, target],
+        StmtKind::Expr(e) => vec![e],
+        StmtKind::Return(e) | StmtKind::Raise(e) => e.iter().collect(),
+        StmtKind::If { branches, .. } => branches.iter().map(|(c, _)| c).collect(),
+        StmtKind::While { cond, .. } => vec![cond],
+        StmtKind::For { iter, .. } => vec![iter],
+        StmtKind::With { ctx_expr, .. } => vec![ctx_expr],
+        StmtKind::Match { subject, arms } => {
+            std::iter::once(subject).chain(arms.iter().filter_map(|a| a.guard.as_ref())).collect()
+        }
+        StmtKind::Assert { cond, msg } => std::iter::once(cond).chain(msg).collect(),
+        StmtKind::Delete(targets) => targets.iter().collect(),
+        StmtKind::Try { .. } | StmtKind::Break | StmtKind::Continue | StmtKind::Pass => Vec::new(),
+    }
+}
+
+/// Does `s` give the variable `var` another value? Leaves out the statements in its blocks.
+fn binds(s: &Stmt, var: &str) -> bool {
+    fn assigns(t: &Expr, var: &str) -> bool {
+        match &t.kind {
+            ExprKind::Name(n) => n == var,
+            ExprKind::Tuple(items) | ExprKind::List(items) => items.iter().any(|t| assigns(t, var)),
+            _ => false,
+        }
+    }
+    match &s.kind {
+        StmtKind::Assign { target, .. } | StmtKind::AugAssign { target, .. } => assigns(target, var),
+        StmtKind::Delete(targets) => targets.iter().any(|t| assigns(t, var)),
+        StmtKind::For { target: ForTarget::Name(n, _, _), .. } => n == var,
+        StmtKind::For { target: ForTarget::Tuple(items), .. } => items.iter().any(|(n, _, _)| n == var),
+        StmtKind::Try { handlers, .. } => {
+            handlers.iter().any(|h| h.name.as_ref().is_some_and(|(n, _, _)| n == var))
+        }
+        StmtKind::With { var: name, .. } => name.as_ref().is_some_and(|(n, _, _)| n == var),
+        StmtKind::Match { arms, .. } => {
+            let mut names = HashSet::new();
+            arms.iter().for_each(|a| collect_pat_rebound(&a.pattern, &mut names));
+            names.contains(var)
+        }
+        _ => false,
+    }
 }
 
 fn root_of(path: &str) -> &str {
@@ -293,7 +392,8 @@ impl<'a> Finder<'_, 'a> {
                     self.found.everywhere.taken.insert(value.id);
                 } else if self.is_replaceable(target, key) {
                     let path = field_path(target);
-                    let is_target = |p: &str| Some(p) == path.as_deref();
+                    // `t = Tree(t.items)` ends the life of `t.items` too.
+                    let is_target = |p: &str| path.as_ref().is_some_and(|t| p == t || is_inside(p, t));
                     if let Some(part) = self.constructor_part(value, &is_target, caught) {
                         self.found.everywhere.taken.insert(part);
                     } else if let Some(p) = self
@@ -453,7 +553,9 @@ impl<'a> Finder<'_, 'a> {
             | Type::HashDict(_, _)
             | Type::Set(_)
             | Type::Str => true,
-            Type::Class(c) => typed.classes.contains_key(&c) && !typed.dyn_classes.contains(&c),
+            Type::Class(c) | Type::GenericClass(c, _) => {
+                typed.classes.contains_key(&c) && !typed.dyn_classes.contains(&c)
+            }
             _ => false,
         };
         is_place
@@ -520,23 +622,61 @@ impl<'a> Finder<'_, 'a> {
         let (pi, arg) = given.next()?;
         if given.next().is_some()
             || !self.can_take(arg)
-            || (self.cg.declared_type(arg) != sig.params[pi].ty && self.cg.node_type(arg) != sig.params[pi].ty)
+            || (!Codegen::fits(&sig.params[pi].ty, &self.cg.declared_type(arg))
+                && !Codegen::fits(&sig.params[pi].ty, &self.cg.node_type(arg)))
         {
             return None;
         }
         self.has_version(&key, pi).then_some(pi)
     }
 
-    /// The statement `self.next = next` of an `__init__` that can move its parameter `next` into
-    /// the object. Later reads of `next` can read `self.next`.
-    fn storing(&self, key: &str, param: &str) -> Option<Store<'a>> {
-        let typed = self.cg.typed;
-        let class = typed.classes.get(key.split("::").next()?)?;
-        let body = &self.fns.get(key)?.body;
-        if !class.type_params.is_empty() {
-            return None;
+    /// The statements of an `__init__` that can move its parameter `param` into the object, like
+    /// `self.next = next`. At most one of them runs. Later reads of `next` can read `self.next`.
+    fn storing(&self, key: &str, param: &str) -> Vec<Store<'a>> {
+        let mut found = Vec::new();
+        if let Some(f) = self.fns.get(key) {
+            if !any_stmt(&f.body, &|s| binds(s, param)) {
+                self.find_stores(&f.body, param, &mut found);
+            }
         }
-        let find = |s: &'a Stmt| match &s.kind {
+        found
+    }
+
+    fn find_stores(&self, stmts: &'a [Stmt], param: &str, found: &mut Vec<Store<'a>>) {
+        for (i, s) in stmts.iter().enumerate() {
+            let rest = &stmts[i + 1..];
+            if let Some((field, value, lent)) = self.stores(s, param) {
+                if self.can_read_field(rest, field, param) {
+                    let is_read = stmts_read(rest, param);
+                    found.push(Store { stmt: s, field, value, lent, is_read });
+                }
+                return;
+            }
+            let before = found.len();
+            let blocks = s.blocks();
+            let can_look = !stmts_read(rest, param)
+                && match &s.kind {
+                    StmtKind::If { .. } | StmtKind::Match { .. } => true,
+                    StmtKind::With { ctx_expr, .. } => !reads(ctx_expr, param),
+                    // Another block may run after the one that stores it.
+                    StmtKind::Try { .. } => blocks.iter().filter(|b| stmts_read(b, param)).count() == 1,
+                    _ => false,
+                };
+            if can_look {
+                blocks.into_iter().for_each(|b| self.find_stores(b, param, found));
+            }
+            if found.len() > before {
+                return;
+            }
+        }
+    }
+
+    /// If `s` stores the parameter, gives the field, the read of the parameter, and the call of
+    /// another `__init__` that does it.
+    #[allow(clippy::type_complexity)]
+    fn stores(&self, s: &'a Stmt, param: &str) -> Option<(&'a Expr, &'a Expr, Option<(NodeId, Version)>)> {
+        let typed = self.cg.typed;
+        match &s.kind {
             StmtKind::Assign { target, value, .. } => {
                 let fits = matches!(&value.kind, ExprKind::Name(n) if n == param)
                     && matches!(&target.kind, ExprKind::Attr { value, .. }
@@ -567,28 +707,26 @@ impl<'a> Finder<'_, 'a> {
                 let fits = sig.param_modes[pi] == ParamMode::Owned
                     && self.can_take(value)
                     && self.cg.declared_type(value) == sig.params[pi].ty;
-                let inner = self.storing(&callee, &sig.params[pi].name).filter(|_| fits)?;
-                Some((inner.field, value, Some((call.id, (callee, pi)))))
+                // It has to be in the same field afterwards, whichever way the other one went.
+                let body = &self.fns.get(&callee)?.body;
+                let mut inner = self.storing(&callee, &sig.params[pi].name).into_iter().filter(|_| fits);
+                let store = inner.next()?;
+                let is_certain = body.iter().any(|s| s.id == store.stmt.id)
+                    && !any_stmt(body, &|s| matches!(s.kind, StmtKind::Return(_)))
+                    && self.changes(body, store.field, Some(store.stmt.id)).is_empty();
+                is_certain.then_some((store.field, value, Some((call.id, (callee, pi)))))
             }
             _ => None,
-        };
-        let (at, (target, value, lent)) = body.iter().enumerate().find_map(|(i, s)| Some((i, find(s)?)))?;
-        let rest = &body[at + 1..];
-        let (_, field) = access(target)?;
-        // A new value for the parameter is not the one that was stored.
-        let binds = |s: &Stmt| match &s.kind {
-            StmtKind::Assign { target, .. } | StmtKind::AugAssign { target, .. } => {
-                let mut found = false;
-                target.walk(&mut |e| found |= matches!(&e.kind, ExprKind::Name(n) if n == param));
-                found
-            }
-            StmtKind::For { target: ForTarget::Name(n, _, _), .. } => n == param,
-            StmtKind::For { target: ForTarget::Tuple(items), .. } => items.iter().any(|(n, _, _)| n == param),
-            StmtKind::Try { .. } | StmtKind::With { .. } | StmtKind::Match { .. } => true,
-            _ => false,
-        };
-        let mut is_shared = false;
-        walk_stmts(rest, &mut |e| {
+        }
+    }
+
+    /// Can `stmts` read the parameter from `field`, where it was stored just before? Not after
+    /// something has changed there.
+    fn can_read_field(&self, stmts: &'a [Stmt], field: &'a Expr, param: &str) -> bool {
+        let mut is_shared = any_stmt(stmts, &|s| {
+            matches!(&s.kind, StmtKind::With { ctx_expr, .. } if reads(ctx_expr, param))
+        });
+        walk_stmts(stmts, &mut |e| {
             is_shared |= match &e.kind {
                 ExprKind::Lambda { .. } => reads(e, param),
                 // The call may borrow all of `self`.
@@ -598,13 +736,164 @@ impl<'a> Finder<'_, 'a> {
                 _ => false,
             }
         });
-        let ok = !any_stmt(body, &binds)
-            && !is_shared
-            && !self.may_change(rest, "self", field?, &mut HashSet::new());
-        ok.then_some(Store { stmt: &body[at], field: target, value, lent, rest })
+        !is_shared && self.reads_before_changes(stmts, field, param, &mut false)
     }
 
-    /// Finds parameters of `__init__` that are stored and then read again.
+    fn reads_before_changes(&self, stmts: &'a [Stmt], field: &'a Expr, param: &str, changed: &mut bool) -> bool {
+        stmts.iter().all(|s| {
+            let is_read = own_exprs(s).into_iter().any(|e| reads(e, param));
+            let changes_first = self.expr_changes(s, field);
+            let changes = !self.changes(std::slice::from_ref(s), field, None).is_empty();
+            let ok = match &s.kind {
+                // The new value is worked out before the change.
+                StmtKind::Assign { .. } | StmtKind::AugAssign { .. } => !is_read || !*changed && !changes_first,
+                StmtKind::If { .. } => {
+                    *changed |= changes_first;
+                    let blocks = s.blocks();
+                    (!is_read || !*changed)
+                        && blocks.into_iter().all(|b| self.reads_before_changes(b, field, param, &mut changed.clone()))
+                }
+                _ => !stmts_read(std::slice::from_ref(s), param) || !*changed && !changes,
+            };
+            *changed |= changes;
+            ok
+        })
+    }
+
+    /// Can a call or an operator in `s`, outside its blocks, change `field` of `self`?
+    fn expr_changes(&self, s: &Stmt, field: &Expr) -> bool {
+        let Some((_, Some(name))) = access(field) else {
+            return true;
+        };
+        let hits = |e: &Expr| access(e).is_some_and(|(v, f)| v == "self" && f.is_none_or(|f| f == name));
+        let mut found = false;
+        for e in own_exprs(s) {
+            e.walk(&mut |e| found = found || self.call_may_change(e, &hits, name, &mut HashSet::new()));
+        }
+        found
+    }
+
+    /// Finds statements that may change `field` of `self`, or something in it. May find too many.
+    fn changes(&self, stmts: &'a [Stmt], field: &'a Expr, except: Option<NodeId>) -> Vec<Change<'a>> {
+        let mut found = Vec::new();
+        self.add_changes(stmts, field, except, &mut found);
+        found
+    }
+
+    fn add_changes(&self, stmts: &'a [Stmt], field: &'a Expr, except: Option<NodeId>, found: &mut Vec<Change<'a>>) {
+        let Some((_, Some(name))) = access(field) else {
+            return;
+        };
+        let hits = |e: &Expr| access(e).is_some_and(|(v, f)| v == "self" && f.is_none_or(|f| f == name));
+        for s in stmts.iter().filter(|s| Some(s.id) != except) {
+            let mut add = |place: &'a Expr, only_len, replaces| {
+                found.push(Change { stmt: s.id, place, only_len, replaces });
+            };
+            let part = |e: &'a Expr| self.plain_part(e).unwrap_or(field);
+            let is_list = |e: &Expr| matches!(self.cg.declared_type(e), Type::List(_)) && field_path(e).is_some();
+            match &s.kind {
+                StmtKind::Assign { target, value, .. } => match &target.kind {
+                    ExprKind::Tuple(items) if items.iter().any(|t| access(t).is_none() || hits(t)) => {
+                        add(field, false, false)
+                    }
+                    _ if hits(target) => {
+                        let replaces = self.can_take(target)
+                            && self.is_safe(value)
+                            && field_path(target).is_some_and(|p| !touches(value, &p));
+                        add(part(target), false, replaces);
+                    }
+                    _ => {}
+                },
+                StmtKind::AugAssign { target, op, .. } if hits(target) => {
+                    add(part(target), *op == AugOp::Add && is_list(target), false)
+                }
+                StmtKind::Delete(targets) => {
+                    targets.iter().filter(|t| hits(t)).for_each(|t| add(part(t), false, false))
+                }
+                StmtKind::With { ctx_expr, .. } if hits(ctx_expr) => add(field, false, false),
+                StmtKind::Expr(Expr { id, kind: ExprKind::Call { callee, args }, .. }) => {
+                    if let (Some(CallKind::BuiltinMethod { method }), ExprKind::Attr { value, .. }) =
+                        (self.cg.typed.call_info.get(id).map(|c| &c.kind), &callee.kind)
+                    {
+                        if self.is_mutating(value, method) && hits(value) {
+                            let grows = matches!(method.as_str(), "append" | "extend");
+                            add(part(value), grows && is_list(value), false);
+                        }
+                        // Only the rest of the statement is left to look at.
+                        let mut found = false;
+                        let mut look = |e: &Expr| {
+                            e.walk(&mut |e| {
+                                found = found || self.call_may_change(e, &hits, name, &mut HashSet::new())
+                            })
+                        };
+                        look(value);
+                        args.iter().for_each(|a| look(&a.value));
+                        if found {
+                            add(field, false, false);
+                        }
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+            if self.expr_changes(s, field) {
+                add(field, false, false);
+            }
+            s.blocks().into_iter().for_each(|b| self.add_changes(b, field, except, found));
+        }
+    }
+
+    /// The longest start of `e` that is a field of a field, without items or calls. It is found
+    /// before a statement just as in it.
+    fn plain_part(&self, e: &'a Expr) -> Option<&'a Expr> {
+        let is_field = |e: &Expr| {
+            let mut ok = field_path(e).is_some_and(|p| p.starts_with("self."));
+            e.walk(&mut |e| {
+                ok &= !self.cg.typed.narrowed_class.contains_key(&e.id)
+                    && (!matches!(e.kind, ExprKind::Attr { .. })
+                        || matches!(self.cg.typed.attr_info.get(&e.id), Some(AttrKind::Field)))
+            });
+            ok
+        };
+        match &e.kind {
+            ExprKind::Index { value, .. } | ExprKind::Slice { value, .. } => self.plain_part(value),
+            ExprKind::Attr { value, .. } => is_field(e).then_some(e).or_else(|| self.plain_part(value)),
+            _ => None,
+        }
+    }
+
+    fn is_mutating(&self, receiver: &Expr, method: &str) -> bool {
+        let ty = self.cg.node_type(receiver);
+        let is_dict = matches!(ty, Type::Dict(_, _) | Type::HashDict(_, _));
+        is_mutating_builtin_method(matches!(ty, Type::List(_)), is_dict, method)
+    }
+
+    /// What to save of `field` before it changes: as few and as small parts as possible, none
+    /// inside another one.
+    fn saves(&self, stmts: &'a [Stmt], store: &Store<'a>) -> Vec<Save> {
+        let mut changes = self.changes(stmts, store.field, Some(store.stmt.id));
+        let path = |e: &Expr| field_path(e).unwrap_or_default();
+        changes.sort_by_key(|c| path(c.place).len());
+        let mut saves: Vec<Save> = Vec::new();
+        for c in changes {
+            let p = path(c.place);
+            match saves.iter_mut().find(|s| overlaps(&p, &path(&s.place))) {
+                Some(save) => {
+                    let is_same = path(&save.place) == p;
+                    save.only_len &= is_same && c.only_len;
+                    save.at.push((c.stmt, is_same && c.replaces));
+                }
+                None => saves.push(Save {
+                    place: c.place.clone(),
+                    only_len: c.only_len,
+                    at: vec![(c.stmt, c.replaces)],
+                }),
+            }
+        }
+        saves
+    }
+
+    /// Finds parameters of `__init__` that can be moved into the object.
     fn stored_params(&mut self, key: &str) {
         let Some(sig) = self.cg.typed.func_sigs.get(key) else {
             return;
@@ -613,9 +902,12 @@ impl<'a> Finder<'_, 'a> {
             if *mode != ParamMode::Owned {
                 continue;
             }
-            if let Some(s) = self.storing(key, &p.name).filter(|s| stmts_read(s.rest, &p.name)) {
+            for s in self.storing(key, &p.name) {
                 self.found.everywhere.taken.insert(s.value.id);
-                self.found.everywhere.stored.insert(s.stmt.id, (p.name.clone(), s.field.clone()));
+                if s.is_read {
+                    let stored = self.found.everywhere.stored.entry(s.stmt.id).or_default();
+                    stored.push((p.name.clone(), s.field.clone()));
+                }
             }
         }
     }
@@ -648,7 +940,7 @@ impl<'a> Finder<'_, 'a> {
         if !is_apart
             || sig.param_modes[pi] != ParamMode::Owned
             || !self.can_take(arg)
-            || (self.cg.declared_type(arg) != *ty && self.cg.node_type(arg) != *ty)
+            || (!Codegen::fits(ty, &self.cg.declared_type(arg)) && !Codegen::fits(ty, &self.cg.node_type(arg)))
         {
             return None;
         }
@@ -662,19 +954,31 @@ impl<'a> Finder<'_, 'a> {
             return Some(());
         }
         let (key, pi) = &version;
-        let store = self.storing(key, &self.cg.typed.func_sigs.get(key)?.params[*pi].name)?;
+        let stores = self.storing(key, &self.cg.typed.func_sigs.get(key)?.params[*pi].name);
+        let param = stores.first()?.value.clone();
+        let body = &self.fns.get(key)?.body;
         let mut moves = Moves::default();
-        match store.lent {
-            Some((call, callee)) => {
-                moves.calls.insert(call, callee.1);
-                self.lend_to_init(callee)?;
-            }
-            None => {
-                moves.taken.insert(store.value.id);
+        for store in &stores {
+            match &store.lent {
+                Some((call, callee)) => {
+                    moves.calls.insert(*call, callee.1);
+                    self.lend_to_init(callee.clone())?;
+                }
+                None => {
+                    moves.taken.insert(store.value.id);
+                }
             }
         }
-        if !store.rest.is_empty() {
-            moves.put_back.insert(store.stmt.id, (store.field.clone(), store.value.clone()));
+        let has_store = |s: &Stmt| stores.iter().any(|store| store.stmt.id == s.id);
+        let start = body.iter().position(|s| any_stmt(std::slice::from_ref(s), &has_store))?;
+        // Nothing can go wrong after the last statement.
+        if start + 1 < body.len() || !has_store(&body[start]) {
+            let stores = stores.iter().map(|store| GuardedStore {
+                stmt: store.stmt.id,
+                field: store.field.clone(),
+                saves: self.saves(&body[start..], store),
+            });
+            moves.guard = Some(Guard { start: body[start].id, param, stores: stores.collect() });
         }
         self.found.versions.insert(version, moves);
         Some(())
@@ -786,6 +1090,7 @@ impl<'a> Finder<'_, 'a> {
             || (to != from && to != Type::Optional(Box::new(from)))
             || rebound.is_some_and(|r| r.contains(var))
             || !matches!(rest.last().map(|s| &s.kind), Some(StmtKind::Return(Some(_))))
+            || any_stmt(rest, &|s| matches!(s.kind, StmtKind::Try { .. } | StmtKind::With { .. }))
         {
             return false;
         }
@@ -826,10 +1131,8 @@ impl<'a> Finder<'_, 'a> {
             let changes = match &s.kind {
                 StmtKind::Assign { target, .. } | StmtKind::AugAssign { target, .. } => assigns(target, &hits),
                 StmtKind::Delete(targets) => targets.iter().any(hits),
-                StmtKind::For { target: ForTarget::Name(n, _, _), .. } => n == var,
-                StmtKind::For { target: ForTarget::Tuple(items), .. } => items.iter().any(|(n, _, _)| n == var),
-                StmtKind::Try { .. } | StmtKind::With { .. } | StmtKind::Match { .. } => true,
-                _ => false,
+                StmtKind::With { ctx_expr, .. } => hits(ctx_expr) || binds(s, var),
+                _ => binds(s, var),
             };
             if changes || s.blocks().into_iter().any(|b| self.may_change(b, var, field, seen)) {
                 return true;
@@ -866,6 +1169,9 @@ impl<'a> Finder<'_, 'a> {
             CallKind::ClassInit(c) => format!("{}::__init__", c),
             CallKind::ClassMethod { class_name, method } if !typed.dyn_classes.contains(class_name) => {
                 format!("{}::{}", class_name, method)
+            }
+            CallKind::BuiltinMethod { method } => {
+                return receiver.is_some_and(|r| hits(r) && self.is_mutating(r, method));
             }
             CallKind::Builtin(_) | CallKind::ClassFieldInit(_) | CallKind::EnumVariant { .. } => return false,
             _ => return true,
@@ -922,9 +1228,14 @@ impl Codegen<'_> {
         self.version_moves()?.put_back.get(&s.id).cloned()
     }
 
-    /// If `s` stores a parameter that is read from the field after it, gives both.
-    pub fn stored(&self, s: &Stmt) -> Option<(String, Expr)> {
-        self.giving.everywhere.stored.get(&s.id).cloned()
+    /// The parameters that `s` stores and that are read from their fields after it.
+    pub fn stored(&self, s: &Stmt) -> Vec<(String, Expr)> {
+        self.giving.everywhere.stored.get(&s.id).cloned().unwrap_or_default()
+    }
+
+    /// How the version of `__init__` that is written gives its parameter back.
+    pub fn guard(&self) -> Option<Guard> {
+        self.version_moves()?.guard.clone()
     }
 
     fn version_moves(&self) -> Option<&Moves> {

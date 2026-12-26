@@ -44,6 +44,7 @@ pub struct Codegen<'a> {
     /// A variable that is still needed after an exception, so it isn't moved in a way that Rust
     /// can see.
     pub kept_var: Option<String>,
+    pub guarded: Option<giving::Guarded>,
     /// Parameters whose values were moved into fields, and the places of those fields.
     pub stored_params: HashMap<String, String>,
     /// The fields of `self` that methods read.
@@ -157,6 +158,7 @@ pub fn generate_with_mode(
         version: None,
         lent_raw: None,
         kept_var: None,
+        guarded: None,
         stored_params: HashMap::new(),
         self_reads: HashMap::new(),
         in_constant: false,

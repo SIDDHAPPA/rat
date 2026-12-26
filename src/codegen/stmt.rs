@@ -2,7 +2,7 @@ use crate::ast::*;
 use crate::check::changes::{field_path, is_inside};
 use crate::check::{AttrKind, ParamMode};
 use crate::codegen::expr::{literal_index, tuple_position};
-use crate::codegen::giving::is_init_key;
+use crate::codegen::giving::{Guard, Guarded};
 use crate::codegen::{Codegen, FnCtx, Frame};
 use crate::types::{escape_rust_ident, escape_rust_type_name, Type};
 
@@ -38,43 +38,109 @@ impl<'a> Codegen<'a> {
     }
 
     pub fn emit_block(&mut self, stmts: &[Stmt], ctx: &FnCtx) {
+        let mut stored = Vec::new();
         for (i, s) in stmts.iter().enumerate() {
+            if let Some(guard) = self.guard().filter(|g| g.start == s.id && self.guarded.is_none()) {
+                self.emit_guarded(&guard, &stmts[i..], ctx);
+                break;
+            }
+            self.emit_saves(s, ctx);
             self.emit_stmt(s, ctx);
-            let put_back = self.put_back(s);
-            // Giving a parameter back needs its own place, so find that first.
-            let place = put_back.as_ref().map(|(_, to)| {
-                self.lent_raw = Some(to.id);
-                let place = self.emit_mut_ref(to, ctx);
-                self.lent_raw = None;
-                place
-            });
-            if let Some((param, field)) = self.stored(s) {
+            if let Some(flag) = self.guarded.as_ref().and_then(|g| g.moved.get(&s.id)) {
+                self.line(&format!("{} = true;", flag));
+            }
+            for (param, field) in self.stored(s) {
                 let place = self.emit_place(&field, ctx);
-                self.stored_params.insert(param, place);
+                self.stored_params.insert(param.clone(), place);
+                stored.push(param);
             }
-            if let (Some((from, to)), Some(place)) = (put_back, place) {
-                self.emit_put_back(&from, &to, &place, &stmts[i + 1..], ctx);
-                return;
+            if let Some((from, to)) = self.put_back(s) {
+                self.emit_put_back(&from, &to, &stmts[i + 1..], ctx);
+                break;
             }
+        }
+        for param in stored {
+            self.stored_params.remove(&param);
         }
     }
 
-    /// Runs `rest`, and copies `from` to `to`, which is at `place`, if there is an exception.
-    fn emit_put_back(&mut self, from: &Expr, to: &Expr, place: &str, rest: &[Stmt], ctx: &FnCtx) {
+    /// A reference to the place `e` as it is declared, whatever is known about its value.
+    fn emit_raw_ref(&mut self, e: &Expr, ctx: &FnCtx) -> String {
+        self.lent_raw = Some(e.id);
+        let place = self.emit_mut_ref(e, ctx);
+        self.lent_raw = None;
+        place
+    }
+
+    /// Saves what `s` may change in a value that has to be given back after an exception.
+    fn emit_saves(&mut self, s: &Stmt, ctx: &FnCtx) {
+        let saves = self.guarded.as_ref().and_then(|g| g.saves.get(&s.id)).cloned();
+        for (flag, old, save, is_moved) in saves.unwrap_or_default() {
+            let place = self.emit_raw_ref(&save.place, ctx);
+            let value = if save.only_len {
+                format!("(*({})).len()", place)
+            } else if is_moved {
+                format!("std::mem::take({})", place)
+            } else {
+                format!("(*({})).clone()", place)
+            };
+            self.line(&format!("if {} && {}.is_none() {{ {} = Some({}); }}", flag, old, old, value));
+        }
+    }
+
+    /// Runs the statements of an `__init__` that is lent a parameter. After an exception, moves
+    /// the parameter back out of the object, which nobody gets.
+    fn emit_guarded(&mut self, guard: &Guard, stmts: &[Stmt], ctx: &FnCtx) {
+        let mut guarded = Guarded::default();
+        let mut undo = Vec::new();
+        for store in &guard.stores {
+            let flag = self.fresh_tmp();
+            self.line(&format!("let mut {} = false;", flag));
+            undo.push(format!("if {} {{", flag));
+            for save in &store.saves {
+                let old = self.fresh_tmp();
+                self.line(&format!("let mut {} = None;", old));
+                for (stmt, is_moved) in &save.at {
+                    let entry = (flag.clone(), old.clone(), save.clone(), *is_moved);
+                    guarded.saves.entry(*stmt).or_default().push(entry);
+                }
+                let place = self.emit_raw_ref(&save.place, ctx);
+                let restore = match save.only_len {
+                    true => format!("(*({})).truncate(__rat_v)", place),
+                    false => format!("*({}) = __rat_v", place),
+                };
+                undo.push(format!("    if let Some(__rat_v) = {} {{ {}; }}", old, restore));
+            }
+            let from = self.emit_raw_ref(&store.field, ctx);
+            let to = self.emit_raw_ref(&guard.param, ctx);
+            undo.push(format!("    *({}) = std::mem::take({});", to, from));
+            undo.push("}".to_string());
+            guarded.moved.insert(store.stmt, flag);
+        }
+        self.guarded = Some(guarded);
+        let result = self.emit_caught(stmts, ctx);
+        self.guarded = None;
+        self.emit_after_caught(&result, &undo);
+    }
+
+    /// Runs `stmts` in a closure that catches exceptions. Gives the name of the result.
+    fn emit_caught(&mut self, stmts: &[Stmt], ctx: &FnCtx) -> String {
         let result = self.fresh_tmp();
         let ret = self.rt(&ctx.ret_ty);
         self.line(&format!("let {} = rat_try(|| -> RatFlow<{}> {{", result, ret));
         self.indent += 1;
         self.frames.push(Frame::TryClosure);
         self.last_loc = ("", 0);
-        let var = field_path(from).and_then(|p| p.split('.').next().map(str::to_string));
-        self.kept_var = var;
-        self.emit_block(rest, ctx);
-        self.kept_var = None;
+        self.emit_block(stmts, ctx);
         self.frames.pop();
         self.line("RatFlow::Normal");
         self.indent -= 1;
         self.line("});");
+        result
+    }
+
+    /// Goes on after `emit_caught`. Runs `undo` if there was an exception, and raises it again.
+    fn emit_after_caught(&mut self, result: &str, undo: &[String]) {
         self.line(&format!("match {} {{", result));
         self.indent += 1;
         self.line("Ok(RatFlow::Normal) => {}");
@@ -85,25 +151,7 @@ impl<'a> Codegen<'a> {
         self.line("}");
         self.line("Ok(RatFlow::Raise(__rat_p)) | Err(__rat_p) => {");
         self.indent += 1;
-        self.lent_raw = Some(from.id);
-        let source = self.emit_mut_ref(from, ctx);
-        self.lent_raw = None;
-        // Nobody gets the object of an `__init__` that failed.
-        let is_dead = self.version.as_ref().is_some_and(|(key, _)| is_init_key(key));
-        let value = if is_dead {
-            format!("std::mem::take({})", source)
-        } else {
-            format!("(*({})).clone()", source)
-        };
-        if self.declared_type(from) == self.declared_type(to) {
-            self.line(&format!("let __rat_v = {};", value));
-            self.line(&format!("*({}) = __rat_v;", place));
-        } else {
-            let is_boxed = matches!(self.declared_type(to), Type::Class(_));
-            self.line(&format!("if let Some(__rat_v) = {} {{", value));
-            self.line(&format!("    *({}) = {}__rat_v;", place, if is_boxed { "*" } else { "" }));
-            self.line("}");
-        }
+        undo.iter().for_each(|l| self.line(l));
         self.line(&self.raise_payload("__rat_p"));
         self.indent -= 1;
         self.line("}");
@@ -111,6 +159,26 @@ impl<'a> Codegen<'a> {
         self.indent -= 1;
         self.line("}");
         self.last_loc = ("", 0);
+    }
+
+    /// Runs `rest`, and copies `from` to `to` if there is an exception.
+    fn emit_put_back(&mut self, from: &Expr, to: &Expr, rest: &[Stmt], ctx: &FnCtx) {
+        self.kept_var = field_path(from).and_then(|p| p.split('.').next().map(str::to_string));
+        let result = self.emit_caught(rest, ctx);
+        self.kept_var = None;
+        let source = self.emit_raw_ref(from, ctx);
+        let place = self.emit_raw_ref(to, ctx);
+        let undo = if self.declared_type(from) == self.declared_type(to) {
+            vec![format!("let __rat_v = (*({})).clone();", source), format!("*({}) = __rat_v;", place)]
+        } else {
+            let is_boxed = matches!(self.declared_type(to), Type::Class(_) | Type::GenericClass(_, _));
+            vec![
+                format!("if let Some(__rat_v) = (*({})).clone() {{", source),
+                format!("    *({}) = {}__rat_v;", place, if is_boxed { "*" } else { "" }),
+                "}".to_string(),
+            ]
+        };
+        self.emit_after_caught(&result, &undo);
     }
 
     pub fn emit_stmt(&mut self, stmt: &Stmt, ctx: &FnCtx) {
@@ -862,6 +930,21 @@ impl<'a> Codegen<'a> {
         self.line("}");
     }
 
+    /// Is `e` a variable or field that can be looked at without a copy?
+    fn is_plain_place(&self, e: &Expr) -> bool {
+        let is_known = !self.typed.narrowed_class.contains_key(&e.id) && !self.typed.fn_values.contains_key(&e.id);
+        is_known
+            && !self.gives_unboxed(e)
+            && match &e.kind {
+                ExprKind::Name(n) => n != "self",
+                ExprKind::Attr { value, .. } => {
+                    matches!(self.typed.attr_info.get(&e.id), Some(AttrKind::Field))
+                        && (matches!(&value.kind, ExprKind::Name(n) if n == "self") || self.is_plain_place(value))
+                }
+                _ => false,
+            }
+    }
+
     fn emit_match(&mut self, subject: &Expr, arms: &[MatchArm], ctx: &FnCtx) {
         let subj_ty = self
             .typed
@@ -871,14 +954,27 @@ impl<'a> Codegen<'a> {
             .unwrap_or(Type::Unknown);
         let subj_tmp = self.fresh_tmp();
         let matched_flag = self.fresh_tmp();
-        let sv = self.emit_expr_val(subject, ctx);
-        self.line(&format!("let {} = {};", subj_tmp, sv));
+        // A variable or field is looked at where it is. Only one arm runs, so none can change what
+        // another one looks at.
+        let is_plain = |g: &Expr| {
+            let mut calls = false;
+            g.walk(&mut |e| calls |= matches!(e.kind, ExprKind::Call { .. }));
+            !calls
+        };
+        let is_place = self.is_plain_place(subject) && arms.iter().filter_map(|a| a.guard.as_ref()).all(is_plain);
+        let subj_ref = if is_place {
+            format!("&({})", self.emit_place(subject, ctx))
+        } else {
+            let sv = self.emit_expr_val(subject, ctx);
+            self.line(&format!("let {} = {};", subj_tmp, sv));
+            format!("&{}", subj_tmp)
+        };
         self.line(&format!("let mut {} = false;", matched_flag));
         for arm in arms {
             self.line(&format!("if !{} {{", matched_flag));
             self.indent += 1;
             let mut bindings: Vec<(String, String)> = Vec::new();
-            let cond = self.emit_pat_cond(&arm.pattern, &format!("&{}", subj_tmp), &subj_ty, &mut bindings);
+            let cond = self.emit_pat_cond(&arm.pattern, &subj_ref, &subj_ty, &mut bindings);
             self.line(&format!("if {} {{", cond));
             self.indent += 1;
             for (vname, expr_str) in bindings {

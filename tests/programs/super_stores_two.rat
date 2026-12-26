@@ -1,0 +1,19 @@
+# A child class reads two lists again after `super().__init__` stored both.
+class Base:
+    a: list[int]
+    b: list[int]
+
+    def __init__(self, a: list[int], b: list[int]):
+        self.a = a
+        self.b = b
+
+
+class Child(Base):
+    n: int
+
+    def __init__(self, a: list[int], b: list[int]):
+        super().__init__(a, b)
+        self.n = len(a) * 10 + len(b)
+
+
+print(Child([1, 2], [3]))

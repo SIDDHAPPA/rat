@@ -1,0 +1,101 @@
+# Generic classes give back what they were lent too.
+class Box[T]:
+    val: T
+    next: Box[T] | None
+    size: int
+    extra: list[T]
+    maybe: T | None
+
+    def __init__(self, val: T, next: Box[T] | None, extra: list[T], maybe: T | None):
+        self.extra = extra
+        self.maybe = maybe
+        self.extra.append(val)
+        self.next = next
+        self.size = 1 if next is None else next.size + 1
+        if self.size == 3:
+            raise ValueError("three")
+        self.val = val
+        if len(extra) > 4 and self.next is not None:
+            self.next.val = val
+            raise ValueError("long")
+
+
+class Pair[K, V]:
+    key: K
+    val: V
+    left: Pair[K, V] | None = None
+    right: Pair[K, V] | None = None
+
+    def __init__(self, key: K, val: V, left: Pair[K, V] | None):
+        try:
+            self.left = left
+            self.key = key
+        finally:
+            self.val = val
+        if left is not None:
+            raise ValueError(f"left {left.val}")
+
+
+class Item:
+    n: int
+    more: list[int] = []
+
+
+def add[T](node: Box[T] | None, v: T) -> Box[T]:
+    if node is None:
+        return Box(v, None, [], None)
+    node.next = add(node.next, v)
+    node.size += 1
+    return node
+
+
+def rotate[K, V](p: Pair[K, V]) -> Pair[K, V]:
+    if p.left is None:
+        return p
+    q = p.left
+    p.left = q.right
+    q.right = p
+    return q
+
+
+class Holder:
+    head: Box[int] | None = None
+    words: Box[str] | None = None
+    items: Box[Item] | None = None
+    pair: Pair[str, Item] | None = None
+
+    def push(self, v: int):
+        self.head = Box(v, self.head, [v, v], v)
+        self.words = Box(str(v), self.words, ["a"] * v, None)
+
+    def push_item(self, v: int):
+        self.items = Box(Item(v), self.items, [Item(1, [v])] * v, Item(3))
+
+    def push_pair(self, v: int):
+        self.pair = Pair("k", Item(v), self.pair)
+
+
+h = Holder()
+for i in range(7):
+    try:
+        h.push(i)
+    except ValueError as e:
+        print("error:", e)
+    try:
+        h.push_item(i)
+    except ValueError as e:
+        print("error:", e)
+    try:
+        h.push_pair(i)
+        if h.pair is not None:
+            h.pair = rotate(h.pair)
+    except ValueError as e:
+        print("error:", e)
+    try:
+        h.head = add(h.head, i)
+        h.items = add(h.items, Item(i))
+    except ValueError as e:
+        print("error:", e)
+    print(h)
+    if i == 3:
+        h = Holder()

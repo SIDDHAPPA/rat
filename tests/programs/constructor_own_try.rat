@@ -1,0 +1,410 @@
+# Constructors that change, or may not store, what they are given, and then fail.
+class Res:
+    log: list[str]
+
+    def __enter__(self) -> int:
+        return 3
+
+    def __exit__(self):
+        print("exit")
+
+
+class Own:
+    val: int = 8
+    next: Own | None = None
+    head: Own | None
+    n: int
+
+    def __init__(self, head: Own | None, k: int):
+        self.n = 0
+        try:
+            self.head = head
+            self.n = 10 // k
+        except ZeroDivisionError:
+            print("own error")
+            self.n = -1
+        with Res([]) as r:
+            self.n += r
+            if k == 3:
+                raise ValueError("in with")
+        match k:
+            case 4:
+                raise ValueError("in match")
+            case 5:
+                self.n = 50
+            case _:
+                pass
+        if k == 6:
+            self.head = None
+            raise ValueError("emptied")
+
+    def bump(self) -> int:
+        self.val += 1000
+        return self.val
+
+
+class Looks:
+    val: int = 8
+    next: Looks | None = None
+    head: Looks | None
+    n: int
+
+    def __init__(self, head: Looks | None, k: int):
+        self.head = head
+        match head:
+            case None:
+                self.n = 0
+            case Looks(val=v, next=None):
+                self.n = v
+            case Looks(val=v):
+                self.n = -v
+            case _:
+                self.n = -1
+        try:
+            self.n += 0 if head is None else head.val
+            self.n //= k
+        finally:
+            self.n += 1
+        if k == 2 and self.head is not None:
+            self.head.val = 77
+            self.head.next = Looks(None, 100)
+            self.head.val += 1
+            raise ValueError(f"changed {self.head}")
+        if k == 3 and self.head is not None and self.head.bump() > 0:
+            raise ValueError(f"bumped {self.head.val}")
+        if k == 4:
+            self.head = Looks(self.head, 100)
+            raise ValueError("longer")
+        while k == 5 and self.head is not None:
+            self.head = self.head.next
+        if k == 5:
+            raise ValueError(f"shorter {self.head}")
+        self.change(k)
+        if k == 7:
+            raise ValueError("after change")
+
+    def change(self, k: int):
+        if k == 6 and self.head is not None:
+            self.head.val = -6
+            raise ValueError("in change")
+        if k == 7 and self.head is not None:
+            self.head.next = None
+
+    def bump(self) -> int:
+        self.val += 1000
+        return self.val
+
+
+class Maybe:
+    val: int = 8
+    next: Maybe | None = None
+    head: Maybe | None = None
+    other: Maybe | None = None
+
+    def __init__(self, head: Maybe | None, k: int):
+        if k == 1:
+            raise ValueError("before")
+        if head is not None:
+            self.head = head
+        if k == 2:
+            raise ValueError("maybe")
+        if k < 100:
+            self.other = Maybe(None, 100)
+        if self.head is not None and k == 3:
+            self.head.next = self.other
+            raise ValueError("joined")
+
+    def bump(self) -> int:
+        self.val += 1000
+        return self.val
+
+
+class Side:
+    val: int = 8
+    next: Side | None = None
+    left: Side | None = None
+    right: Side | None = None
+
+    def __init__(self, head: Side | None, k: int):
+        if k % 2 == 0:
+            self.left = head
+            if k == 4 and self.left is not None:
+                self.left.val = 4
+        else:
+            self.right = head
+        if 3 <= k < 100:
+            raise ValueError(f"{self.left} {self.right}")
+
+    def bump(self) -> int:
+        self.val += 1000
+        return self.val
+
+
+class Early:
+    val: int = 8
+    next: Early | None = None
+    head: Early | None = None
+
+    def __init__(self, head: Early | None, k: int):
+        for i in range(k):
+            if i == 2:
+                return
+        try:
+            self.head = head
+            if k == 1:
+                return
+        finally:
+            self.check(k)
+
+    def check(self, k: int):
+        if k == 0:
+            raise ValueError("finally")
+
+    def bump(self) -> int:
+        self.val += 1000
+        return self.val
+
+
+class Base:
+    val: int = 8
+    head: Base | None
+    tag: str
+
+    def __init__(self, head: Base | None, k: int):
+        self.head = head
+        self.tag = str(k)
+        if k == 1:
+            raise ValueError("base")
+
+
+class Child(Base):
+    size: int
+
+    def __init__(self, head: Base | None, k: int):
+        try:
+            super().__init__(head, k)
+        finally:
+            print("child")
+        if self.head is not None:
+            self.head.val = 1
+        self.size = 6 // (k - 2)
+
+
+class Lists:
+    xs: list[int]
+    d: dict[str, int]
+    s: str
+    grid: list[list[int]]
+
+    def __init__(self, xs: list[int], d: dict[str, int], s: str, grid: list[list[int]], k: int):
+        self.xs = xs
+        self.d = d
+        self.s = s
+        self.grid = grid
+        for i in range(3):
+            self.xs.append(i)
+            self.d[str(i)] = k
+            self.s += str(i)
+            self.grid.append([i])
+            if k == i:
+                raise ValueError(f"{self.xs} {self.d} {self.s} {self.grid}")
+        self.xs += [7, 8]
+        self.grid[0].append(9)
+        self.grid[0][0] = 5
+        if k == 3:
+            raise ValueError(f"{self.xs} {self.grid}")
+        self.xs.sort(reverse=True)
+        self.xs.pop()
+        del self.d["1"]
+        self.xs.extend([k])
+        if k == 4:
+            raise ValueError(f"{self.xs} {self.d}")
+
+
+class InOwn:
+    it: Own | None = None
+
+    def go(self, k: int):
+        self.it = Own(self.it, k)
+
+    def twice(self, k: int):
+        self.it = Own(Own(self.it, 100), k)
+
+
+class InLooks:
+    it: Looks | None = None
+
+    def go(self, k: int):
+        self.it = Looks(self.it, k)
+
+    def twice(self, k: int):
+        self.it = Looks(Looks(self.it, 100), k)
+
+
+class InMaybe:
+    it: Maybe | None = None
+
+    def go(self, k: int):
+        self.it = Maybe(self.it, k)
+
+    def twice(self, k: int):
+        self.it = Maybe(Maybe(self.it, 100), k)
+
+
+class InSide:
+    it: Side | None = None
+
+    def go(self, k: int):
+        self.it = Side(self.it, k)
+
+    def twice(self, k: int):
+        self.it = Side(Side(self.it, 100), k)
+
+
+class InEarly:
+    it: Early | None = None
+
+    def go(self, k: int):
+        self.it = Early(self.it, k)
+
+    def twice(self, k: int):
+        self.it = Early(Early(self.it, 100), k)
+
+
+class InBase:
+    it: Base | None = None
+
+    def go(self, k: int):
+        self.it = Base(self.it, k)
+
+    def twice(self, k: int):
+        self.it = Base(Base(self.it, 100), k)
+
+
+class InChild:
+    it: Base | None = None
+
+    def go(self, k: int):
+        self.it = Child(self.it, k)
+
+
+print("== Own")
+for n in range(4):
+    for k in range(9):
+        h_own = InOwn()
+        for i in range(n):
+            h_own.go(100 + i)
+        try:
+            h_own.go(k)
+            print(k, "ok")
+        except (ValueError, ZeroDivisionError) as e:
+            print(k, "error:", e)
+        print(h_own)
+        try:
+            h_own.twice(k)
+            print(k, "twice")
+        except (ValueError, ZeroDivisionError) as e:
+            print(k, "error:", e)
+        print(h_own)
+print("== Looks")
+for n in range(4):
+    for k in range(9):
+        h_looks = InLooks()
+        for i in range(n):
+            h_looks.go(100 + i)
+        try:
+            h_looks.go(k)
+            print(k, "ok")
+        except (ValueError, ZeroDivisionError) as e:
+            print(k, "error:", e)
+        print(h_looks)
+        try:
+            h_looks.twice(k)
+            print(k, "twice")
+        except (ValueError, ZeroDivisionError) as e:
+            print(k, "error:", e)
+        print(h_looks)
+print("== Maybe")
+for n in range(4):
+    for k in range(9):
+        h_maybe = InMaybe()
+        for i in range(n):
+            h_maybe.go(100 + i)
+        try:
+            h_maybe.go(k)
+            print(k, "ok")
+        except (ValueError, ZeroDivisionError) as e:
+            print(k, "error:", e)
+        print(h_maybe)
+        try:
+            h_maybe.twice(k)
+            print(k, "twice")
+        except (ValueError, ZeroDivisionError) as e:
+            print(k, "error:", e)
+        print(h_maybe)
+print("== Side")
+for n in range(4):
+    for k in range(9):
+        h_side = InSide()
+        for i in range(n):
+            h_side.go(100 + i)
+        try:
+            h_side.go(k)
+            print(k, "ok")
+        except (ValueError, ZeroDivisionError) as e:
+            print(k, "error:", e)
+        print(h_side)
+        try:
+            h_side.twice(k)
+            print(k, "twice")
+        except (ValueError, ZeroDivisionError) as e:
+            print(k, "error:", e)
+        print(h_side)
+print("== Early")
+for n in range(4):
+    for k in range(9):
+        h_early = InEarly()
+        for i in range(n):
+            h_early.go(100 + i)
+        try:
+            h_early.go(k)
+            print(k, "ok")
+        except (ValueError, ZeroDivisionError) as e:
+            print(k, "error:", e)
+        print(h_early)
+        try:
+            h_early.twice(k)
+            print(k, "twice")
+        except (ValueError, ZeroDivisionError) as e:
+            print(k, "error:", e)
+        print(h_early)
+print("== Base")
+for n in range(4):
+    for k in range(9):
+        h_base = InBase()
+        for i in range(n):
+            h_base.go(100 + i)
+        try:
+            h_base.go(k)
+            print(k, "ok")
+        except (ValueError, ZeroDivisionError) as e:
+            print(k, "error:", e)
+        print(h_base)
+        try:
+            h_base.twice(k)
+            print(k, "twice")
+        except (ValueError, ZeroDivisionError) as e:
+            print(k, "error:", e)
+        print(h_base)
+print("== Child")
+for n in range(4):
+    for k in range(9):
+        h_child = InChild()
+        for i in range(n):
+            h_child.go(100 + i)
+        try:
+            h_child.go(k)
+            print(k, "ok")
+        except (ValueError, ZeroDivisionError) as e:
+            print(k, "error:", e)
+        print(h_child)

@@ -1,0 +1,95 @@
+# Fast only if constructors copy nothing, whatever `__init__` does with the value.
+class Own:
+    val: int
+    next: Own | None = None
+    size: int = 1
+
+    def __init__(self, val: int, next: Own | None):
+        self.val = val
+        try:
+            self.next = next
+            self.size = 10 // val
+        except ZeroDivisionError:
+            self.size = 0
+        match self.next:
+            case None:
+                self.size = 1
+            case Own(size=s):
+                self.size = s + 1
+            case _:
+                pass
+        if val % 4 == 3:
+            raise ValueError("own")
+
+
+class Changed:
+    val: int
+    next: Changed | None
+
+    def __init__(self, val: int, next: Changed | None):
+        self.val = val
+        self.next = next
+        if self.next is not None:
+            self.next.val += 1
+        if val % 4 == 3:
+            raise ValueError("changed")
+
+
+class Box[T]:
+    val: T
+    next: Box[T] | None
+    size: int
+
+    def __init__(self, val: T, next: Box[T] | None, fail: bool):
+        self.next = next
+        self.size = 1 if next is None else next.size + 1
+        if fail:
+            raise ValueError("box")
+        self.val = val
+
+
+class Items:
+    xs: list[int]
+    n: int
+
+    def __init__(self, xs: list[int], x: int):
+        self.xs = xs
+        self.xs.append(x)
+        self.n = len(self.xs)
+        if x % 4 == 3:
+            raise ValueError("items")
+
+
+class Lists:
+    own: Own | None = None
+    changed: Changed | None = None
+    box: Box[int] | None = None
+
+
+def run(n: int, kind: int):
+    lists = Lists()
+    items = Items([], 0)
+    errors = 0
+    for i in range(n):
+        try:
+            if kind == 0:
+                lists.own = Own(i, lists.own)
+            elif kind == 1:
+                lists.changed = Changed(i, lists.changed)
+            elif kind == 2:
+                lists.box = Box(i, lists.box, i % 4 == 3)
+            else:
+                items = Items(items.xs, i)
+        except ValueError:
+            errors += 1
+    if lists.own is not None:
+        print("own", lists.own.size, errors)
+    if lists.changed is not None:
+        print("changed", lists.changed.val, errors)
+    if lists.box is not None:
+        print("box", lists.box.size, errors)
+    print(kind, items.n, errors)
+
+
+for kind in range(4):
+    run(20000, kind)

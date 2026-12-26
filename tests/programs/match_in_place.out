@@ -1,0 +1,12 @@
+(3, [1]) [1] (1, []) (1, [1, 8]) (4, [1])
+0 W(t=T(v=1, l=None, r=None, tag=None), n=0) 1
+1 W(t=T(v=1, l=T(v=5, l=None, r=None, tag=None), r=None, tag=None), n=1) 6
+2 W(t=T(v=2, l=None, r=None, tag=None), n=2) 2
+4 W(t=None, n=4) 0
+0 W(t=T(v=1, l=None, r=None, tag=None), n=4) 1
+5 W(t=T(v=1, l=T(v=5, l=None, r=None, tag=None), r=None, tag=None), n=5) 6
+T(v=2, l=None, r=None, tag='none')
+T(v=1, l=None, r=None, tag='noney!')
+T(v=2, l=None, r=None, tag='noney!!')
+T(v=1, l=None, r=None, tag='noney!!y!')
+T(v=2, l=None, r=None, tag='noney!!y!!')

@@ -1,7 +1,7 @@
 use crate::ast::*;
 use crate::check::is_read_only_method;
 use crate::check::builtins::is_mutating_builtin_method;
-use crate::check::{CallKind, ParamMode, Typed};
+use crate::check::{CallInfo, CallKind, FuncSig, ParamMode, Typed};
 use crate::types::Type;
 use std::collections::{HashMap, HashSet};
 
@@ -90,34 +90,7 @@ pub fn analyze_modes(program: &Program, typed: &mut Typed) {
             }
 
             // `self.next = next` in `__init__` keeps the value, so a new one needn't be copied.
-            // So does `super().__init__(next)`.
-            let is_name = |e: &Expr, name: &str| matches!(&e.kind, ExprKind::Name(n) if n == name);
-            let is_kept = |name: &str| {
-                is_init(&fdef.name)
-                    && fdef.body.iter().any(|s| match &s.kind {
-                        StmtKind::Expr(Expr { id, kind: ExprKind::Call { args, .. }, .. }) => {
-                            let Some(info) = typed.call_info.get(id) else {
-                                return false;
-                            };
-                            let CallKind::ClassMethod { class_name, method } = &info.kind else {
-                                return false;
-                            };
-                            let callee = snapshot_sigs.get(&format!("{}::{}", class_name, method));
-                            is_init(method)
-                                && callee.is_some_and(|c| {
-                                    c.param_modes.iter().zip(&info.arg_map).any(|(mode, ai)| {
-                                        *mode == ParamMode::Owned
-                                            && ai.is_some_and(|ai| is_name(&args[ai].value, name))
-                                    })
-                                })
-                        }
-                        StmtKind::Assign { target, value, .. } => {
-                            matches!(target.kind, ExprKind::Attr { .. })
-                                && is_name(value, name)
-                        }
-                        _ => false,
-                    })
-            };
+            let is_kept = |name: &str| is_init(&fdef.name) && keeps(&fdef.body, name, &typed.call_info, &snapshot_sigs);
             for (i, p) in sig.params.iter().enumerate() {
                 if p.ty.is_copy() {
                     continue;
@@ -283,6 +256,44 @@ pub fn is_init(method: &str) -> bool {
     method == "__init__" || method.starts_with("__rat_super_") && method.ends_with("___init__")
 }
 
+/// Does `__init__` store its parameter `name`, whatever else happens? `super().__init__(name)`
+/// may do it too.
+fn keeps(stmts: &[Stmt], name: &str, calls: &HashMap<NodeId, CallInfo>, sigs: &HashMap<String, FuncSig>) -> bool {
+    let is_name = |e: &Expr| matches!(&e.kind, ExprKind::Name(n) if n == name);
+    // None has nothing to store.
+    let is_none_test = |e: &Expr| {
+        is_name(e)
+            || matches!(&e.kind, ExprKind::Compare { left, ops }
+                if is_name(left) && matches!(ops.as_slice(), [(CmpOp::IsNot, e)] if e.kind == ExprKind::None))
+    };
+    let keeps = |b: &[Stmt]| keeps(b, name, calls, sigs);
+    stmts.iter().any(|s| match &s.kind {
+        StmtKind::Expr(Expr { id, kind: ExprKind::Call { args, .. }, .. }) => {
+            let Some(info) = calls.get(id) else {
+                return false;
+            };
+            let CallKind::ClassMethod { class_name, method } = &info.kind else {
+                return false;
+            };
+            let callee = sigs.get(&format!("{}::{}", class_name, method));
+            is_init(method)
+                && callee.is_some_and(|c| {
+                    c.param_modes.iter().zip(&info.arg_map).any(|(mode, ai)| {
+                        *mode == ParamMode::Owned && ai.is_some_and(|ai| is_name(&args[ai].value))
+                    })
+                })
+        }
+        StmtKind::Assign { target, value, .. } => matches!(target.kind, ExprKind::Attr { .. }) && is_name(value),
+        StmtKind::If { branches, else_body: None } => {
+            branches.len() == 1 && is_none_test(&branches[0].0) && keeps(&branches[0].1)
+        }
+        StmtKind::If { .. } | StmtKind::Match { .. } => s.blocks().into_iter().all(keeps),
+        StmtKind::Try { body, else_body, .. } => keeps(body) || else_body.as_deref().is_some_and(keeps),
+        StmtKind::With { body, .. } => keeps(body),
+        _ => false,
+    })
+}
+
 fn merge_mode(a: ParamMode, b: ParamMode) -> ParamMode {
     use ParamMode::*;
     match (a, b) {
@@ -292,7 +303,7 @@ fn merge_mode(a: ParamMode, b: ParamMode) -> ParamMode {
     }
 }
 
-fn collect_pat_rebound(pat: &Pattern, out: &mut HashSet<String>) {
+pub fn collect_pat_rebound(pat: &Pattern, out: &mut HashSet<String>) {
     match &pat.kind {
         PatternKind::Bind(n) => {
             out.insert(n.clone());

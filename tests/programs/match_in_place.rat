@@ -1,0 +1,85 @@
+# `match` looks at a variable or field where it is.
+class T:
+    v: int
+    l: T | None = None
+    r: T | None = None
+    tag: str | None = None
+
+
+class W:
+    t: T | None = None
+    n: int = 0
+
+    def go(self) -> int:
+        match self.t:
+            case None:
+                self.t = T(1)
+                return 0
+            case T(v=1, l=None):
+                if self.t is not None:
+                    self.t.l = T(5)
+                self.n += 1
+            case T(v=v, l=l) if v > 1 and l is None:
+                self.t = None
+                self.n += v
+            case t:
+                self.t = T(2)
+                self.n += 0 if t is None else t.v
+        return self.n
+
+
+def total(t: T | None) -> int:
+    match t:
+        case None:
+            return 0
+        case T(v=v, l=l, r=r):
+            return v + total(l) + total(r)
+        case _:
+            return -1
+
+
+def swap(t: T):
+    match t:
+        case T(v=1):
+            t.v = 2
+        case T(v=2, tag=s):
+            t.v = 1
+            t.tag = "x" if s is None else s + "y"
+        case _:
+            t.v = 1
+    match t.tag:
+        case None:
+            t.tag = "none"
+        case "none":
+            t.tag = None
+        case s:
+            t.tag = f"{s}!"
+
+
+def swap_var(x: int | None, ys: list[int]) -> str:
+    match x:
+        case None:
+            x = 3
+        case 3:
+            x = None
+        case y if y is not None and ys[0] == y:
+            ys.append(8)
+        case _:
+            x = 4
+    pair = (x, ys)
+    match pair:
+        case (None, zs):
+            pair = (1, [])
+            return f"{zs} {pair}"
+        case _:
+            return str(pair)
+
+
+print(swap_var(None, [1]), swap_var(3, [1]), swap_var(1, [1]), swap_var(9, [1]))
+w = W()
+for i in range(6):
+    print(w.go(), w, total(w.t))
+t = T(1)
+for i in range(5):
+    swap(t)
+    print(t)

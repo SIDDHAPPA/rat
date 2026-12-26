@@ -482,6 +482,24 @@ impl<'a> Codegen<'a> {
         matches!(**d, Type::Param(_)) && matches!(**a, Type::Class(_) | Type::GenericClass(_, _))
     }
 
+    /// Does a place of type `actual` hold just what generic code expects for `declared`?
+    pub fn fits(declared: &Type, actual: &Type) -> bool {
+        let all = |d: &[Type], a: &[Type]| d.len() == a.len() && d.iter().zip(a).all(|(d, a)| Self::fits(d, a));
+        match (declared, actual) {
+            _ if declared == actual => true,
+            // Generic code holds `T | None` without a box.
+            (Type::Optional(d), Type::Optional(a)) => !matches!(**d, Type::Param(_)) && Self::fits(d, a),
+            (Type::Param(_), a) => !matches!(a, Type::Unknown),
+            (Type::List(d), Type::List(a)) | (Type::Set(d), Type::Set(a)) => Self::fits(d, a),
+            (Type::Dict(dk, dv), Type::Dict(ak, av)) | (Type::HashDict(dk, dv), Type::HashDict(ak, av)) => {
+                Self::fits(dk, ak) && Self::fits(dv, av)
+            }
+            (Type::Tuple(d), Type::Tuple(a)) => all(d, a),
+            (Type::GenericClass(dn, d), Type::GenericClass(an, a)) => dn == an && all(d, a),
+            _ => false,
+        }
+    }
+
     /// The type of the field `expr` as its generic class declares it.
     fn declared_field(&self, expr: &Expr) -> Option<&Type> {
         let ExprKind::Attr { value, name } = &expr.kind else {
@@ -2006,7 +2024,7 @@ impl<'a> Codegen<'a> {
             CallKind::ClassInit(class) => format!("{}::__init__", class),
             _ => return None,
         };
-        (self.declared_type(arg) == self.typed.func_sigs[&key].params[param].ty).then_some(arg.id)
+        Self::fits(&self.typed.func_sigs[&key].params[param].ty, &self.declared_type(arg)).then_some(arg.id)
     }
 
     #[allow(clippy::too_many_arguments)]
