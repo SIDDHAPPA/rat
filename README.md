@@ -62,6 +62,8 @@ rat run examples/hello.rat          # compile (cached) and run
 rat build examples/fib.rat -o fib   # build a standalone native binary
 rat emit examples/classes.rat       # inspect the generated Rust code
 rat check examples/primes.rat       # type-check without compiling
+rat test                            # run `def test_*()` functions in test_*.rat / *_test.rat files
+rat fmt --check examples            # check formatting (drop --check to rewrite files)
 rat lsp                             # start the built-in LSP server over stdio
 rat --version
 rat help
@@ -76,20 +78,24 @@ Recursive `fib(35)` (`examples/fib.rat`), measured on this machine with `/usr/bi
 | **Rat** (`rustc -O -C overflow-checks=on`) | `9227465` | `0.02s` | `0.02s` |
 | **Python 3.14.8** | `9227465` | `0.50s` | `0.49s` |
 
-## Language Tour (Milestones 1–3)
+## Language Tour
 
-- **Types:** `int` (`i64`), `float` (`f64`), `bool`, `str`, `None`, `T | None` / `Optional[T]`, `list[T]`, `dict[K, V]` (sorted keys), `tuple[A, B, ...]`, `Task[T]`, `Mutex[T]`, classes, protocols (`List`/`Dict`/`Tuple` aliases accepted).
-- **Control flow:** `if`/`elif`/`else`, `while`, `for`, `break`, `continue`, `pass`, `return`.
+- **Types:** `int` (`i64`), `float` (`f64`), `bool`, `str`, `None`, `T | None` / `Optional[T]`, `list[T]`, `dict[K, V]` (sorted keys), `set[T]`, `tuple[A, B, ...]`, `Callable[[A], R]`, `File`, `Task[T]`, `Mutex[T]`, classes, protocols (`List`/`Dict`/`Tuple` aliases accepted).
+- **Control flow:** `if`/`elif`/`else`, `while`, `for`, `break`, `continue`, `pass`, `return`, `del`, `with`, and `match`/`case`.
 - **Functions:** inferred return types, default parameter values, keyword arguments, automatic `&T`/`&mut T`/owned parameter inference, **move inference** (eliding unnecessary `.clone()` calls on last-use values), and **generic functions** (`def largest[T](xs: list[T]) -> T:`).
+- **Enums & pattern matching:** algebraic enums whose variants carry data, and exhaustive `match`/`case` with guards, `|` alternatives, and tuple, class and variant patterns.
+- **Closures:** functions are values (`Callable`), plus `lambda`, `map` and `filter`. Lambda parameter types come from the context, or can be annotated: `lambda (x: int): x + 1`.
+- **Files & system:** `with` context managers (`__enter__`/`__exit__`), `open`, and the `os` and `sys` modules.
 - **Classes, inheritance, protocols & generics:** typed fields with optional defaults, positional/keyword construction, `__init__`, `__str__`, inferred `&self` vs `&mut self`, single inheritance (`class Dog(Animal):`), `super()`, dynamic dispatch across polymorphic lists, `isinstance(x, ClassName)`, structural **protocols** (`class Drawable(Protocol):`), bounded type parameters (`[T: Drawable]`), **generic classes** (`class Box[T]:`), and **generic methods** (`def map_to[U](self, ...) -> U:`).
-- **Concurrency:** OS threads via `spawn(fn, args...)` returning `Task[T]`, shared mutable state via `Mutex[T]` (`.get()` / `.set()`), `sleep_ms(ms)`, and `async def` / `await` / `gather(tasks)`.
+- **Concurrency:** OS threads via `spawn(fn, args...)` returning `Task[T]`, shared mutable state via `Mutex[T]` (`.get()` / `.set()`, and `with m:` to hold the lock), `sleep_ms(ms)` (lets other gathered tasks run when used in `async def`), and `async def` / `await` / `gather(tasks)`.
 - **Rust interop & Cargo integration:** import Rust stdlib or crate items directly with `use std::cmp::max as rust_max`, declare Cargo crate dependencies with `use mycrate = "1.0"` or `use mycrate = { path = "../mycrate" }` (or in `rat.toml` under `[dependencies]`), and bind typed callables via `extern def name(p: T) -> R [= "rust::path"]`.
-- **Built-in LSP server:** `rat lsp` provides zero-dependency stdio LSP support with live diagnostics (`publishDiagnostics`), `hover`, go-to-`definition` (including cross-module jumps), and `documentSymbol`.
+- **Built-in LSP server:** `rat lsp` provides zero-dependency stdio LSP support with live diagnostics (`publishDiagnostics`), `hover`, go-to-`definition` (including cross-module jumps), `documentSymbol`, completion and inlay type hints.
+- **Tooling:** `rat test` runs `test_*` functions (sync or `async`, without parameters) and `rat fmt` formats source files.
 - **Optional & `None` narrowing:** recursive classes (`next: Node | None = None` lowered to `Option<Box<Node>>`), `is None` / `is not None`, flow-sensitive narrowing through `if`/`elif`/`while`/`and`/`or`/early-exit guards, and `dict.get(k)` returning `V | None`.
-- **Exceptions:** `try`/`except`/`else`/`finally`, `except (A, B) as e:`, bare `except:`, `raise`, bare re-`raise`, `assert`, and user exception subclasses (`class AppError(Exception): pass`). Built-in runtime errors (`IndexError`, `KeyError`, `ValueError`, `ZeroDivisionError`, `OverflowError`, `AssertionError`) are catchable and report exact `.rat` file and line numbers.
+- **Exceptions:** `try`/`except`/`else`/`finally`, `except (A, B) as e:`, bare `except:`, `raise`, bare re-`raise`, `assert`, and user exception subclasses (`class AppError(Exception): pass`). Built-in runtime errors (`IndexError`, `KeyError`, `ValueError`, `ZeroDivisionError`, `OverflowError`, `RecursionError`, `AssertionError`) are catchable and report exact `.rat` file and line numbers.
 - **Modules:** multi-file local imports (`import geometry as geo`, `from geometry import add`, dotted paths for subdirectories) with exact multi-file error spans.
-- **Expressions:** f-strings (`{expr}`, `{x:.2f}`, `{x:>10}`, `{x:<5}`, `{x:^7}`, `{{ }}`), slicing (`a[i:j:k]`), negative indexing, list comprehensions, tuple unpacking/swap (`a, b = b, a`), chained comparisons, right-associative `**`.
-- **Builtins & math:** `print`, `len`, `range`, `str`, `int`, `float`, `bool`, `abs`, `min`, `max`, `sum`, `sorted`, `reversed`, `enumerate`, `zip`, `input`, `list`, `round`, `isinstance`, `spawn`, `gather`, `sleep_ms`, `Mutex`; common `list`/`str`/`dict` methods; `math` module (`sqrt`, `floor`, `ceil`, `sin`, `cos`, `tan`, `log`, `exp`, `pow`, `pi`, `e`, `inf`).
+- **Expressions:** f-strings (`{expr}`, `{x:.2f}`, `{x:>10}`, `{x:<5}`, `{x:^7}`, `{{ }}`), slicing (`a[i:j:k]`), negative indexing, list and set comprehensions, tuple unpacking/swap (`a, b = b, a`), chained comparisons, right-associative `**`.
+- **Builtins & math:** `print`, `len`, `range`, `str`, `int`, `float`, `bool`, `abs`, `min`, `max`, `sum`, `sorted`, `reversed`, `enumerate`, `zip`, `input`, `list`, `set`, `map`, `filter`, `open`, `round`, `isinstance`, `spawn`, `gather`, `sleep_ms`, `Mutex`; common `list`/`str`/`dict`/`set` methods; `math` module (`sqrt`, `floor`, `ceil`, `sin`, `cos`, `tan`, `log`, `exp`, `pow`, `pi`, `e`, `inf`).
 
 ### Optional & Linked List
 ```python
@@ -158,6 +164,31 @@ worker.join()
 results = gather([fetch(1), fetch(2), fetch(3)])
 ```
 
+Hold a `Mutex` with `with` when a change takes more than one step. `m.set(m.get() + 1)` is already a single step.
+
+```python
+with shared:
+    n = shared.get()
+    if n < 100:
+        shared.set(n + 1)
+```
+
+### Enums, `match` & Closures
+```python
+class Shape(Enum):
+    Circle(radius: float)
+    Rect(w: float, h: float)
+
+def area(s: Shape) -> float:
+    match s:
+        case Shape.Circle(r):
+            return 3.14 * r * r
+        case Shape.Rect(w, h):
+            return w * h
+
+doubled = map(lambda x: x * 2, [1, 2, 3])
+```
+
 ### Direct Rust Imports
 ```python
 use std::cmp::max as rust_max
@@ -186,13 +217,14 @@ Uncaught exceptions print `RatError: Kind: message` followed by `  --> file:line
 
 - **Static types:** every variable keeps one type; function parameters (except `self`) need type annotations. Local variable types, non-empty list/dict literals, and non-recursive return types are inferred.
 - **Unions limited to `T | None`:** general unions (like `int | str`) are not supported yet.
-- **Value semantics:** assigning or passing a `list`, `str`, `dict`, or object makes an independent copy. The exception is a function parameter mutated in place, which updates the caller's value just like Python.
+- **Value semantics:** assigning or passing a `list`, `str`, `dict`, or object makes an independent copy. The exception is a function parameter mutated in place, which updates the caller's value just like Python, including when the function is called through a `Callable`. Passing one variable to two parameters that both modify it is a compile error.
+- **Lambdas capture copies:** a `lambda` copies the variables it uses when it is created, so later changes to them aren't seen, and modifying a captured variable is a compile error. Pass it as a parameter or share it with a `Mutex`.
 - **Single inheritance & invariant containers:** classes support single inheritance (no multiple inheritance or field redeclaration). A `Dog` works where `Animal` is expected, while `list[Dog]` is not a subtype of `list[Animal]`.
 - **Exceptions via unwinding:** `try`/`except`/`else`/`finally` uses Rust unwinding (`catch_unwind` / `resume_unwind`), giving zero cost on the non-error path and letting built-in runtime errors be caught. `return`/`break`/`continue` inside `finally` is not supported yet.
-- **Sorted dicts:** `dict` uses `BTreeMap`, so iteration order is sorted by key. Dict keys must be `int`, `str`, or `bool`.
+- **Sorted dicts:** `dict` uses `BTreeMap`, so iteration order is sorted by key. Sets are sorted too. Dict keys and set items must be `int`, `str`, `bool`, or tuples of these.
 - **Modules:** imported `.rat` files may only contain `def`, `class`, and `import` (no top-level script statements).
 - **Truthiness in conditions only:** `if`/`while`/`not` and `and`/`or` inside conditions support truthiness; `x = a or b` outside conditions requires `bool` operands.
-- **Not yet supported:** `with`, `lambda`, `yield`, `global`, `nonlocal`, `del`, `async` methods inside classes, `await` directly inside `try` in `async def`, generic protocols, inheritance with generic classes, and LSP autocompletion/formatting.
+- **Not yet supported:** `yield`, `global`, `nonlocal`, `async` methods inside classes, `await` directly inside `try` or `with` in `async def`, generic protocols, and inheritance with generic classes. `sleep_ms` inside a `try` or `with` block of an `async def` pauses the other gathered tasks too.
 
 ## Examples
 
@@ -215,7 +247,8 @@ Uncaught exceptions print `RatError: Kind: message` followed by `  --> file:line
 ## Roadmap
 
 - **Milestone 3 (Complete):** runtime error file:line tracebacks, static move inference, protocols & generic classes/methods, threads (`spawn`, `Mutex`) & `async`/`await`/`gather`, direct Rust imports (`use`, `extern def`, `rat.toml`) with Cargo integration, and a built-in zero-dependency LSP server (`rat lsp`).
-- **Milestone 4 (Ideas):** pattern matching (`match`/`case`), `with` context managers, closures/`lambda`, generators/`yield`, `async` methods, generic protocols, LSP completion/inlay hints, and package publishing.
+- **Milestone 4 (In progress):** algebraic enums and `match`/`case`, closures/`lambda`, sets, `del`, `with` and file I/O, `os`/`sys`, `rat test`, `rat fmt`, and LSP completion/inlay hints.
+- **Later (Ideas):** generators/`yield`, `async` methods, generic protocols, and package publishing.
 
 ## License
 

@@ -407,3 +407,143 @@ pub fn is_name_main_guard(expr: &Expr) -> bool {
     }
     false
 }
+
+impl Expr {
+    /// Direct sub-expressions, in evaluation order.
+    pub fn children(&self) -> Vec<&Expr> {
+        match &self.kind {
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Str(_)
+            | ExprKind::Bool(_)
+            | ExprKind::None
+            | ExprKind::Name(_) => Vec::new(),
+            ExprKind::FString(parts) => parts
+                .iter()
+                .filter_map(|p| match p {
+                    FStringPart::Expr { expr, .. } => Some(expr.as_ref()),
+                    FStringPart::Text(_) => None,
+                })
+                .collect(),
+            ExprKind::Unary { expr, .. }
+            | ExprKind::Await(expr)
+            | ExprKind::Attr { value: expr, .. }
+            | ExprKind::Lambda { body: expr, .. } => vec![expr],
+            ExprKind::Binary { left, right, .. }
+            | ExprKind::Index {
+                value: left,
+                index: right,
+            } => vec![left, right],
+            ExprKind::Compare { left, ops } => std::iter::once(left.as_ref())
+                .chain(ops.iter().map(|(_, r)| r))
+                .collect(),
+            ExprKind::Call { callee, args } => std::iter::once(callee.as_ref())
+                .chain(args.iter().map(|a| &a.value))
+                .collect(),
+            ExprKind::Slice {
+                value,
+                start,
+                stop,
+                step,
+            } => std::iter::once(value.as_ref())
+                .chain([start, stop, step].into_iter().filter_map(|e| e.as_deref()))
+                .collect(),
+            ExprKind::List(es) | ExprKind::Set(es) | ExprKind::Tuple(es) => es.iter().collect(),
+            ExprKind::Dict(entries) => entries.iter().flat_map(|(k, v)| [k, v]).collect(),
+            ExprKind::ListComp {
+                elt, iter, cond, ..
+            }
+            | ExprKind::SetComp {
+                elt, iter, cond, ..
+            } => std::iter::once(iter.as_ref())
+                .chain(cond.as_deref())
+                .chain(std::iter::once(elt.as_ref()))
+                .collect(),
+        }
+    }
+
+    /// Visit this expression and everything below it.
+    pub fn walk<'a>(&'a self, f: &mut dyn FnMut(&'a Expr)) {
+        f(self);
+        for c in self.children() {
+            c.walk(f);
+        }
+    }
+}
+
+/// Visit every expression in a block, including nested blocks.
+pub fn walk_stmts<'a>(stmts: &'a [Stmt], f: &mut dyn FnMut(&'a Expr)) {
+    for s in stmts {
+        match &s.kind {
+            StmtKind::Assign { target, value, .. } | StmtKind::AugAssign { target, value, .. } => {
+                value.walk(f);
+                target.walk(f);
+            }
+            StmtKind::Expr(e) => e.walk(f),
+            StmtKind::Return(e) | StmtKind::Raise(e) => {
+                if let Some(e) = e {
+                    e.walk(f);
+                }
+            }
+            StmtKind::If {
+                branches,
+                else_body,
+            } => {
+                for (c, b) in branches {
+                    c.walk(f);
+                    walk_stmts(b, f);
+                }
+                if let Some(b) = else_body {
+                    walk_stmts(b, f);
+                }
+            }
+            StmtKind::While { cond, body } => {
+                cond.walk(f);
+                walk_stmts(body, f);
+            }
+            StmtKind::For { iter, body, .. } => {
+                iter.walk(f);
+                walk_stmts(body, f);
+            }
+            StmtKind::Try {
+                body,
+                handlers,
+                else_body,
+                finally_body,
+            } => {
+                walk_stmts(body, f);
+                for h in handlers {
+                    walk_stmts(&h.body, f);
+                }
+                for b in [else_body, finally_body].into_iter().flatten() {
+                    walk_stmts(b, f);
+                }
+            }
+            StmtKind::Match { subject, arms } => {
+                subject.walk(f);
+                for a in arms {
+                    if let Some(g) = &a.guard {
+                        g.walk(f);
+                    }
+                    walk_stmts(&a.body, f);
+                }
+            }
+            StmtKind::With { ctx_expr, body, .. } => {
+                ctx_expr.walk(f);
+                walk_stmts(body, f);
+            }
+            StmtKind::Assert { cond, msg } => {
+                cond.walk(f);
+                if let Some(m) = msg {
+                    m.walk(f);
+                }
+            }
+            StmtKind::Delete(targets) => {
+                for t in targets {
+                    t.walk(f);
+                }
+            }
+            StmtKind::Break | StmtKind::Continue | StmtKind::Pass => {}
+        }
+    }
+}

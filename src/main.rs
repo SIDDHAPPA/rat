@@ -1,6 +1,6 @@
 use rat_lang::diagnostics::render_with;
 use rat_lang::driver::{compile_project_to_binary, run_binary};
-use rat_lang::{compile_project_ext, CompiledProject};
+use rat_lang::{compile_project_ext, compile_test_project_ext, fmt, CompiledProject};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -13,6 +13,8 @@ Usage:
     rat build <file.rat> [-o out]    Compile a Rat program to a native binary
     rat emit <file.rat>              Print the generated Rust source
     rat check <file.rat>             Type-check without compiling
+    rat test [path]                  Discover and run `def test_*()` tests
+    rat fmt [--check] <path...>      Format Rat source files
     rat lsp                          Start the built-in LSP server (stdio)
     rat --version                    Print version
     rat help                         Show this message
@@ -73,6 +75,117 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        "fmt" => {
+            let mut check_only = false;
+            let mut paths = Vec::new();
+            for a in &args[1..] {
+                if a == "--check" {
+                    check_only = true;
+                } else {
+                    paths.push(PathBuf::from(a));
+                }
+            }
+            if paths.is_empty() {
+                paths.push(PathBuf::from("."));
+            }
+            let mut files = Vec::new();
+            for p in &paths {
+                if p.is_file() {
+                    files.push(p.clone());
+                } else if let Err(e) = collect_rat_files(p, false, &mut files) {
+                    eprintln!("error: {}", e);
+                    return ExitCode::FAILURE;
+                }
+            }
+            files.sort();
+            let mut unformatted = 0usize;
+            for f in files {
+                let Ok(src) = fs::read_to_string(&f) else {
+                    eprintln!("error: could not read `{}`", f.display());
+                    return ExitCode::FAILURE;
+                };
+                match fmt::format_source(&src) {
+                    Ok(formatted) => {
+                        if formatted != src {
+                            if check_only {
+                                eprintln!("needs formatting: {}", f.display());
+                                unformatted += 1;
+                            } else if let Err(e) = fs::write(&f, formatted) {
+                                eprintln!("error: could not write `{}`: {}", f.display(), e);
+                                return ExitCode::FAILURE;
+                            }
+                        }
+                    }
+                    Err(d) => {
+                        eprintln!("error: {}: {}", f.display(), d.message);
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
+            if check_only && unformatted > 0 {
+                ExitCode::FAILURE
+            } else {
+                ExitCode::SUCCESS
+            }
+        }
+        "test" => {
+            let target = args
+                .get(1)
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("."));
+            let mut files = Vec::new();
+            if target.is_file() {
+                files.push(target);
+            } else if let Err(e) = collect_rat_files(&target, true, &mut files) {
+                eprintln!("error: {}", e);
+                return ExitCode::FAILURE;
+            }
+            files.sort();
+            if files.is_empty() {
+                println!("no test files found");
+                return ExitCode::SUCCESS;
+            }
+            let mut any_failed = false;
+            for f in files {
+                let fstr = f.display().to_string();
+                let Ok(src) = fs::read_to_string(&f) else {
+                    eprintln!("error: could not read `{}`", fstr);
+                    return ExitCode::FAILURE;
+                };
+                let (proj, tests) = match compile_test_project_ext(&src, &fstr) {
+                    Ok(res) => res,
+                    Err((diags, map)) => {
+                        for d in &diags {
+                            eprint!("{}", render_with(d, &map));
+                        }
+                        any_failed = true;
+                        continue;
+                    }
+                };
+                println!("running {} test(s) from {}", tests.len(), fstr);
+                let bin = match compile_project_to_binary(&proj, None) {
+                    Ok(b) => b,
+                    Err(msg) => {
+                        eprintln!("error: {}", msg);
+                        any_failed = true;
+                        continue;
+                    }
+                };
+                match run_binary(&bin, &[]) {
+                    Ok(code) if code == ExitCode::SUCCESS => {}
+                    Ok(_) => any_failed = true,
+                    Err(msg) => {
+                        eprintln!("error: {}", msg);
+                        any_failed = true;
+                    }
+                }
+            }
+            if any_failed {
+                ExitCode::FAILURE
+            } else {
+                ExitCode::SUCCESS
+            }
+        }
         "emit" => {
             let Some(file) = args.get(1) else {
                 eprintln!("error: missing input file");
@@ -155,4 +268,34 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Find `.rat` files (or only test files) in a directory and its subdirectories.
+fn collect_rat_files(
+    path: &Path,
+    tests_only: bool,
+    out: &mut Vec<PathBuf>,
+) -> Result<(), String> {
+    let rd =
+        fs::read_dir(path).map_err(|e| format!("could not read `{}`: {}", path.display(), e))?;
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            if matches!(name, "target" | ".git" | "node_modules") {
+                continue;
+            }
+            collect_rat_files(&p, tests_only, out)?;
+        } else if p.extension().and_then(|s| s.to_str()) == Some("rat") {
+            if !tests_only {
+                out.push(p);
+            } else {
+                let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+                if stem.starts_with("test_") || stem.ends_with("_test") {
+                    out.push(p);
+                }
+            }
+        }
+    }
+    Ok(())
 }

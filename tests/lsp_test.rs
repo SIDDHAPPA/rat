@@ -51,6 +51,8 @@ fn lsp_full_lifecycle() {
     assert!(init_resp.contains("\"hoverProvider\":true"), "{}", init_resp);
     assert!(init_resp.contains("\"definitionProvider\":true"), "{}", init_resp);
     assert!(init_resp.contains("\"documentSymbolProvider\":true"), "{}", init_resp);
+    assert!(init_resp.contains("\"completionProvider\":"), "{}", init_resp);
+    assert!(init_resp.contains("\"inlayHintProvider\":true"), "{}", init_resp);
 
     // 2. initialized
     send(
@@ -108,6 +110,28 @@ fn lsp_full_lifecycle() {
     assert!(syms.contains("\"name\":\"add\""), "{}", syms);
     assert!(syms.contains("\"name\":\"result\""), "{}", syms);
 
+    // 6b. completion (scope)
+    send(
+        &mut stdin,
+        &format!(
+            r#"{{"jsonrpc":"2.0","id":10,"method":"textDocument/completion","params":{{"textDocument":{{"uri":"{}"}},"position":{{"line":6,"character":12}}}}}}"#,
+            uri
+        ),
+    );
+    let comp = recv(&mut stdout);
+    assert!(comp.contains("\"label\":\"add\""), "{}", comp);
+
+    // 6c. inlayHint (for `result = add(1, 2)`)
+    send(
+        &mut stdin,
+        &format!(
+            r#"{{"jsonrpc":"2.0","id":11,"method":"textDocument/inlayHint","params":{{"textDocument":{{"uri":"{}"}},"range":{{"start":{{"line":0,"character":0}},"end":{{"line":10,"character":0}}}}}}}}"#,
+            uri
+        ),
+    );
+    let hints = recv(&mut stdout);
+    assert!(hints.contains(": int"), "{}", hints);
+
     // 7. didChange introducing a type error
     let bad_src = "def broken(n: int) -> int:\n    return n + \"oops\"\n".replace('\n', "\\n").replace('"', "\\\"");
     send(
@@ -132,4 +156,87 @@ fn lsp_full_lifecycle() {
 
     let status = child.wait().expect("failed waiting on rat lsp");
     assert!(status.success(), "rat lsp exited with {:?}", status);
+}
+
+/// Open `src` in a fresh server, send one request and return its response.
+fn ask(src: &str, method: &str, extra_params: &str) -> String {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rat"))
+        .arg("lsp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("failed to spawn rat lsp");
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let uri = "file:///tmp/rat_lsp_ask.rat";
+    let text = src
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n");
+    send(
+        &mut stdin,
+        &format!(
+            r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"{uri}","languageId":"rat","version":1,"text":"{text}"}}}}}}"#
+        ),
+    );
+    recv(&mut stdout); // diagnostics
+    send(
+        &mut stdin,
+        &format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"textDocument/{method}","params":{{"textDocument":{{"uri":"{uri}"}},{extra_params}}}}}"#
+        ),
+    );
+    let resp = recv(&mut stdout);
+    send(&mut stdin, r#"{"jsonrpc":"2.0","id":2,"method":"shutdown","params":null}"#);
+    recv(&mut stdout);
+    send(&mut stdin, r#"{"jsonrpc":"2.0","method":"exit","params":null}"#);
+    child.wait().unwrap();
+    resp
+}
+
+/// Completions at the `|` in `src`.
+fn complete_at(src: &str) -> String {
+    let before = &src[..src.find('|').expect("no cursor mark")];
+    let line = before.matches('\n').count();
+    let col = before.rsplit('\n').next().unwrap().encode_utf16().count();
+    ask(
+        &src.replacen('|', "", 1),
+        "completion",
+        &format!(r#""position":{{"line":{line},"character":{col}}}"#),
+    )
+}
+
+#[test]
+fn completes_self_params_and_chained_fields() {
+    let class = "class Pt:\n    xval: int\n    tags: list[str]\n    def norm(self) -> int:\n        return self.xval\n";
+    let method = format!("{class}    def go(self, other: Pt):\n");
+    // Both while the line is still incomplete and once it is valid.
+    for src in [
+        format!("{method}        self.|\n"),
+        format!("{method}        print(\"é😀\", self.x|val)\n"),
+        format!("{method}        other.|\n"),
+        format!("{class}def f(p: Pt):\n    p.|\n"),
+    ] {
+        let got = complete_at(&src);
+        assert!(got.contains("\"label\":\"xval\""), "{src}\n{got}");
+    }
+    let methods = complete_at(&format!("{method}        self.n|\n"));
+    assert!(methods.contains("\"label\":\"norm\""), "{methods}");
+    let chained = complete_at(&format!("{method}        self.tags.|\n"));
+    assert!(chained.contains("\"label\":\"append\""), "{chained}");
+    let scope = complete_at(&format!("{method}        print(ot|her.xval)\n"));
+    assert!(scope.contains("\"label\":\"other\""), "{scope}");
+}
+
+#[test]
+fn return_type_hint_sits_before_the_header_colon() {
+    let range = r#""range":{"start":{"line":0,"character":0},"end":{"line":9,"character":0}}"#;
+    let one = ask("def f(a: int):  # note: x\n    return a\n", "inlayHint", range);
+    assert!(one.contains("-> int"), "{one}");
+    assert!(one.contains("\"character\":13"), "{one}");
+    // Positions count UTF-16 units, and the header may span lines.
+    let wide = ask("def g(s: str = \"é😀\"):\n    return s\n", "inlayHint", range);
+    assert!(wide.contains("\"character\":21"), "{wide}");
+    let multi = ask("def h(\n    a: int,\n):\n    return a\n", "inlayHint", range);
+    assert!(multi.contains("\"line\":2"), "{multi}");
 }

@@ -829,13 +829,11 @@ fn try_mark_owned_subexprs(
             op: BinOp::Add,
             left,
             right,
-        } => {
-            if matches!(typed.node_types.get(&left.id), Some(Type::List(_)))
-                && matches!(typed.node_types.get(&right.id), Some(Type::List(_)))
-            {
-                try_mark_owned_expr(left, candidates, live_after, counts, mutated, typed, moved);
-                try_mark_owned_expr(right, candidates, live_after, counts, mutated, typed, moved);
-            }
+        } if matches!(typed.node_types.get(&left.id), Some(Type::List(_)))
+            && matches!(typed.node_types.get(&right.id), Some(Type::List(_))) =>
+        {
+            try_mark_owned_expr(left, candidates, live_after, counts, mutated, typed, moved);
+            try_mark_owned_expr(right, candidates, live_after, counts, mutated, typed, moved);
         }
         _ => {}
     }

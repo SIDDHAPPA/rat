@@ -18,6 +18,7 @@ struct Checker<'a> {
     typed: Typed,
     fn_defs: HashMap<String, &'a FnDef>,
     fn_state: HashMap<String, VisitState>,
+    lambda_spans: HashMap<NodeId, Span>,
     diags: Vec<Diagnostic>,
     // Current function context
     cur_fn_id: NodeId,
@@ -54,6 +55,7 @@ pub fn infer_program(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
             moved_nodes: HashSet::new(),
             fn_values: HashMap::new(),
             lambda_captures: HashMap::new(),
+            recursive_fns: HashSet::new(),
             user_exceptions: Vec::new(),
             dyn_classes: HashSet::new(),
             class_descendants: HashMap::new(),
@@ -68,6 +70,7 @@ pub fn infer_program(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
         },
         fn_defs: HashMap::new(),
         fn_state: HashMap::new(),
+        lambda_spans: HashMap::new(),
         diags: Vec::new(),
         cur_fn_id: TOPLEVEL_ID,
         cur_fn_key: None,
@@ -160,14 +163,17 @@ pub fn infer_program(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
         }
     }
 
-    // Verify all lambda expressions resolved their parameter & return types.
-    for (nid, _) in checker.typed.lambda_captures.iter() {
-        if let Some(ty) = checker.typed.node_types.get(nid) {
-            if ty.has_unresolved_var() && !matches!(ty, Type::Unknown) {
-                checker.diags.push(Diagnostic::new(
-                    "cannot infer parameter types for `lambda`; add a type annotation or pass to a typed `Callable`",
-                    Span::dummy(),
-                ));
+    // Every lambda needs known parameter & return types. Skip this if something else already
+    // failed, since that is usually the cause.
+    if checker.diags.is_empty() {
+        for (nid, span) in &checker.lambda_spans {
+            if let Some(ty) = checker.typed.node_types.get(nid) {
+                if ty.has_unresolved_var() {
+                    checker.diags.push(Diagnostic::new(
+                        "cannot infer parameter types for `lambda`; add a type annotation or pass to a typed `Callable`",
+                        *span,
+                    ));
+                }
             }
         }
     }
@@ -1553,6 +1559,10 @@ impl<'a> Checker<'a> {
                         "can't tell what type of items `{}` holds; write `{}: set[int] = set()`",
                         name, name
                     ),
+                    Type::Fn(_, _) => format!(
+                        "can't infer the parameter types of `{}`; annotate them, e.g. `lambda (x: int): x`",
+                        name
+                    ),
                     _ => format!(
                         "can't infer type for `{}`; add a type annotation",
                         name
@@ -1941,6 +1951,7 @@ impl<'a> Checker<'a> {
                 let rc = self.store.deep_resolve(&ct);
                 let enter_ty = match &rc {
                     Type::File => Type::File,
+                    Type::Mutex(inner) => (**inner).clone(),
                     Type::Class(cn) | Type::GenericClass(cn, _) => {
                         let ek = format!("{}::__enter__", cn);
                         let xk = format!("{}::__exit__", cn);
@@ -2092,7 +2103,7 @@ impl<'a> Checker<'a> {
                     (_, Type::Int, Type::Int) => {
                         if *op == AugOp::Div {
                             self.diags.push(Diagnostic::new(
-                                format!("`int` cannot hold the `float` result of `/=`"),
+                                "`int` cannot hold the `float` result of `/=`".to_string(),
                                 stmt.span,
                             ));
                         }
@@ -2201,7 +2212,7 @@ impl<'a> Checker<'a> {
                         let resolved_item = self.store.deep_resolve(&item_ty);
                         match resolved_item {
                             Type::Tuple(ts) if ts.len() == items.len() => {
-                                for ((name, id, span), t) in items.iter().zip(ts.into_iter()) {
+                                for ((name, id, span), t) in items.iter().zip(ts) {
                                     self.typed.node_types.insert(*id, t.clone());
                                     self.bind_var(name, t.clone(), *span, false);
                                     if !t.is_copy() {
@@ -2256,7 +2267,7 @@ impl<'a> Checker<'a> {
                 let rv = self.store.deep_resolve(&val_ty);
                 match rv {
                     Type::Tuple(ts) if ts.len() == elts.len() => {
-                        for (e, t) in elts.iter().zip(ts.into_iter()) {
+                        for (e, t) in elts.iter().zip(ts) {
                             self.assign_target(e, t, span, false);
                         }
                     }
@@ -2635,6 +2646,7 @@ impl<'a> Checker<'a> {
                     }
                 }
                 self.typed.lambda_captures.insert(expr.id, captures);
+                self.lambda_spans.insert(expr.id, expr.span);
                 Type::Fn(param_tys, Box::new(ret_ty))
             }
             ExprKind::Unary { op, expr: inner } => {
@@ -2703,6 +2715,14 @@ impl<'a> Checker<'a> {
                 let mut prev_ty = self.check_expr(left, None, false);
                 for (op, rhs) in ops {
                     let rhs_ty = self.check_expr(rhs, None, false);
+                    if !matches!(op, CmpOp::Is | CmpOp::IsNot | CmpOp::In | CmpOp::NotIn) {
+                        // An unannotated lambda parameter takes the type it is compared with.
+                        let l = self.store.deep_resolve(&prev_ty);
+                        let r = self.store.deep_resolve(&rhs_ty);
+                        if matches!(l, Type::Var(_)) != matches!(r, Type::Var(_)) {
+                            let _ = self.store.unify(&l, &r);
+                        }
+                    }
                     let lp = self.store.deep_resolve(&prev_ty);
                     let rr = self.store.deep_resolve(&rhs_ty);
                     match op {
@@ -2758,31 +2778,35 @@ impl<'a> Checker<'a> {
                             }
                         },
                         CmpOp::Eq | CmpOp::NotEq => {
-                            if lp != Type::Unknown && rr != Type::Unknown && lp != rr {
-                                if !(lp.is_numeric() && rr.is_numeric()) {
-                                    self.diags.push(Diagnostic::new(
-                                        format!(
-                                            "can't compare `{}` and `{}`",
-                                            lp.display(),
-                                            rr.display()
-                                        ),
-                                        rhs.span,
-                                    ));
-                                }
+                            if lp != Type::Unknown
+                                && rr != Type::Unknown
+                                && lp != rr
+                                && !(lp.is_numeric() && rr.is_numeric())
+                            {
+                                self.diags.push(Diagnostic::new(
+                                    format!(
+                                        "can't compare `{}` and `{}`",
+                                        lp.display(),
+                                        rr.display()
+                                    ),
+                                    rhs.span,
+                                ));
                             }
                         }
                         _ => {
-                            if lp != Type::Unknown && rr != Type::Unknown && lp != rr {
-                                if !(lp.is_numeric() && rr.is_numeric()) {
-                                    self.diags.push(Diagnostic::new(
-                                        format!(
-                                            "can't compare `{}` and `{}`",
-                                            lp.display(),
-                                            rr.display()
-                                        ),
-                                        rhs.span,
-                                    ));
-                                }
+                            if lp != Type::Unknown
+                                && rr != Type::Unknown
+                                && lp != rr
+                                && !(lp.is_numeric() && rr.is_numeric())
+                            {
+                                self.diags.push(Diagnostic::new(
+                                    format!(
+                                        "can't compare `{}` and `{}`",
+                                        lp.display(),
+                                        rr.display()
+                                    ),
+                                    rhs.span,
+                                ));
                             }
                         }
                     }
@@ -2977,7 +3001,7 @@ impl<'a> Checker<'a> {
                     }
                     ForTarget::Tuple(items) => {
                         if let Type::Tuple(ts) = self.store.deep_resolve(&item_ty) {
-                            for ((name, id, span), t) in items.iter().zip(ts.into_iter()) {
+                            for ((name, id, span), t) in items.iter().zip(ts) {
                                 self.typed.node_types.insert(*id, t.clone());
                                 self.bind_var(name, t, *span, false);
                             }
@@ -3016,7 +3040,7 @@ impl<'a> Checker<'a> {
                     }
                     ForTarget::Tuple(items) => {
                         if let Type::Tuple(ts) = self.store.deep_resolve(&item_ty) {
-                            for ((name, id, span), t) in items.iter().zip(ts.into_iter()) {
+                            for ((name, id, span), t) in items.iter().zip(ts) {
                                 self.typed.node_types.insert(*id, t.clone());
                                 self.bind_var(name, t, *span, false);
                             }
@@ -3335,6 +3359,33 @@ impl<'a> Checker<'a> {
         Type::Unknown
     }
 
+    /// In `x + 1`, a not-yet-known `x` (such as an unannotated lambda parameter) takes the
+    /// type of the other operand.
+    fn pin_unknown_operand(&mut self, op: BinOp, lt: &Type, rt: &Type) {
+        if matches!(op, BinOp::And | BinOp::Or) {
+            return;
+        }
+        let rl = self.store.deep_resolve(lt);
+        let rr = self.store.deep_resolve(rt);
+        let (var, other) = match (&rl, &rr) {
+            (Type::Var(_), Type::Var(_)) => return,
+            (Type::Var(_), other) => (&rl, other),
+            (other, Type::Var(_)) => (&rr, other),
+            _ => return,
+        };
+        let pinned = match (op, other) {
+            (_, Type::Int | Type::Float) => other.clone(),
+            // Repetition: `"ab" * n`.
+            (BinOp::Mul, Type::Str | Type::List(_)) => Type::Int,
+            (BinOp::Add, Type::Str | Type::List(_)) => other.clone(),
+            (BinOp::Sub | BinOp::BitOr | BinOp::BitAnd | BinOp::BitXor, Type::Set(_)) => {
+                other.clone()
+            }
+            _ => return,
+        };
+        let _ = self.store.unify(var, &pinned);
+    }
+
     fn check_binary(
         &mut self,
         op: BinOp,
@@ -3345,8 +3396,25 @@ impl<'a> Checker<'a> {
     ) -> Type {
         let lt = self.check_expr(left, None, in_cond && matches!(op, BinOp::And | BinOp::Or));
         let rt = self.check_expr(right, None, in_cond && matches!(op, BinOp::And | BinOp::Or));
+        self.pin_unknown_operand(op, &lt, &rt);
         let rl = self.store.deep_resolve(&lt);
         let rr = self.store.deep_resolve(&rt);
+        if !matches!(op, BinOp::And | BinOp::Or) {
+            if let Some((e, _)) = [(left, &rl), (right, &rr)]
+                .into_iter()
+                .find(|(_, t)| matches!(t, Type::Var(_)))
+            {
+                let what = match &e.kind {
+                    ExprKind::Name(n) => format!("`{}`", n),
+                    _ => "this value".to_string(),
+                };
+                self.diags.push(
+                    Diagnostic::new(format!("can't tell the type of {}", what), e.span)
+                        .with_help("add a type annotation, e.g. `lambda (x: int): x + x`"),
+                );
+                return Type::Unknown;
+            }
+        }
         if rl == Type::Unknown || rr == Type::Unknown {
             return if matches!(op, BinOp::And | BinOp::Or) {
                 Type::Bool
@@ -3581,6 +3649,13 @@ impl<'a> Checker<'a> {
             let recv_ty = self.check_expr(value, None, false);
             let rr = self.store.deep_resolve(&recv_ty);
             match rr {
+                Type::Class(cn) | Type::GenericClass(cn, _)
+                    if self.is_callable_field(&cn, name) =>
+                {
+                    let ct = self.check_expr(callee, None, false);
+                    let rc = self.store.deep_resolve(&ct);
+                    return self.check_callable_value_call(call_id, callee, rc, args, span);
+                }
                 Type::Class(cn) => {
                     return self.check_class_method_call(call_id, &cn, None, name, args, span);
                 }
@@ -3745,8 +3820,9 @@ impl<'a> Checker<'a> {
         // Direct call by name (or calling a local/param Callable value or arbitrary Fn expression)
         let name = match &callee.kind {
             ExprKind::Name(n) => {
-                if let Some(decl_ty) = self.lookup_declared(n) {
-                    let rd = self.store.deep_resolve(&decl_ty);
+                if self.lookup_declared(n).is_some() {
+                    let ct = self.check_expr(callee, None, false);
+                    let rd = self.store.deep_resolve(&ct);
                     return self.check_callable_value_call(call_id, callee, rd, args, span);
                 }
                 n.clone()
@@ -5045,6 +5121,34 @@ impl<'a> Checker<'a> {
         ret
     }
 
+    /// Type-check positional arguments of a module function against `params`.
+    fn check_module_args(&mut self, func: &str, args: &[CallArg], params: &[Type]) {
+        for (i, a) in args.iter().enumerate() {
+            if a.name.is_some() {
+                self.diags.push(Diagnostic::new(
+                    format!("`{}` doesn't take keyword arguments", func),
+                    a.span,
+                ));
+            }
+            let want = params.get(i);
+            let got = self.check_expr(&a.value, want, false);
+            let got = self.store.deep_resolve(&got);
+            if let Some(want) = want {
+                if got != Type::Unknown && self.store.unify(want, &got).is_err() {
+                    self.diags.push(Diagnostic::new(
+                        format!(
+                            "`{}` expects `{}`, not `{}`",
+                            func,
+                            want.display(),
+                            got.display()
+                        ),
+                        a.span,
+                    ));
+                }
+            }
+        }
+    }
+
     fn check_os_call(
         &mut self,
         call_id: NodeId,
@@ -5052,18 +5156,30 @@ impl<'a> Checker<'a> {
         args: &[CallArg],
         span: Span,
     ) -> Type {
-        for a in args {
-            self.check_expr(&a.value, None, false);
-        }
+        // `os.getenv`'s default may be `str`, `None` or `str | None`.
+        let has_default = func == "getenv" && args.len() == 2;
+        let str_args = if has_default { &args[..1] } else { args };
+        self.check_module_args(&format!("os.{}", func), str_args, &[Type::Str, Type::Str]);
         let ret = match func {
             "getenv" => {
                 if args.len() == 1 {
                     Type::Optional(Box::new(Type::Str))
                 } else if args.len() == 2 {
-                    let dt = self.typed.node_types.get(&args[1].value.id).cloned().unwrap_or(Type::Unknown);
-                    if dt == Type::None {
-                        Type::Optional(Box::new(Type::Str))
+                    let opt_str = Type::Optional(Box::new(Type::Str));
+                    let dt = self.check_expr(&args[1].value, None, false);
+                    let dt = self.store.deep_resolve(&dt);
+                    if dt == Type::None || dt == opt_str {
+                        opt_str
                     } else {
+                        if dt != Type::Str && dt != Type::Unknown {
+                            self.diags.push(Diagnostic::new(
+                                format!(
+                                    "`os.getenv` default must be `str` or `None`, not `{}`",
+                                    dt.display()
+                                ),
+                                args[1].span,
+                            ));
+                        }
                         Type::Str
                     }
                 } else {
@@ -5126,9 +5242,7 @@ impl<'a> Checker<'a> {
         args: &[CallArg],
         span: Span,
     ) -> Type {
-        for a in args {
-            self.check_expr(&a.value, None, false);
-        }
+        self.check_module_args(&format!("sys.{}", func), args, &[Type::Int]);
         let ret = match func {
             "exit" => {
                 if args.len() > 1 {
@@ -5152,6 +5266,19 @@ impl<'a> Checker<'a> {
             },
         );
         ret
+    }
+
+    /// Does the class have a field `name` holding a function (and no method of that name)?
+    fn is_callable_field(&self, class_name: &str, name: &str) -> bool {
+        !self
+            .typed
+            .func_sigs
+            .contains_key(&format!("{}::{}", class_name, name))
+            && self.typed.classes.get(class_name).is_some_and(|c| {
+                c.fields
+                    .iter()
+                    .any(|f| f.name == name && matches!(f.ty, Type::Fn(_, _)))
+            })
     }
 
     fn check_callable_value_call(
@@ -5893,85 +6020,9 @@ fn subst_type_params(ty: &Type, subst: &HashMap<String, Type>) -> Type {
 }
 
 fn stmts_contain_await(stmts: &[Stmt]) -> bool {
-    for s in stmts {
-        match &s.kind {
-            StmtKind::Assign { target, value, .. } | StmtKind::AugAssign { target, value, .. } => {
-                if expr_contains_await(target) || expr_contains_await(value) {
-                    return true;
-                }
-            }
-            StmtKind::Expr(e) | StmtKind::Return(Some(e)) | StmtKind::Raise(Some(e)) => {
-                if expr_contains_await(e) {
-                    return true;
-                }
-            }
-            StmtKind::Assert { cond, msg } => {
-                if expr_contains_await(cond)
-                    || msg.as_ref().map(expr_contains_await).unwrap_or(false)
-                {
-                    return true;
-                }
-            }
-            StmtKind::Delete(targets) => {
-                if targets.iter().any(expr_contains_await) {
-                    return true;
-                }
-            }
-            StmtKind::With { ctx_expr, body, .. } => {
-                if expr_contains_await(ctx_expr) || stmts_contain_await(body) {
-                    return true;
-                }
-            }
-            StmtKind::If {
-                branches,
-                else_body,
-            } => {
-                if branches
-                    .iter()
-                    .any(|(c, b)| expr_contains_await(c) || stmts_contain_await(b))
-                    || else_body.as_ref().map(|b| stmts_contain_await(b)).unwrap_or(false)
-                {
-                    return true;
-                }
-            }
-            StmtKind::While { cond, body } => {
-                if expr_contains_await(cond) || stmts_contain_await(body) {
-                    return true;
-                }
-            }
-            StmtKind::Match { subject, arms } => {
-                if expr_contains_await(subject)
-                    || arms.iter().any(|a| {
-                        a.guard.as_ref().map(expr_contains_await).unwrap_or(false)
-                            || stmts_contain_await(&a.body)
-                    })
-                {
-                    return true;
-                }
-            }
-            StmtKind::For { iter, body, .. } => {
-                if expr_contains_await(iter) || stmts_contain_await(body) {
-                    return true;
-                }
-            }
-            StmtKind::Try {
-                body,
-                handlers,
-                else_body,
-                finally_body,
-            } => {
-                if stmts_contain_await(body)
-                    || handlers.iter().any(|h| stmts_contain_await(&h.body))
-                    || else_body.as_ref().map(|b| stmts_contain_await(b)).unwrap_or(false)
-                    || finally_body.as_ref().map(|b| stmts_contain_await(b)).unwrap_or(false)
-                {
-                    return true;
-                }
-            }
-            _ => {}
-        }
-    }
-    false
+    let mut found = false;
+    walk_stmts(stmts, &mut |e| found |= matches!(e.kind, ExprKind::Await(_)));
+    found
 }
 
 fn collect_free_vars_expr(e: &Expr, out: &mut HashSet<String>) {
@@ -6080,58 +6131,6 @@ fn collect_free_vars_expr(e: &Expr, out: &mut HashSet<String>) {
         | ExprKind::Str(_)
         | ExprKind::Bool(_)
         | ExprKind::None => {}
-    }
-}
-
-fn expr_contains_await(e: &Expr) -> bool {
-    match &e.kind {
-        ExprKind::Await(_) => true,
-        ExprKind::Unary { expr, .. } | ExprKind::Attr { value: expr, .. } => {
-            expr_contains_await(expr)
-        }
-        ExprKind::Binary { left, right, .. }
-        | ExprKind::Index {
-            value: left,
-            index: right,
-        } => expr_contains_await(left) || expr_contains_await(right),
-        ExprKind::Compare { left, ops } => {
-            expr_contains_await(left) || ops.iter().any(|(_, r)| expr_contains_await(r))
-        }
-        ExprKind::Call { callee, args } => {
-            expr_contains_await(callee) || args.iter().any(|a| expr_contains_await(&a.value))
-        }
-        ExprKind::Slice {
-            value,
-            start,
-            stop,
-            step,
-        } => {
-            expr_contains_await(value)
-                || start.as_deref().map(expr_contains_await).unwrap_or(false)
-                || stop.as_deref().map(expr_contains_await).unwrap_or(false)
-                || step.as_deref().map(expr_contains_await).unwrap_or(false)
-        }
-        ExprKind::List(es) | ExprKind::Set(es) | ExprKind::Tuple(es) => {
-            es.iter().any(expr_contains_await)
-        }
-        ExprKind::Dict(entries) => entries
-            .iter()
-            .any(|(k, v)| expr_contains_await(k) || expr_contains_await(v)),
-        ExprKind::FString(parts) => parts.iter().any(|p| match p {
-            FStringPart::Expr { expr, .. } => expr_contains_await(expr),
-            _ => false,
-        }),
-        ExprKind::ListComp {
-            elt, iter, cond, ..
-        }
-        | ExprKind::SetComp {
-            elt, iter, cond, ..
-        } => {
-            expr_contains_await(elt)
-                || expr_contains_await(iter)
-                || cond.as_deref().map(expr_contains_await).unwrap_or(false)
-        }
-        _ => false,
     }
 }
 

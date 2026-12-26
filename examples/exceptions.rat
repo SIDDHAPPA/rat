@@ -1,11 +1,13 @@
 class ConfigError(Exception):
     pass
 
+
 def parse_port(raw: str) -> int:
     port = int(raw)
     if port < 1 or port > 65535:
         raise ConfigError(f"port out of range: {port}")
     return port
+
 
 def main():
     for raw in ["8080", "abc", "99999"]:

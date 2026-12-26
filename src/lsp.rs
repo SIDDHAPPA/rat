@@ -654,6 +654,8 @@ fn find_expr_at(expr: &Expr, offset: usize) -> Option<&Expr> {
 }
 
 struct Enclosing<'a> {
+    /// Name of the class or enum around `func`.
+    owner: Option<&'a str>,
     func: Option<&'a FnDef>,
     expr: Option<&'a Expr>,
 }
@@ -730,6 +732,7 @@ fn find_enclosing<'a>(program: &'a Program, offset: usize) -> Enclosing<'a> {
                 if span_contains(f.span, offset) {
                     let e = find_in_stmts(&f.body, offset);
                     return Enclosing {
+                        owner: None,
                         func: Some(f),
                         expr: e,
                     };
@@ -741,6 +744,7 @@ fn find_enclosing<'a>(program: &'a Program, offset: usize) -> Enclosing<'a> {
                         if span_contains(m.span, offset) {
                             let e = find_in_stmts(&m.body, offset);
                             return Enclosing {
+                                owner: Some(&c.name),
                                 func: Some(m),
                                 expr: e,
                             };
@@ -750,6 +754,7 @@ fn find_enclosing<'a>(program: &'a Program, offset: usize) -> Enclosing<'a> {
                         if let Some(d) = &fld.default {
                             if let Some(e) = find_expr_at(d, offset) {
                                 return Enclosing {
+                                    owner: None,
                                     func: None,
                                     expr: Some(e),
                                 };
@@ -764,6 +769,7 @@ fn find_enclosing<'a>(program: &'a Program, offset: usize) -> Enclosing<'a> {
                         if span_contains(m.span, offset) {
                             let ex = find_in_stmts(&m.body, offset);
                             return Enclosing {
+                                owner: Some(&e.name),
                                 func: Some(m),
                                 expr: ex,
                             };
@@ -774,6 +780,7 @@ fn find_enclosing<'a>(program: &'a Program, offset: usize) -> Enclosing<'a> {
             TopItem::Stmt(s) => {
                 if let Some(e) = find_in_stmt(s, offset) {
                     return Enclosing {
+                        owner: None,
                         func: None,
                         expr: Some(e),
                     };
@@ -783,8 +790,51 @@ fn find_enclosing<'a>(program: &'a Program, offset: usize) -> Enclosing<'a> {
         }
     }
     Enclosing {
+        owner: None,
         func: None,
         expr: None,
+    }
+}
+
+impl Enclosing<'_> {
+    /// Type of a local variable, a parameter or `self` in this function.
+    fn var_type(&self, name: &str, typed: &Typed) -> Option<crate::types::Type> {
+        let fid = self.func.map_or(crate::check::TOPLEVEL_ID, |f| f.id);
+        self.params(typed)
+            .into_iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, ty)| ty)
+            .or_else(|| typed.locals.get(&fid)?.get(name).cloned())
+    }
+
+    fn params(&self, typed: &Typed) -> Vec<(String, crate::types::Type)> {
+        let Some(f) = self.func else {
+            return Vec::new();
+        };
+        let key = match self.owner {
+            Some(o) => format!("{}::{}", o, f.name),
+            None => f.name.clone(),
+        };
+        let mut out = Vec::new();
+        if let Some(o) = self.owner {
+            if typed.classes.contains_key(o) {
+                out.push(("self".to_string(), crate::types::Type::Class(o.to_string())));
+            } else if typed.enums.contains_key(o) {
+                out.push((
+                    "self".to_string(),
+                    crate::types::Type::Enum(o.to_string(), Vec::new()),
+                ));
+            }
+        }
+        if let Some(sig) = typed.func_sigs.get(&key) {
+            out.extend(
+                sig.params
+                    .iter()
+                    .filter(|p| p.name != "self")
+                    .map(|p| (p.name.clone(), p.ty.clone())),
+            );
+        }
+        out
     }
 }
 
@@ -1151,6 +1201,421 @@ fn handle_document_symbols(doc: &DocState) -> Json {
     Json::Arr(syms)
 }
 
+// ---------- Completion & Inlay Hints ----------
+
+fn completion_item(label: &str, kind: f64, detail: Option<&str>) -> Json {
+    let mut fields = vec![
+        ("label", Json::Str(label.to_string())),
+        ("kind", Json::Num(kind)),
+    ];
+    if let Some(d) = detail {
+        fields.push(("detail", Json::Str(d.to_string())));
+    }
+    Json::obj(fields)
+}
+
+fn handle_completion(doc: &DocState, uri: &str, line0: usize, col0: usize) -> Json {
+    let lines: Vec<&str> = doc.src.split('\n').collect();
+    let cur_line = lines.get(line0).copied().unwrap_or("");
+    let cursor = pos_to_offset(&doc.src, line0, col0);
+    let line_start = doc.src[..cursor].rfind('\n').map_or(0, |i| i + 1);
+    let prefix = &doc.src[line_start..cursor];
+
+    // Check if completing after `<receiver>.<partial>`.
+    let mut items = Vec::new();
+    if let Some(dot_idx) = prefix.rfind('.') {
+        let partial = &prefix[dot_idx + 1..];
+        if partial.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            let before_dot = prefix[..dot_idx].trim_end();
+            let recv_name: String = before_dot
+                .chars()
+                .rev()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect();
+
+            if !recv_name.is_empty() {
+                // Re-analyze with `.<partial>` stripped if needed so receiver type is available while typing.
+                let owned_recovered;
+                let sem = if doc.typed.is_some() {
+                    doc
+                } else {
+                    let mut patched: Vec<String> = lines.iter().map(|s| (*s).to_string()).collect();
+                    if let Some(pl) = patched.get_mut(line0) {
+                        let rest = &cur_line[prefix.len().min(cur_line.len())..];
+                        *pl = format!("{}{}", before_dot, rest);
+                    }
+                    let new_src = patched.join("\n");
+                    owned_recovered = analyze_doc(&new_src, &uri_to_path(uri));
+                    &owned_recovered
+                };
+                // `a.b.<cursor>`: `b` is a field, not a variable or module.
+                let is_chained = before_dot[..before_dot.len() - recv_name.len()].ends_with('.');
+
+                if let Some(typed) = &sem.typed {
+                    // Built-in module completions.
+                    if !is_chained && typed.imports.math_alias.as_deref() == Some(recv_name.as_str()) {
+                        for f in crate::check::builtins::MATH_FUNCTIONS {
+                            if f.starts_with(partial) {
+                                items.push(completion_item(f, 3.0, Some("math")));
+                            }
+                        }
+                        for c in crate::check::builtins::MATH_CONSTANTS {
+                            if c.starts_with(partial) {
+                                items.push(completion_item(c, 21.0, Some("float")));
+                            }
+                        }
+                    } else if !is_chained && typed.imports.os_alias.as_deref() == Some(recv_name.as_str()) {
+                        for f in crate::check::builtins::OS_FUNCTIONS {
+                            if f.starts_with(partial) {
+                                items.push(completion_item(f, 3.0, Some("os")));
+                            }
+                        }
+                    } else if !is_chained && typed.imports.sys_alias.as_deref() == Some(recv_name.as_str()) {
+                        if "argv".starts_with(partial) {
+                            items.push(completion_item("argv", 6.0, Some("list[str]")));
+                        }
+                        for f in crate::check::builtins::SYS_FUNCTIONS {
+                            if f.starts_with(partial) {
+                                items.push(completion_item(f, 3.0, Some("sys")));
+                            }
+                        }
+                    } else if let Some(ei) = typed.enums.get(&recv_name).filter(|_| !is_chained) {
+                        for v in &ei.variants {
+                            if v.name.starts_with(partial) {
+                                items.push(completion_item(&v.name, 20.0, Some(&ei.name)));
+                            }
+                        }
+                    } else {
+                        // Prefer the checked type of the expression before the dot, then look the
+                        // name up as a variable.
+                        let recv_off = line_start + before_dot.len() - 1;
+                        let var_ty = sem.raw_program.as_ref().and_then(|p| {
+                            let enc = find_enclosing(p, recv_off);
+                            let expr_ty = enc
+                                .expr
+                                .and_then(|e| typed.node_types.get(&e.id))
+                                .filter(|t| !matches!(t, crate::types::Type::Unknown))
+                                .cloned();
+                            if is_chained {
+                                return expr_ty;
+                            }
+                            expr_ty
+                                .or_else(|| enc.var_type(&recv_name, typed))
+                                .or_else(|| {
+                                    typed
+                                        .locals
+                                        .get(&crate::check::TOPLEVEL_ID)?
+                                        .get(&recv_name)
+                                        .cloned()
+                                })
+                        });
+                        if let Some(ty) = var_ty {
+                            match ty {
+                                crate::types::Type::Class(cn)
+                                | crate::types::Type::GenericClass(cn, _) => {
+                                    if let Some(ci) = typed.classes.get(&cn) {
+                                        for f in &ci.fields {
+                                            if f.name.starts_with(partial) {
+                                                items.push(completion_item(
+                                                    &f.name,
+                                                    5.0,
+                                                    Some(&f.ty.display()),
+                                                ));
+                                            }
+                                        }
+                                        for m in &ci.methods {
+                                            if m.starts_with(partial) && !m.starts_with("__rat_") {
+                                                items.push(completion_item(m, 2.0, Some(&cn)));
+                                            }
+                                        }
+                                    }
+                                }
+                                crate::types::Type::Enum(en, _) => {
+                                    if let Some(ei) = typed.enums.get(&en) {
+                                        for m in &ei.methods {
+                                            if m.starts_with(partial) {
+                                                items.push(completion_item(m, 2.0, Some(&en)));
+                                            }
+                                        }
+                                    }
+                                }
+                                crate::types::Type::List(_) => {
+                                    for m in crate::check::builtins::LIST_METHODS {
+                                        if m.starts_with(partial) {
+                                            items.push(completion_item(m, 2.0, Some("list")));
+                                        }
+                                    }
+                                }
+                                crate::types::Type::Str => {
+                                    for m in crate::check::builtins::STR_METHODS {
+                                        if m.starts_with(partial) {
+                                            items.push(completion_item(m, 2.0, Some("str")));
+                                        }
+                                    }
+                                }
+                                crate::types::Type::Dict(_, _) => {
+                                    for m in crate::check::builtins::DICT_METHODS {
+                                        if m.starts_with(partial) {
+                                            items.push(completion_item(m, 2.0, Some("dict")));
+                                        }
+                                    }
+                                }
+                                crate::types::Type::Set(_) => {
+                                    for m in crate::check::builtins::SET_METHODS {
+                                        if m.starts_with(partial) {
+                                            items.push(completion_item(m, 2.0, Some("set")));
+                                        }
+                                    }
+                                }
+                                crate::types::Type::File => {
+                                    for m in crate::check::builtins::FILE_METHODS {
+                                        if m.starts_with(partial) {
+                                            items.push(completion_item(m, 2.0, Some("File")));
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                return Json::Arr(items);
+            }
+        }
+    }
+
+    // Scope completion.
+    let partial: String = prefix
+        .chars()
+        .rev()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect();
+    let mut seen = HashSet::new();
+    if let Some(typed) = &doc.typed {
+        if let Some(program) = &doc.raw_program {
+            let enc = find_enclosing(program, cursor);
+            for (name, ty) in enc.params(typed) {
+                if name.starts_with(&partial) && seen.insert(name.clone()) {
+                    items.push(completion_item(&name, 6.0, Some(&ty.display())));
+                }
+            }
+            let fid = enc.func.map(|f| f.id).unwrap_or(crate::check::TOPLEVEL_ID);
+            if let Some(locals) = typed.locals.get(&fid) {
+                for (name, ty) in locals {
+                    if name.starts_with(&partial) && seen.insert(name.clone()) {
+                        items.push(completion_item(name, 6.0, Some(&ty.display())));
+                    }
+                }
+            }
+        }
+        for (k, sig) in &typed.func_sigs {
+            if !k.contains("::") && k.starts_with(&partial) && seen.insert(k.clone()) {
+                items.push(completion_item(k, 3.0, Some(&sig.ret.display())));
+            }
+        }
+        for cn in typed.classes.keys() {
+            if cn.starts_with(&partial) && seen.insert(cn.clone()) {
+                items.push(completion_item(cn, 7.0, Some("class")));
+            }
+        }
+        for en in typed.enums.keys() {
+            if en.starts_with(&partial) && seen.insert(en.clone()) {
+                items.push(completion_item(en, 13.0, Some("enum")));
+            }
+        }
+        for pn in typed.protocols.keys() {
+            if pn.starts_with(&partial) && seen.insert(pn.clone()) {
+                items.push(completion_item(pn, 8.0, Some("Protocol")));
+            }
+        }
+    }
+    for b in crate::check::builtins::BUILTIN_NAMES {
+        if b.starts_with(&partial) && seen.insert((*b).to_string()) {
+            items.push(completion_item(b, 3.0, Some("builtin")));
+        }
+    }
+    for kw in [
+        "def", "async", "await", "class", "return", "if", "elif", "else", "while", "for", "in",
+        "try", "except", "finally", "raise", "with", "as", "match", "case", "lambda", "del",
+        "import", "from", "use", "extern", "True", "False", "None", "and", "or", "not", "pass",
+        "break", "continue", "assert",
+    ] {
+        if kw.starts_with(&partial) && seen.insert(kw.to_string()) {
+            items.push(completion_item(kw, 14.0, None));
+        }
+    }
+    Json::Arr(items)
+}
+
+/// Offset of the `:` that ends a `def` header, given the end of the function's name.
+fn header_colon(tokens: &[lexer::Token], name_end: usize) -> Option<usize> {
+    use lexer::TokenKind::*;
+    let mut depth = 0usize;
+    for t in tokens.iter().skip_while(|t| t.span.start < name_end) {
+        match t.kind {
+            LParen | LBracket | LBrace => depth += 1,
+            RParen | RBracket | RBrace => depth = depth.saturating_sub(1),
+            Colon if depth == 0 => return Some(t.span.start),
+            Newline => return Option::None,
+            _ => {}
+        }
+    }
+    Option::None
+}
+
+fn handle_inlay_hints(doc: &DocState) -> Json {
+    let (Some(program), Some(typed)) = (&doc.raw_program, &doc.typed) else {
+        return Json::Arr(Vec::new());
+    };
+    let mut hints = Vec::new();
+    let tokens = lexer::lex(&doc.src).unwrap_or_default();
+
+    fn collect_stmt_hints(
+        stmts: &[Stmt],
+        typed: &Typed,
+        seen: &mut HashSet<String>,
+        src: &str,
+        hints: &mut Vec<Json>,
+    ) {
+        for s in stmts {
+            match &s.kind {
+                StmtKind::Assign {
+                    target,
+                    ann: None,
+                    value,
+                } => {
+                    if let ExprKind::Name(n) = &target.kind {
+                        if seen.insert(n.clone())
+                            && !matches!(
+                                value.kind,
+                                ExprKind::Int(_)
+                                    | ExprKind::Float(_)
+                                    | ExprKind::Str(_)
+                                    | ExprKind::Bool(_)
+                                    | ExprKind::None
+                            )
+                        {
+                            if let Some(ty) = typed.node_types.get(&value.id) {
+                                if !matches!(ty, crate::types::Type::Unknown | crate::types::Type::Var(_))
+                                {
+                                    let (el, ec) = offset_to_line_col(src, target.span.end);
+                                    hints.push(Json::obj(vec![
+                                        (
+                                            "position",
+                                            Json::obj(vec![
+                                                ("line", Json::Num(el as f64)),
+                                                ("character", Json::Num(ec as f64)),
+                                            ]),
+                                        ),
+                                        ("label", Json::Str(format!(": {}", ty.display()))),
+                                        ("kind", Json::Num(1.0)), // Type
+                                    ]));
+                                }
+                            }
+                        }
+                    }
+                }
+                StmtKind::If {
+                    branches,
+                    else_body,
+                } => {
+                    for (_, b) in branches {
+                        collect_stmt_hints(b, typed, seen, src, hints);
+                    }
+                    if let Some(eb) = else_body {
+                        collect_stmt_hints(eb, typed, seen, src, hints);
+                    }
+                }
+                StmtKind::While { body, .. }
+                | StmtKind::For { body, .. }
+                | StmtKind::With { body, .. } => {
+                    collect_stmt_hints(body, typed, seen, src, hints);
+                }
+                StmtKind::Match { arms, .. } => {
+                    for a in arms {
+                        collect_stmt_hints(&a.body, typed, seen, src, hints);
+                    }
+                }
+                StmtKind::Try {
+                    body,
+                    handlers,
+                    else_body,
+                    finally_body,
+                } => {
+                    collect_stmt_hints(body, typed, seen, src, hints);
+                    for h in handlers {
+                        collect_stmt_hints(&h.body, typed, seen, src, hints);
+                    }
+                    if let Some(eb) = else_body {
+                        collect_stmt_hints(eb, typed, seen, src, hints);
+                    }
+                    if let Some(fb) = finally_body {
+                        collect_stmt_hints(fb, typed, seen, src, hints);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut top_seen = HashSet::new();
+    for item in &program.items {
+        match item {
+            TopItem::Func(f) if f.span.file == 0 => {
+                if f.ret_ann.is_none() {
+                    if let Some(sig) = typed.func_sigs.get(&f.name) {
+                        if !matches!(
+                            sig.ret,
+                            crate::types::Type::None
+                                | crate::types::Type::Unknown
+                                | crate::types::Type::Var(_)
+                        ) {
+                            if let Some(colon) = header_colon(&tokens, f.name_span.end) {
+                                let (line0, colon_pos) = offset_to_line_col(&doc.src, colon);
+                                let ret_label = if f.is_async {
+                                    format!(" -> Task[{}]", sig.ret.display())
+                                } else {
+                                    format!(" -> {}", sig.ret.display())
+                                };
+                                hints.push(Json::obj(vec![
+                                    (
+                                        "position",
+                                        Json::obj(vec![
+                                            ("line", Json::Num(line0 as f64)),
+                                            ("character", Json::Num(colon_pos as f64)),
+                                        ]),
+                                    ),
+                                    ("label", Json::Str(ret_label)),
+                                    ("kind", Json::Num(1.0)),
+                                ]));
+                            }
+                        }
+                    }
+                }
+                let mut seen: HashSet<String> = f.params.iter().map(|p| p.name.clone()).collect();
+                collect_stmt_hints(&f.body, typed, &mut seen, &doc.src, &mut hints);
+            }
+            TopItem::Stmt(s) if s.span.file == 0 => {
+                collect_stmt_hints(
+                    std::slice::from_ref(s),
+                    typed,
+                    &mut top_seen,
+                    &doc.src,
+                    &mut hints,
+                );
+            }
+            _ => {}
+        }
+    }
+    Json::Arr(hints)
+}
+
 // ---------- Server Loop ----------
 
 pub fn run_stdio() -> Result<(), String> {
@@ -1180,6 +1645,17 @@ pub fn run_server<R: BufRead, W: Write>(mut reader: R, mut writer: W) -> Result<
                             ("hoverProvider", Json::Bool(true)),
                             ("definitionProvider", Json::Bool(true)),
                             ("documentSymbolProvider", Json::Bool(true)),
+                            (
+                                "completionProvider",
+                                Json::obj(vec![(
+                                    "triggerCharacters",
+                                    Json::Arr(vec![
+                                        Json::Str(".".into()),
+                                        Json::Str(":".into()),
+                                    ]),
+                                )]),
+                            ),
+                            ("inlayHintProvider", Json::Bool(true)),
                         ]),
                     ),
                     (
@@ -1340,6 +1816,47 @@ pub fn run_server<R: BufRead, W: Write>(mut reader: R, mut writer: W) -> Result<
                         let uri = p.get("textDocument")?.get("uri")?.as_str()?;
                         let doc = docs.get(uri)?;
                         Some(handle_document_symbols(doc))
+                    })
+                    .unwrap_or_else(|| Json::Arr(Vec::new()));
+                if let Some(req_id) = id {
+                    write_message(
+                        &mut writer,
+                        &Json::obj(vec![
+                            ("jsonrpc", Json::Str("2.0".into())),
+                            ("id", req_id),
+                            ("result", result),
+                        ]),
+                    )?;
+                }
+            }
+            "textDocument/completion" => {
+                let result = params
+                    .and_then(|p| {
+                        let uri = p.get("textDocument")?.get("uri")?.as_str()?;
+                        let pos = p.get("position")?;
+                        let line = pos.get("line")?.as_usize()?;
+                        let ch = pos.get("character")?.as_usize()?;
+                        let doc = docs.get(uri)?;
+                        Some(handle_completion(doc, uri, line, ch))
+                    })
+                    .unwrap_or_else(|| Json::Arr(Vec::new()));
+                if let Some(req_id) = id {
+                    write_message(
+                        &mut writer,
+                        &Json::obj(vec![
+                            ("jsonrpc", Json::Str("2.0".into())),
+                            ("id", req_id),
+                            ("result", result),
+                        ]),
+                    )?;
+                }
+            }
+            "textDocument/inlayHint" => {
+                let result = params
+                    .and_then(|p| {
+                        let uri = p.get("textDocument")?.get("uri")?.as_str()?;
+                        let doc = docs.get(uri)?;
+                        Some(handle_inlay_hints(doc))
                     })
                     .unwrap_or_else(|| Json::Arr(Vec::new()));
                 if let Some(req_id) = id {

@@ -5,9 +5,11 @@ def largest[T](xs: list[T]) -> T:
             best = x
     return best
 
+
 def swap_pair[T, U](p: tuple[T, U]) -> tuple[U, T]:
     a, b = p
     return b, a
+
 
 def main():
     print("largest int:", largest([4, 15, 8, 23, 16]))

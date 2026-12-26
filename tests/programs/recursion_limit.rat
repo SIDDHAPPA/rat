@@ -1,0 +1,24 @@
+class T:
+    v: int
+    def __str__(self) -> str:
+        return f"{self}"
+def inf(n: int) -> int:
+    return inf(n + 1) + 1
+def even(n: int) -> bool:
+    if n == 0:
+        return True
+    return odd(n - 1)
+def odd(n: int) -> bool:
+    if n == 0:
+        return False
+    return even(n - 1)
+def work() -> int:
+    try:
+        return inf(0)
+    except RecursionError as e:
+        return -1
+try:
+    print(inf(0))
+except RecursionError as e:
+    print("caught", e)
+print(spawn(work).join(), even(10000))

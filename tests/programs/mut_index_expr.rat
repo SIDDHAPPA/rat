@@ -1,0 +1,8 @@
+def push(xs: list[int]):
+    xs.append(7)
+g = [[1], [2]]
+push(g[len(g) - 1])
+g[len(g) - 2].append(3)
+d = {"a1": [0]}
+d["a" + str(1)].append(4)
+print(g, d)

@@ -1,0 +1,6 @@
+class A:
+    xs: list[int]
+    def eat(self, o: list[int]):
+        self.xs.append(o.pop())
+a = A([1, 2])
+a.eat(a.xs)

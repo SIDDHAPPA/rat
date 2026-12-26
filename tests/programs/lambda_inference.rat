@@ -1,0 +1,18 @@
+from typing import Callable
+f = lambda x: x + 1
+print(f(2))
+g = lambda s: "hi " + s
+print(g("bo"))
+h = lambda n: "ab" * n
+print(h(2))
+k = lambda x: x > 3
+print(k(4))
+xs = [3, 4]
+bump = lambda: [x + 1 for x in xs]
+print(bump())
+pairs = lambda (d: dict[str, int]): [name + str(num) for name, num in d.items()]
+print(pairs({"a": 1, "b": 2}))
+class Op:
+    fn: Callable[[int], int]
+op = Op(lambda n: n * 2)
+print(op.fn(3))

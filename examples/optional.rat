@@ -2,11 +2,13 @@ class Node:
     value: int
     next: Node | None = None
 
+
 def find_index(xs: list[int], target: int) -> int | None:
     for i in range(len(xs)):
         if xs[i] == target:
             return i
     return None
+
 
 def main():
     nums = [10, 20, 30, 40]

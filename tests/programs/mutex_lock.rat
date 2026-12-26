@@ -1,0 +1,30 @@
+def bump(m: Mutex[int], n: int):
+    for i in range(n):
+        with m:
+            cur = m.get()
+            m.set(cur + 1)
+def early(m: Mutex[int]) -> int:
+    with m as v:
+        return v
+m = Mutex(0)
+ts = [spawn(bump, m, 20000) for i in range(4)]
+gather(ts)
+print(m.get(), early(m), early(m))
+try:
+    with m:
+        raise ValueError("x")
+except ValueError:
+    print("released")
+t = spawn(bump, m, 1)
+t.join()
+print(m.get())
+fl = Mutex(1.5)
+fl.set(2)
+print(fl.get())
+
+def add_many(m: Mutex[int], n: int):
+    for i in range(n):
+        m.set(m.get() + 1)
+total = Mutex(0)
+gather([spawn(add_many, total, 50000) for i in range(4)])
+print(total.get())

@@ -1,5 +1,6 @@
 from math import pi
 
+
 class Shape:
     name: str
 
@@ -12,6 +13,7 @@ class Shape:
     def describe(self) -> str:
         return f"{self.name}: area = {self.area():.2f}"
 
+
 class Circle(Shape):
     radius: float
 
@@ -21,6 +23,7 @@ class Circle(Shape):
 
     def area(self) -> float:
         return pi * self.radius * self.radius
+
 
 class Rectangle(Shape):
     width: float
@@ -33,6 +36,7 @@ class Rectangle(Shape):
 
     def area(self) -> float:
         return self.width * self.height
+
 
 def main():
     shapes: list[Shape] = [

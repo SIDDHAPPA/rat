@@ -4,10 +4,12 @@ def square_sum(start: int, stop: int) -> int:
         total += i * i
     return total
 
+
 def bump(counter: Mutex[int], delta: int) -> int:
     cur = counter.get()
     counter.set(cur + delta)
     return counter.get()
+
 
 async def fetch_value(x: int) -> int:
     return x * 10

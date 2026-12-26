@@ -3,7 +3,7 @@ use crate::codegen::{Codegen, FnCtx, Frame};
 use crate::types::{escape_rust_ident, Type};
 
 impl<'a> Codegen<'a> {
-    fn in_try_closure(&self) -> bool {
+    pub(super) fn in_try_closure(&self) -> bool {
         self.frames.contains(&Frame::TryClosure)
     }
 
@@ -635,7 +635,8 @@ impl<'a> Codegen<'a> {
             .cloned()
             .unwrap_or(Type::Unknown);
         let is_file = matches!(ct, Type::File);
-        let direct_place = if !is_file && matches!(&ctx_expr.kind, ExprKind::Name(n) if !(n == "self" && ctx.has_self)) {
+        let is_mutex = matches!(ct, Type::Mutex(_));
+        let direct_place = if !is_file && !is_mutex && matches!(&ctx_expr.kind, ExprKind::Name(n) if !(n == "self" && ctx.has_self)) {
             let ExprKind::Name(n) = &ctx_expr.kind else {
                 unreachable!()
             };
@@ -655,6 +656,11 @@ impl<'a> Codegen<'a> {
         if is_file {
             if let Some((vname, _, _)) = var {
                 self.line(&format!("{} = {}.clone();", escape_rust_ident(vname), ctx_tmp));
+            }
+        } else if is_mutex {
+            self.line(&format!("{}.acquire();", ctx_tmp));
+            if let Some((vname, _, _)) = var {
+                self.line(&format!("{} = {}.get();", escape_rust_ident(vname), ctx_tmp));
             }
         } else if let Some((vname, _, _)) = var {
             self.line(&format!(
@@ -683,6 +689,8 @@ impl<'a> Codegen<'a> {
 
         if is_file {
             self.line(&format!("rat_file_close(&{});", ctx_tmp));
+        } else if is_mutex {
+            self.line(&format!("{}.release();", ctx_tmp));
         } else {
             self.line(&format!("{}.__exit__();", ctx_tmp));
         }

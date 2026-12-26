@@ -9,6 +9,11 @@ struct Parser {
     file: u32,
 }
 
+/// `expr as name` in a `with` statement.
+type WithItem = (Expr, Option<(String, NodeId, Span)>);
+/// `pattern` or `field=pattern`.
+type PatternArg = (Option<String>, Pattern);
+
 impl Parser {
     fn new(tokens: Vec<Token>, next_id: u32, file: u32) -> Self {
         Self {
@@ -842,7 +847,7 @@ impl Parser {
 
     fn parse_with(&mut self) -> Result<Stmt, Diagnostic> {
         let with_tok = self.expect(&TokenKind::With, "`with`")?;
-        let mut items: Vec<(Expr, Option<(String, NodeId, Span)>)> = Vec::new();
+        let mut items: Vec<WithItem> = Vec::new();
         loop {
             let ctx_expr = self.parse_expr()?;
             let var = if matches!(self.peek_kind(), TokenKind::As) {
@@ -995,7 +1000,7 @@ impl Parser {
         }
     }
 
-    fn parse_pattern_args(&mut self) -> Result<(Vec<(Option<String>, Pattern)>, Span), Diagnostic> {
+    fn parse_pattern_args(&mut self) -> Result<(Vec<PatternArg>, Span), Diagnostic> {
         self.expect(&TokenKind::LParen, "`(`")?;
         let mut args = Vec::new();
         while !matches!(self.peek_kind(), TokenKind::RParen) {
@@ -1398,11 +1403,11 @@ impl Parser {
                 let val = self.parse_expr()?;
                 let span = tok.span.merge(val.span);
                 self.expect_stmt_end()?;
-                return Ok(Stmt {
+                Ok(Stmt {
                     id: self.fresh_id(),
                     kind: StmtKind::Raise(Some(val)),
                     span,
-                });
+                })
             }
             TokenKind::Assert => {
                 let tok = self.advance();
@@ -1417,11 +1422,11 @@ impl Parser {
                     None
                 };
                 self.expect_stmt_end()?;
-                return Ok(Stmt {
+                Ok(Stmt {
                     id: self.fresh_id(),
                     kind: StmtKind::Assert { cond, msg },
                     span: tok.span.merge(end),
-                });
+                })
             }
             TokenKind::Del => {
                 let tok = self.advance();

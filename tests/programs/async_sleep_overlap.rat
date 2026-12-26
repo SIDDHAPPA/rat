@@ -1,0 +1,14 @@
+async def step(name: str, ms: int, log: Mutex[list[str]]) -> int:
+    sleep_ms(ms)
+    with log:
+        cur = log.get()
+        cur.append(name)
+        log.set(cur)
+    sleep_ms(ms)
+    return ms
+async def outer(log: Mutex[list[str]]) -> int:
+    r = await step("inner", 10, log)
+    return r
+log: Mutex[list[str]] = Mutex(["start"])
+print(gather([step("slow", 120, log), step("fast", 20, log), outer(log)]))
+print(log.get())

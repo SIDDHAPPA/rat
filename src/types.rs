@@ -34,6 +34,22 @@ pub enum Type {
 }
 
 impl Type {
+    /// Values a function can modify in place, so that its caller sees the change.
+    pub fn is_mutable_value(&self) -> bool {
+        match self {
+            Type::List(_)
+            | Type::Set(_)
+            | Type::Dict(_, _)
+            | Type::Class(_)
+            | Type::GenericClass(_, _)
+            | Type::Protocol(_)
+            | Type::Param(_) => true,
+            Type::Optional(t) => t.is_mutable_value(),
+            Type::Tuple(ts) => ts.iter().any(|t| t.is_mutable_value()),
+            _ => false,
+        }
+    }
+
     pub fn is_copy(&self) -> bool {
         match self {
             Type::Int | Type::Float | Type::Bool | Type::None => true,

@@ -1,5 +1,6 @@
 pub mod assign;
 pub mod builtins;
+pub mod calls;
 pub mod infer;
 pub mod modes;
 pub mod moves;
@@ -24,6 +25,7 @@ pub const BUILTIN_EXCEPTIONS: &[&str] = &[
     "RuntimeError",
     "AssertionError",
     "NotImplementedError",
+    "RecursionError",
     "OSError",
     "IOError",
     "FileNotFoundError",
@@ -171,6 +173,8 @@ pub struct Typed {
     pub moved_nodes: HashSet<NodeId>,
     pub fn_values: HashMap<NodeId, String>,
     pub lambda_captures: HashMap<NodeId, Vec<(String, Type)>>,
+    /// Keys of functions that might call themselves (see `calls::find_recursive`).
+    pub recursive_fns: HashSet<String>,
     pub user_exceptions: Vec<(String, String)>,
     pub dyn_classes: HashSet<String>,
     pub class_descendants: HashMap<String, Vec<String>>,
@@ -201,9 +205,11 @@ pub fn check(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
     let mut typed = infer::infer_program(program)?;
     modes::analyze_modes(program, &mut typed);
     moves::analyze_moves(program, &mut typed);
+    typed.recursive_fns = calls::find_recursive(program, &typed);
 
     // Definite assignment checks for every function, method, and top-level script.
     let mut diags = Vec::new();
+    calls::check_mutation(program, &typed, &mut diags);
     for item in &program.items {
         match item {
             crate::ast::TopItem::Func(f) => {

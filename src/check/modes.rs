@@ -4,6 +4,10 @@ use crate::check::{CallKind, ParamMode, Typed};
 use crate::types::Type;
 use std::collections::{HashMap, HashSet};
 
+/// Marks `self` as possibly modified by a `Callable`. `__str__` always takes `&self`, so there
+/// it is ignored rather than making the method `&mut self`.
+const SELF_VIA_CALLABLE: &str = "<self via callable>";
+
 /// Compute parameter passing modes (`Owned`, `Borrow`, `BorrowMut`) and method
 /// receiver mutability (`&self` vs `&mut self`) to a fixpoint across all
 /// functions and methods.
@@ -67,7 +71,8 @@ pub fn analyze_modes(program: &Program, typed: &mut Typed) {
 
             let sig = typed.func_sigs.get_mut(sig_key).unwrap();
             if sig.is_method && sig.has_self {
-                let want_mut = mutated.contains("self");
+                let want_mut = mutated.contains("self")
+                    || (mutated.contains(SELF_VIA_CALLABLE) && fdef.name != "__str__");
                 if want_mut && !sig.self_mut {
                     sig.self_mut = true;
                     changed = true;
@@ -312,8 +317,6 @@ fn visit_stmt(
                     let ty = typed.node_types.get(&target.id);
                     if matches!(ty, Some(Type::List(_))) && *op == AugOp::Add {
                         mutated.insert(n.clone());
-                    } else if matches!(ty, Some(Type::Str)) && *op == AugOp::Add {
-                        rebound.insert(n.clone());
                     } else {
                         rebound.insert(n.clone());
                     }
@@ -357,7 +360,11 @@ fn visit_stmt(
             body,
         } => {
             visit_expr(ctx_expr, sigs, typed, rebound, mutated);
-            if let Some(r) = root_name(ctx_expr) {
+            let is_shared = matches!(
+                typed.node_types.get(&ctx_expr.id),
+                Some(Type::Mutex(_) | Type::File)
+            );
+            if let Some(r) = root_name(ctx_expr).filter(|_| !is_shared) {
                 mutated.insert(r.to_string());
             }
             if let Some((n, _, _)) = var {
@@ -659,10 +666,28 @@ fn visit_expr(
                             }
                         }
                     }
+                    CallKind::CallableValue => {
+                        visit_expr(callee, sigs, typed, rebound, mutated);
+                        // The function isn't known here, so assume it modifies its arguments.
+                        for a in args {
+                            let is_mutable = typed
+                                .node_types
+                                .get(&a.value.id)
+                                .is_some_and(|t| t.is_mutable_value());
+                            match root_name(&a.value).filter(|_| is_mutable) {
+                                Some("self") => {
+                                    mutated.insert(SELF_VIA_CALLABLE.to_string());
+                                }
+                                Some(r) => {
+                                    mutated.insert(r.to_string());
+                                }
+                                None => {}
+                            }
+                        }
+                    }
                     CallKind::ClassFieldInit(_)
                     | CallKind::EnumVariant { .. }
                     | CallKind::ExternFn { .. }
-                    | CallKind::CallableValue
                     | CallKind::Builtin(_)
                     | CallKind::IsInstance { .. }
                     | CallKind::Spawn(_)
@@ -685,8 +710,9 @@ fn visit_expr(
         | ExprKind::Bool(_)
         | ExprKind::None
         | ExprKind::Name(_) => {}
-        ExprKind::Lambda { body, .. } => {
-            visit_expr(body, sigs, typed, rebound, mutated);
+        ExprKind::Lambda { .. } => {
+            // Captures are copies and parameters are the lambda's own, so nothing in the body
+            // changes this function's variables.
         }
     }
 }

@@ -58,13 +58,10 @@ fn check_stmt(
         }
         StmtKind::Raise(opt) => {
             if let Some(e) = opt {
-                match &e.kind {
-                    ExprKind::Call { args, .. } => {
-                        for a in args {
-                            check_expr(&a.value, &flow.assigned, if_only, diags);
-                        }
+                if let ExprKind::Call { args, .. } = &e.kind {
+                    for a in args {
+                        check_expr(&a.value, &flow.assigned, if_only, diags);
                     }
-                    _ => {}
                 }
             }
             flow.reachable = false;
@@ -365,13 +362,11 @@ fn check_expr(
 ) {
     match &expr.kind {
         ExprKind::Name(n) => {
-            if !assigned.contains(n) {
-                if if_only.contains(n) {
-                    diags.push(Diagnostic::new(
-                        format!("`{}` might not be set here (it's only assigned inside an `if`)", n),
-                        expr.span,
-                    ));
-                }
+            if !assigned.contains(n) && if_only.contains(n) {
+                diags.push(Diagnostic::new(
+                    format!("`{}` might not be set here (it's only assigned inside an `if`)", n),
+                    expr.span,
+                ));
             }
         }
         ExprKind::Unary { expr: inner, .. } | ExprKind::Await(inner) => {

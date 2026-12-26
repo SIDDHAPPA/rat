@@ -189,9 +189,22 @@ impl<'a> Codegen<'a> {
                     .unwrap_or(Type::Unknown);
                 let idx = self.emit_expr_val(index, ctx);
                 let base_mut = self.emit_mut_ref(value, ctx);
-                match vt {
+                // `xs[len(xs) - 1]`: finish reading `xs` before borrowing it mutably.
+                let is_simple = index.children().is_empty();
+                let (pre, idx) = if is_simple {
+                    (String::new(), idx)
+                } else {
+                    let t = self.fresh_tmp();
+                    (format!("let {} = {}; ", t, idx), t)
+                };
+                let place = match vt {
                     Type::Dict(_, _) => format!("rat_dict_mut({}, &({}))", base_mut, idx),
                     _ => format!("rat_at_mut({}, {})", base_mut, idx),
+                };
+                if is_simple {
+                    place
+                } else {
+                    format!("{{ {}{} }}", pre, place)
                 }
             }
             _ => {
@@ -406,18 +419,13 @@ impl<'a> Codegen<'a> {
                     } else {
                         format!("({})", param_tys.join(", "))
                     };
-                    let mut pre = String::new();
                     let mut pass = Vec::new();
                     for (i, ab) in arg_binds.iter().enumerate() {
                         let mode = sig.param_modes.get(i).copied().unwrap_or(ParamMode::Owned);
                         match mode {
-                            ParamMode::Owned => pass.push(ab.clone()),
-                            ParamMode::Borrow => pass.push(format!("&{}", ab)),
-                            ParamMode::BorrowMut => {
-                                let m = format!("__m{}", i);
-                                pre.push_str(&format!("let mut {} = {}; ", m, ab));
-                                pass.push(format!("&mut {}", m));
-                            }
+                            ParamMode::Owned => pass.push(format!("({}).clone()", ab)),
+                            ParamMode::Borrow => pass.push(format!("&*{}", ab)),
+                            ParamMode::BorrowMut => pass.push(format!("&mut *{}", ab)),
                         }
                     }
                     let rname = match &sig.extern_rust_path {
@@ -425,10 +433,9 @@ impl<'a> Codegen<'a> {
                         None => Self::rust_fn_name(&fname),
                     };
                     return format!(
-                        "RatFn::new(|{}: {}| {{ {}{}({}) }})",
+                        "RatFn::new(|{}: &mut {}| {{ {}({}) }})",
                         pat,
                         pty_tup,
-                        pre,
                         rname,
                         pass.join(", ")
                     );
@@ -560,6 +567,7 @@ impl<'a> Codegen<'a> {
                 let mut pre = String::new();
                 let mut inner_binds = String::new();
                 let mut child_ctx = FnCtx::empty();
+                child_ctx.in_lambda = true;
                 for (cname, cty) in &caps {
                     let cap_tmp = self.fresh_tmp();
                     let cv = self.emit_place_name(cname, ctx);
@@ -571,9 +579,10 @@ impl<'a> Codegen<'a> {
                     pre.push_str(&format!("let {} = {}; ", cap_tmp, cap_expr));
                     let rident = escape_rust_ident(cname);
                     if cty.is_copy() {
-                        inner_binds.push_str(&format!("let {} = {}; ", rident, cap_tmp));
+                        inner_binds.push_str(&format!("let mut {} = {}; ", rident, cap_tmp));
                     } else {
-                        inner_binds.push_str(&format!("let {} = ({}).clone(); ", rident, cap_tmp));
+                        inner_binds
+                            .push_str(&format!("let mut {} = ({}).clone(); ", rident, cap_tmp));
                     }
                     child_ctx.param_modes.insert(cname.clone(), ParamMode::Owned);
                     child_ctx.param_types.insert(cname.clone(), cty.clone());
@@ -588,9 +597,15 @@ impl<'a> Codegen<'a> {
                         .cloned()
                         .unwrap_or(Type::Unknown);
                     let rident = escape_rust_ident(&p.name);
+                    let mode = if pty.is_copy() {
+                        inner_binds.push_str(&format!("let mut {} = *{}; ", rident, rident));
+                        ParamMode::Owned
+                    } else {
+                        ParamMode::BorrowMut
+                    };
                     pat_names.push(rident);
                     pat_tys.push(self.rt(&pty));
-                    child_ctx.param_modes.insert(p.name.clone(), ParamMode::Owned);
+                    child_ctx.param_modes.insert(p.name.clone(), mode);
                     child_ctx.param_types.insert(p.name.clone(), pty);
                 }
                 let pat = if pat_names.is_empty() {
@@ -613,7 +628,7 @@ impl<'a> Codegen<'a> {
                 };
                 let body_s = self.emit_value_coerced(body, Some(&ret_ty), &child_ctx);
                 format!(
-                    "{{ {}RatFn::new(move |{}: {}| -> {} {{ {}{} }}) }}",
+                    "{{ {}RatFn::new(move |{}: &mut {}| -> {} {{ {}{} }}) }}",
                     pre,
                     pat,
                     pty_tup,
@@ -703,14 +718,17 @@ impl<'a> Codegen<'a> {
                 let c_var = self.fresh_tmp();
                 let it_var = self.fresh_tmp();
                 let mut assign_t = String::new();
+                // Function locals are declared up front; a lambda body has no such place.
+                let decl = if ctx.in_lambda { "let mut " } else { "" };
                 match target {
                     ForTarget::Name(n, _, _) => {
-                        assign_t.push_str(&format!("{} = {}; ", escape_rust_ident(n), it_var));
+                        assign_t.push_str(&format!("{}{} = {}; ", decl, escape_rust_ident(n), it_var));
                     }
                     ForTarget::Tuple(items) => {
                         for (i, (n, _, _)) in items.iter().enumerate() {
                             assign_t.push_str(&format!(
-                                "{} = {}.{}; ",
+                                "{}{} = {}.{}; ",
+                                decl,
                                 escape_rust_ident(n),
                                 it_var,
                                 i
@@ -742,14 +760,17 @@ impl<'a> Codegen<'a> {
                 let c_var = self.fresh_tmp();
                 let it_var = self.fresh_tmp();
                 let mut assign_t = String::new();
+                // Function locals are declared up front; a lambda body has no such place.
+                let decl = if ctx.in_lambda { "let mut " } else { "" };
                 match target {
                     ForTarget::Name(n, _, _) => {
-                        assign_t.push_str(&format!("{} = {}; ", escape_rust_ident(n), it_var));
+                        assign_t.push_str(&format!("{}{} = {}; ", decl, escape_rust_ident(n), it_var));
                     }
                     ForTarget::Tuple(items) => {
                         for (i, (n, _, _)) in items.iter().enumerate() {
                             assign_t.push_str(&format!(
-                                "{} = {}.{}; ",
+                                "{}{} = {}.{}; ",
+                                decl,
                                 escape_rust_ident(n),
                                 it_var,
                                 i
@@ -1075,15 +1096,13 @@ impl<'a> Codegen<'a> {
                     ctx,
                 );
                 let rname = Self::rust_fn_name(fname);
-                format!("{}{}", call_args.0, format!("{}({})", rname, call_args.1.join(", ")))
+                format!("{}{}({})", call_args.0, rname, call_args.1.join(", "))
                     .with_optional_block(call_args.2)
             }
             CallKind::ExternFn { rust_path } => {
                 let mut rendered = Vec::new();
-                for opt_ai in &cinfo.arg_map {
-                    if let Some(ai) = opt_ai {
-                        rendered.push(self.emit_expr_val(&args[*ai].value, ctx));
-                    }
+                for ai in cinfo.arg_map.iter().flatten() {
+                    rendered.push(self.emit_expr_val(&args[*ai].value, ctx));
                 }
                 format!("{}({})", rust_path, rendered.join(", "))
             }
@@ -1258,8 +1277,10 @@ impl<'a> Codegen<'a> {
                         let d_ty = self.typed.node_types.get(&args[1].value.id).cloned().unwrap_or(Type::Unknown);
                         if d_ty == Type::None {
                             format!("rat_os_getenv({})", k)
+                        } else if matches!(d_ty, Type::Optional(_)) {
+                            format!("rat_os_getenv({}).or({})", k, self.emit_expr_val(&args[1].value, ctx))
                         } else {
-                            format!("rat_os_getenv({}).unwrap_or_else(|| {})", k, self.emit_expr_val(&args[1].value, ctx))
+                            format!("rat_os_getenv({}).unwrap_or({})", k, self.emit_expr_val(&args[1].value, ctx))
                         }
                     } else {
                         format!("rat_os_getenv({})", k)
@@ -1292,21 +1313,7 @@ impl<'a> Codegen<'a> {
                 }
                 _ => "()".to_string(),
             },
-            CallKind::CallableValue => {
-                let callee_v = self.emit_expr_val(callee, ctx);
-                let mut rendered = Vec::new();
-                for a in args {
-                    rendered.push(self.emit_expr_val(&a.value, ctx));
-                }
-                let tup = if rendered.is_empty() {
-                    "()".to_string()
-                } else if rendered.len() == 1 {
-                    format!("({},)", rendered[0])
-                } else {
-                    format!("({})", rendered.join(", "))
-                };
-                format!("({}).call({})", callee_v, tup)
-            }
+            CallKind::CallableValue => self.emit_callable_call(callee, args, ctx),
             CallKind::IsInstance { target_class } => {
                 let val_expr = &args[0].value;
                 let vt = self
@@ -1374,7 +1381,7 @@ impl<'a> Codegen<'a> {
                                 .get(&cn)
                                 .cloned()
                                 .unwrap_or_default();
-                            for cand in std::iter::once(cn.clone()).chain(descs.into_iter()) {
+                            for cand in std::iter::once(cn.clone()).chain(descs) {
                                 if self.typed.is_subtype(&cand, target_class) {
                                     let rv = escape_rust_type_name(&cand);
                                     match_arms.push(format!("{}::{}(_)", enum_name, rv));
@@ -1423,7 +1430,7 @@ impl<'a> Codegen<'a> {
                     None => Self::rust_fn_name(fname),
                 };
                 format!(
-                    "{{ {}RatTask::from_thread(std::thread::spawn(move || {{ {}std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {}({}))) }})) }}",
+                    "{{ {}rat_spawn_thread(move || {{ {}std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {}({}))) }}) }}",
                     pre,
                     inner_binds,
                     rname,
@@ -1450,11 +1457,112 @@ impl<'a> Codegen<'a> {
                 let ExprKind::Attr { value: recv, .. } = &callee.kind else {
                     return "()".to_string();
                 };
-                let v = self.emit_expr_val(&args[0].value, ctx);
-                format!("({}).set({})", self.emit_ref(recv, ctx), v)
+                let inner_ty = match self.typed.node_types.get(&recv.id) {
+                    Some(Type::Mutex(t)) => Some((**t).clone()),
+                    _ => None,
+                };
+                let v = self.emit_value_coerced(&args[0].value, inner_ty.as_ref(), ctx);
+                let m = self.emit_ref(recv, ctx);
+                // `m.set(m.get() + 1)`: hold the lock from the read to the write. Only when
+                // nothing else is called meanwhile, so this can't cause a deadlock.
+                let mut reads_itself = false;
+                args[0].value.walk(&mut |e| {
+                    let kind = self.typed.call_info.get(&e.id).map(|c| &c.kind);
+                    reads_itself |= matches!(kind, Some(CallKind::MutexGet));
+                });
+                let same_mutex = |k: &CallKind, callee: &Expr| {
+                    matches!(k, CallKind::MutexGet)
+                        && matches!((&callee.kind, &recv.kind),
+                            (ExprKind::Attr { value, .. }, ExprKind::Name(r))
+                                if matches!(&value.kind, ExprKind::Name(n) if n == r))
+                };
+                if reads_itself && self.calls_only(&args[0].value, &same_mutex) {
+                    let g = self.fresh_tmp();
+                    format!("{{ let {} = ({}).guard(); ({}).set({}); }}", g, m, m, v)
+                } else {
+                    format!("({}).set({})", m, v)
+                }
             }
             CallKind::MathFn(mname) => self.emit_math_fn(mname, args, ctx),
         }
+    }
+
+    /// Call a function value. Arguments are copied into a tuple; anything the function changed is
+    /// then copied back, matching how direct calls treat modified parameters.
+    fn emit_callable_call(&mut self, callee: &Expr, args: &[CallArg], ctx: &FnCtx) -> String {
+        let param_tys = match self.typed.node_types.get(&callee.id) {
+            Some(Type::Fn(ps, _)) => ps.clone(),
+            _ => Vec::new(),
+        };
+        let func = self.emit_expr_val(callee, ctx);
+        let tup_var = self.fresh_tmp();
+        let mut vals = String::new();
+        let mut write_back = String::new();
+        for (i, a) in args.iter().enumerate() {
+            vals.push_str(&self.emit_value_coerced(&a.value, param_tys.get(i), ctx));
+            vals.push_str(", ");
+            if self.wants_write_back(&a.value, param_tys.get(i), ctx) {
+                let place = self.emit_mut_ref(&a.value, ctx);
+                write_back.push_str(&format!("*({}) = {}.{}; ", place, tup_var, i));
+            }
+        }
+        if write_back.is_empty() {
+            return format!("({}).call(&mut ({}))", func, vals);
+        }
+        let ret_var = self.fresh_tmp();
+        format!(
+            "{{ let mut {tup_var} = ({vals}); let {ret_var} = ({func}).call(&mut {tup_var}); {write_back}{ret_var} }}"
+        )
+    }
+
+    fn wants_write_back(&self, arg: &Expr, param_ty: Option<&Type>, ctx: &FnCtx) -> bool {
+        let Some(root) = root_var_name(arg) else {
+            return false;
+        };
+        let ty = self.typed.node_types.get(&arg.id);
+        if ty != param_ty || !ty.is_some_and(|t| t.is_mutable_value()) {
+            return false;
+        }
+        // A moved variable is never read again.
+        if self.typed.moved_nodes.contains(&arg.id) {
+            return false;
+        }
+        if root == "self" && ctx.has_self {
+            let is_whole_self = matches!(arg.kind, ExprKind::Name(_));
+            let is_dyn = matches!(ty, Some(Type::Class(c)) if self.typed.dyn_classes.contains(c));
+            return ctx.self_mut && !(is_whole_self && is_dyn) && self.is_repeatable(arg);
+        }
+        ctx.param_modes.get(root) != Some(&ParamMode::Borrow) && self.is_repeatable(arg)
+    }
+
+    /// Can `expr` be evaluated twice with the same result and no extra side effects?
+    fn is_repeatable(&self, expr: &Expr) -> bool {
+        self.calls_only(expr, &|_, _| false)
+    }
+
+    /// Are all calls inside `expr` to side-effect-free builtins, or accepted by `also`?
+    fn calls_only(&self, expr: &Expr, also: &dyn Fn(&CallKind, &Expr) -> bool) -> bool {
+        let mut ok = true;
+        expr.walk(&mut |e| {
+            match &e.kind {
+                ExprKind::Await(_) => ok = false,
+                ExprKind::Call { callee, .. } => {
+                    let kind = self.typed.call_info.get(&e.id).map(|c| &c.kind);
+                    ok &= match kind {
+                        Some(CallKind::MathFn(_)) => true,
+                        Some(CallKind::Builtin(b)) => matches!(
+                            b.as_str(),
+                            "len" | "str" | "int" | "float" | "bool" | "abs" | "min" | "max"
+                                | "sum" | "sorted" | "round" | "range"
+                        ),
+                        Some(k) => also(k, callee),
+                        None => false,
+                    };
+                }
+                _ => {}
+            }
+        });
+        ok
     }
 
     /// Returns (preamble_lets, arg_strings, wrap_in_block).
@@ -1976,13 +2084,17 @@ impl<'a> Codegen<'a> {
             }
             "sleep_ms" => {
                 let ms = self.emit_expr_val(&args[0].value, ctx);
-                format!("rat_sleep_ms({})", ms)
+                if ctx.is_async && !self.in_try_closure() {
+                    format!("rat_sleep_ms_async({}).await", ms)
+                } else {
+                    format!("rat_sleep_ms({})", ms)
+                }
             }
             "map" => {
                 let f = self.emit_expr_val(&args[0].value, ctx);
                 let it = self.emit_for_iter(&args[1].value, ctx);
                 format!(
-                    "{{ let __rat_f = {}; ({}).into_iter().map(|__rat_x| __rat_f.call((__rat_x,))).collect::<Vec<_>>() }}",
+                    "{{ let __rat_f = {}; ({}).into_iter().map(|__rat_x| __rat_f.call(&mut (__rat_x,))).collect::<Vec<_>>() }}",
                     f, it
                 )
             }
@@ -1990,7 +2102,7 @@ impl<'a> Codegen<'a> {
                 let f = self.emit_expr_val(&args[0].value, ctx);
                 let it = self.emit_for_iter(&args[1].value, ctx);
                 format!(
-                    "{{ let __rat_f = {}; ({}).into_iter().filter(|__rat_x| __rat_f.call(((__rat_x).clone(),))).collect::<Vec<_>>() }}",
+                    "{{ let __rat_f = {}; ({}).into_iter().filter(|__rat_x| __rat_f.call(&mut ((__rat_x).clone(),))).collect::<Vec<_>>() }}",
                     f, it
                 )
             }

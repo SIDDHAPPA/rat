@@ -47,6 +47,7 @@ fn rat_builtin_exc_parent(kind: &str) -> Option<&'static str> {
         "ArithmeticError" | "LookupError" | "ValueError" | "TypeError" | "RuntimeError"
         | "AssertionError" | "NotImplementedError" | "OSError" => Some("Exception"),
         "IOError" | "FileNotFoundError" => Some("OSError"),
+        "RecursionError" => Some("RuntimeError"),
         "ZeroDivisionError" | "OverflowError" => Some("ArithmeticError"),
         "IndexError" | "KeyError" => Some("LookupError"),
         _ => None,
@@ -146,6 +147,93 @@ fn rat_div(a: f64, b: f64) -> f64 {
 
 fn rat_init() {
     std::panic::set_hook(Box::new(|_| {}));
+    rat_stack_init();
+    RAT_MAIN_STACK_LIMIT.store(
+        RAT_STACK_LIMIT.with(|c| c.get()),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+// Usable stack per thread. The rest of the thread's stack is headroom for the runtime.
+const RAT_THREAD_STACK: usize = 8 * 1024 * 1024;
+const RAT_STACK_BUDGET: usize = if cfg!(windows) { 700 * 1024 } else { 7 * 1024 * 1024 };
+
+/// Lowest usable stack address of the main thread, checked first because reading the
+/// thread-local limit is slow.
+static RAT_MAIN_STACK_LIMIT: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(usize::MAX);
+
+std::thread_local! {
+    static RAT_STACK_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[inline(always)]
+fn rat_stack_pos() -> usize {
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+    {
+        let sp: usize;
+        // SAFETY: only copies the stack pointer into a register.
+        unsafe {
+            #[cfg(target_arch = "aarch64")]
+            std::arch::asm!("mov {}, sp", out(reg) sp, options(nomem, nostack, preserves_flags));
+            #[cfg(target_arch = "x86_64")]
+            std::arch::asm!("mov {}, rsp", out(reg) sp, options(nomem, nostack, preserves_flags));
+        }
+        sp
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    {
+        let marker = 0u8;
+        std::hint::black_box(&marker) as *const u8 as usize
+    }
+}
+
+fn rat_stack_init() {
+    RAT_STACK_LIMIT.with(|c| c.set(rat_stack_pos().saturating_sub(RAT_STACK_BUDGET)));
+}
+
+/// Called on entry to functions that can recurse, so running out of stack is a Rat error.
+#[inline(always)]
+fn rat_stack_check() {
+    // Look at the limit only in a 4 KB window of every 32 KB of stack: frames smaller than that
+    // can't jump over a window, and the headroom below the limit spans many of them.
+    let pos = rat_stack_pos();
+    if pos % 0x8000 < 0x1000 {
+        let main_limit = RAT_MAIN_STACK_LIMIT.load(std::sync::atomic::Ordering::Relaxed);
+        if pos.wrapping_sub(main_limit) > RAT_STACK_BUDGET {
+            rat_stack_check_slow();
+        }
+    }
+}
+
+/// Another thread, or the main thread out of stack.
+#[cold]
+#[inline(never)]
+fn rat_stack_check_slow() {
+    if rat_stack_pos() < RAT_STACK_LIMIT.with(|c| c.get()) {
+        rat_recursion_error();
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn rat_recursion_error() -> ! {
+    rat_raise("RecursionError", "maximum recursion depth exceeded".to_string());
+}
+
+fn rat_spawn_thread<R: Send + 'static>(
+    f: impl FnOnce() -> Result<R, RatPayload> + Send + 'static,
+) -> RatTask<R> {
+    let started = std::thread::Builder::new()
+        .stack_size(RAT_THREAD_STACK)
+        .spawn(move || {
+            rat_stack_init();
+            f()
+        });
+    match started {
+        Ok(jh) => RatTask::from_thread(jh),
+        Err(e) => rat_raise("RuntimeError", format!("could not start thread: {}", e)),
+    }
 }
 
 trait RatShow {
@@ -708,6 +796,53 @@ fn rat_sleep_ms(ms: i64) {
     }
 }
 
+std::thread_local! {
+    /// Earliest time a sleeping async task wants to be polled again.
+    static RAT_WAKE_AT: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+
+fn rat_wake_by(t: std::time::Instant) {
+    RAT_WAKE_AT.with(|c| c.set(Some(c.get().map_or(t, |cur| cur.min(t)))));
+}
+
+/// Nothing is ready: sleep until the next async timer, or yield if there is none.
+fn rat_idle() {
+    match RAT_WAKE_AT.with(|c| c.take()) {
+        Some(t) => std::thread::sleep(t.saturating_duration_since(std::time::Instant::now())),
+        None => std::thread::yield_now(),
+    }
+}
+
+/// Run a nested event loop without losing timers registered by the outer one.
+fn rat_nested_loop<R>(f: impl FnOnce() -> R) -> R {
+    let outer = RAT_WAKE_AT.with(|c| c.take());
+    let out = f();
+    RAT_WAKE_AT.with(|c| c.set(outer));
+    out
+}
+
+struct RatSleep(std::time::Instant);
+
+impl std::future::Future for RatSleep {
+    type Output = ();
+    fn poll(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<()> {
+        if std::time::Instant::now() >= self.0 {
+            std::task::Poll::Ready(())
+        } else {
+            rat_wake_by(self.0);
+            std::task::Poll::Pending
+        }
+    }
+}
+
+/// `sleep_ms` inside `async def`: lets other gathered tasks run meanwhile.
+fn rat_sleep_ms_async(ms: i64) -> RatSleep {
+    RatSleep(std::time::Instant::now() + std::time::Duration::from_millis(ms.max(0) as u64))
+}
+
 enum RatTaskInner<R> {
     Future(std::pin::Pin<std::boxed::Box<dyn std::future::Future<Output = R> + Send + 'static>>),
     Thread(std::thread::JoinHandle<Result<R, RatPayload>>),
@@ -796,15 +931,12 @@ impl<R: Send + 'static> RatTask<R> {
             RatTaskInner::Future(mut fut) => {
                 let waker = rat_noop_waker();
                 let mut cx = std::task::Context::from_waker(&waker);
-                loop {
-                    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        fut.as_mut().poll(&mut cx)
-                    })) {
-                        Ok(std::task::Poll::Ready(v)) => return v,
-                        Ok(std::task::Poll::Pending) => std::thread::yield_now(),
-                        Err(p) => std::panic::resume_unwind(p),
+                rat_nested_loop(|| loop {
+                    match fut.as_mut().poll(&mut cx) {
+                        std::task::Poll::Ready(v) => return v,
+                        std::task::Poll::Pending => rat_idle(),
                     }
-                }
+                })
             }
         }
     }
@@ -850,6 +982,10 @@ impl<R: Send + 'static> std::future::Future for RatTask<R> {
 }
 
 fn rat_gather<R: Send + 'static>(tasks: Vec<RatTask<R>>) -> Vec<R> {
+    rat_nested_loop(|| rat_gather_loop(tasks))
+}
+
+fn rat_gather_loop<R: Send + 'static>(tasks: Vec<RatTask<R>>) -> Vec<R> {
     let n = tasks.len();
     let mut results: Vec<Option<R>> = (0..n).map(|_| None).collect();
     let mut inners: Vec<Option<RatTaskInner<R>>> = tasks
@@ -895,12 +1031,85 @@ fn rat_gather<R: Send + 'static>(tasks: Vec<RatTask<R>>) -> Vec<R> {
         if remaining == 0 {
             break;
         }
-        std::thread::yield_now();
+        rat_idle();
     }
     results.into_iter().map(|o| o.unwrap()).collect()
 }
 
-struct RatMutex<T>(std::sync::Arc<std::sync::Mutex<T>>);
+struct RatMutexInner<T> {
+    value: std::sync::Mutex<T>,
+    /// Which thread holds the lock, and how many times (it is re-entrant).
+    owner: std::sync::Mutex<Option<(std::thread::ThreadId, usize)>>,
+    released: std::sync::Condvar,
+}
+
+struct RatMutex<T>(std::sync::Arc<RatMutexInner<T>>);
+
+struct RatMutexGuard<'a, T>(&'a RatMutex<T>);
+
+impl<T> Drop for RatMutexGuard<'_, T> {
+    fn drop(&mut self) {
+        self.0.release();
+    }
+}
+
+impl<T> RatMutex<T> {
+    fn new(v: T) -> Self {
+        Self(std::sync::Arc::new(RatMutexInner {
+            value: std::sync::Mutex::new(v),
+            owner: std::sync::Mutex::new(None),
+            released: std::sync::Condvar::new(),
+        }))
+    }
+
+    /// Take the lock (`with m:`). Other threads' `get`/`set`/`with` wait until `release`.
+    fn acquire(&self) {
+        let me = std::thread::current().id();
+        let mut owner = self.0.owner.lock().unwrap();
+        loop {
+            match &mut *owner {
+                None => {
+                    *owner = Some((me, 1));
+                    return;
+                }
+                Some((id, depth)) if *id == me => {
+                    *depth += 1;
+                    return;
+                }
+                Some(_) => owner = self.0.released.wait(owner).unwrap(),
+            }
+        }
+    }
+
+    fn release(&self) {
+        let mut owner = self.0.owner.lock().unwrap();
+        if let Some((_, depth)) = &mut *owner {
+            *depth -= 1;
+            if *depth == 0 {
+                *owner = None;
+                self.0.released.notify_one();
+            }
+        }
+    }
+
+    fn guard(&self) -> RatMutexGuard<'_, T> {
+        self.acquire();
+        RatMutexGuard(self)
+    }
+
+    fn set(&self, v: T) {
+        let _g = self.guard();
+        *self.0.value.lock().unwrap() = v;
+    }
+}
+
+impl<T: Clone> RatMutex<T> {
+    fn get(&self) -> T {
+        let _g = self.guard();
+        let v = self.0.value.lock().unwrap().clone();
+        v
+    }
+}
 
 impl<T> Clone for RatMutex<T> {
     fn clone(&self) -> Self {
@@ -910,13 +1119,14 @@ impl<T> Clone for RatMutex<T> {
 
 impl<T: Default> Default for RatMutex<T> {
     fn default() -> Self {
-        Self(std::sync::Arc::new(std::sync::Mutex::new(T::default())))
+        Self::new(T::default())
     }
 }
 
 impl<T: std::fmt::Debug> std::fmt::Debug for RatMutex<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("Mutex").field(&*self.0.lock().unwrap()).finish()
+        let _g = self.guard();
+        f.debug_tuple("Mutex").field(&*self.0.value.lock().unwrap()).finish()
     }
 }
 
@@ -928,31 +1138,23 @@ impl<T: PartialEq> PartialEq for RatMutex<T> {
 
 impl<T: PartialOrd> PartialOrd for RatMutex<T> {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        let a = std::sync::Arc::as_ptr(&self.0) as usize;
-        let b = std::sync::Arc::as_ptr(&other.0) as usize;
+        let a = std::sync::Arc::as_ptr(&self.0) as *const () as usize;
+        let b = std::sync::Arc::as_ptr(&other.0) as *const () as usize;
         a.partial_cmp(&b)
     }
 }
 
 impl<T: RatShow> RatShow for RatMutex<T> {
     fn rat_repr(&self) -> String {
-        format!("Mutex({})", self.0.lock().unwrap().rat_repr())
+        let _g = self.guard();
+        let s = self.0.value.lock().unwrap().rat_repr();
+        format!("Mutex({})", s)
     }
 }
 
-impl<T: Clone> RatMutex<T> {
-    fn new(v: T) -> Self {
-        Self(std::sync::Arc::new(std::sync::Mutex::new(v)))
-    }
-    fn get(&self) -> T {
-        self.0.lock().unwrap().clone()
-    }
-    fn set(&self, v: T) {
-        *self.0.lock().unwrap() = v;
-    }
-}
-
-struct RatFn<Args, R>(Option<std::sync::Arc<dyn Fn(Args) -> R + Send + Sync>>);
+/// A callable value. Arguments are passed by `&mut` so that a function which modifies its
+/// parameter can hand the change back to the caller.
+struct RatFn<Args, R>(Option<std::sync::Arc<dyn Fn(&mut Args) -> R + Send + Sync>>);
 
 impl<Args, R> Clone for RatFn<Args, R> {
     fn clone(&self) -> Self {
@@ -997,11 +1199,11 @@ impl<Args, R> RatShow for RatFn<Args, R> {
 }
 
 impl<Args, R> RatFn<Args, R> {
-    fn new<F: Fn(Args) -> R + Send + Sync + 'static>(f: F) -> Self {
+    fn new<F: Fn(&mut Args) -> R + Send + Sync + 'static>(f: F) -> Self {
         Self(Some(std::sync::Arc::new(f)))
     }
 
-    fn call(&self, args: Args) -> R {
+    fn call(&self, args: &mut Args) -> R {
         match &self.0 {
             Some(f) => f(args),
             None => rat_raise("TypeError", "called uninitialized function".to_string()),

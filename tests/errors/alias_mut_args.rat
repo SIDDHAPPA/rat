@@ -1,0 +1,6 @@
+def f(a: list[int], b: list[int]):
+    a.append(1)
+    b.append(2)
+x = [0]
+f(x, x)
+print(x)

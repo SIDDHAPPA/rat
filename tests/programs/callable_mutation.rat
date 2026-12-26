@@ -1,0 +1,34 @@
+from typing import Callable
+class Box:
+    items: list[int]
+    cb: Callable[[list[int]], None]
+    def go(self):
+        self.cb(self.items)
+    def __str__(self) -> str:
+        return f"Box({self.items})"
+def push(xs: list[int]):
+    xs.append(9)
+def twice(f: Callable[[list[int]], None], xs: list[int]):
+    f(xs)
+    f(xs)
+b = Box([1], push)
+b.go()
+b.cb(b.items)
+print(b)
+a = [0]
+twice(push, a)
+twice(lambda ys: ys.append(5), a)
+print(a)
+g = [[1], [2]]
+f = push
+f(g[1])
+f(g[len(g) - 2])
+print(g)
+for row in g:
+    f(row)
+print(g)
+def total(k: Callable[[float, str | None], str]) -> str:
+    return k(1, None) + k(2, "x")
+print(total(lambda n, s: str(n) + str(s)))
+cmp = lambda (p: list[int], q: list[int]): p[0] < q[0]
+print(cmp(g[0], g[1]))

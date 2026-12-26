@@ -33,6 +33,7 @@ pub struct FnCtx {
     pub self_mut: bool,
     pub self_class: Option<String>,
     pub is_async: bool,
+    pub in_lambda: bool,
     pub ret_ty: Type,
 }
 
@@ -45,6 +46,7 @@ impl FnCtx {
             self_mut: false,
             self_class: None,
             is_async: false,
+            in_lambda: false,
             ret_ty: Type::None,
         }
     }
@@ -77,12 +79,27 @@ impl FnCtx {
             self_mut: sig.self_mut,
             self_class: sig.class_name.clone(),
             is_async: sig.is_async,
+            in_lambda: false,
             ret_ty: sig.ret.clone(),
         }
     }
 }
 
+pub enum CodegenMode<'a> {
+    Normal,
+    TestHarness(&'a [String]),
+}
+
 pub fn generate(program: &Program, typed: &Typed, source_map: Option<&SourceMap>) -> String {
+    generate_with_mode(program, typed, source_map, CodegenMode::Normal)
+}
+
+pub fn generate_with_mode(
+    program: &Program,
+    typed: &Typed,
+    source_map: Option<&SourceMap>,
+    mode: CodegenMode<'_>,
+) -> String {
     let mut cg = Codegen {
         typed,
         source_map,
@@ -206,18 +223,60 @@ pub fn generate(program: &Program, typed: &Typed, source_map: Option<&SourceMap>
     cg.line("fn main() {");
     cg.indent += 1;
     cg.line("rat_init();");
-    if typed.has_toplevel_stmts {
-        cg.line("if let Err(__rat_p) = std::panic::catch_unwind(|| __rat_toplevel()) {");
-        cg.indent += 1;
-        cg.line("rat_report_uncaught(__rat_p);");
-        cg.indent -= 1;
-        cg.line("}");
-    } else if typed.has_user_main {
-        cg.line("if let Err(__rat_p) = std::panic::catch_unwind(|| rat_main()) {");
-        cg.indent += 1;
-        cg.line("rat_report_uncaught(__rat_p);");
-        cg.indent -= 1;
-        cg.line("}");
+    match mode {
+        CodegenMode::TestHarness(tests) => {
+            cg.line("let __rat_tests: Vec<(&'static str, fn())> = vec![");
+            cg.indent += 1;
+            for tname in tests {
+                let rname = Codegen::rust_fn_name(tname);
+                let run = if typed.func_sigs.get(tname).is_some_and(|s| s.is_async) {
+                    ".wait()"
+                } else {
+                    ""
+                };
+                cg.line(&format!("({:?}, || {{ let _ = {}(){}; }}),", tname, rname, run));
+            }
+            cg.indent -= 1;
+            cg.line("];");
+            cg.line("let mut __rat_passed = 0usize;");
+            cg.line("let mut __rat_failed = 0usize;");
+            cg.line("for (__rat_name, __rat_fn) in __rat_tests {");
+            cg.indent += 1;
+            cg.line("match std::panic::catch_unwind(__rat_fn) {");
+            cg.indent += 1;
+            cg.line("Ok(()) => { println!(\"test {} ... ok\", __rat_name); __rat_passed += 1; }");
+            cg.line("Err(__rat_p) => {");
+            cg.indent += 1;
+            cg.line("let __rat_exc = rat_exc_from_payload(__rat_p);");
+            cg.line("let __rat_kind = rat_unmangle(&__rat_exc.kind);");
+            cg.line("println!(\"test {} ... FAILED\", __rat_name);");
+            cg.line("if __rat_exc.msg.is_empty() { eprintln!(\"  RatError: {}\", __rat_kind); } else { eprintln!(\"  RatError: {}: {}\", __rat_kind, __rat_exc.msg); }");
+            cg.line("if !__rat_exc.file.is_empty() && __rat_exc.line > 0 { eprintln!(\"    --> {}:{}\", __rat_exc.file, __rat_exc.line); }");
+            cg.line("__rat_failed += 1;");
+            cg.indent -= 1;
+            cg.line("}");
+            cg.indent -= 1;
+            cg.line("}");
+            cg.indent -= 1;
+            cg.line("}");
+            cg.line("println!(\"\ntest result: {} passed; {} failed\", __rat_passed, __rat_failed);");
+            cg.line("if __rat_failed > 0 { std::process::exit(1); }");
+        }
+        CodegenMode::Normal => {
+            if typed.has_toplevel_stmts {
+                cg.line("if let Err(__rat_p) = std::panic::catch_unwind(|| __rat_toplevel()) {");
+                cg.indent += 1;
+                cg.line("rat_report_uncaught(__rat_p);");
+                cg.indent -= 1;
+                cg.line("}");
+            } else if typed.has_user_main {
+                cg.line("if let Err(__rat_p) = std::panic::catch_unwind(|| rat_main()) {");
+                cg.indent += 1;
+                cg.line("rat_report_uncaught(__rat_p);");
+                cg.indent -= 1;
+                cg.line("}");
+            }
+        }
     }
     cg.indent -= 1;
     cg.line("}");
@@ -1067,6 +1126,7 @@ impl<'a> Codegen<'a> {
     fn emit_func(&mut self, f: &FnDef, sig_key: &str, class_name: Option<&str>) {
         let sig = self.typed.func_sigs.get(sig_key).unwrap();
         let ctx = FnCtx::from_sig(sig);
+        let needs_stack_check = self.typed.recursive_fns.contains(sig_key);
         self.tmp_counter = 0;
         self.last_loc = ("", 0);
 
@@ -1116,6 +1176,9 @@ impl<'a> Codegen<'a> {
             self.emit_hoisted_locals(f.id, &ctx);
             self.line("'rat_body: {");
             self.indent += 1;
+            if needs_stack_check {
+                self.line("rat_stack_check();");
+            }
             for s in &f.body {
                 self.emit_stmt(s, &ctx);
             }
@@ -1129,6 +1192,9 @@ impl<'a> Codegen<'a> {
             self.indent -= 1;
             self.line("})");
         } else {
+            if needs_stack_check {
+                self.line("rat_stack_check();");
+            }
             self.emit_hoisted_locals(f.id, &ctx);
             for s in &f.body {
                 self.emit_stmt(s, &ctx);

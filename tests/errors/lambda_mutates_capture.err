@@ -1,0 +1,2 @@
+`lambda` can't modify `xs` because it captures a copy
+2:5

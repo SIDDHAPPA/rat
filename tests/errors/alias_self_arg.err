@@ -1,0 +1,2 @@
+`a` is passed to `eat` twice, and it would modify both
+6:7

@@ -153,12 +153,6 @@ pub fn compile_project_to_binary(
             CrateSpec::Path(p) => {
                 "path".hash(&mut hasher);
                 p.hash(&mut hasher);
-                let pb = Path::new(p);
-                for rel in ["Cargo.toml", "src/lib.rs"] {
-                    if let Ok(bytes) = fs::read(pb.join(rel)) {
-                        bytes.hash(&mut hasher);
-                    }
-                }
             }
         }
     }
@@ -178,7 +172,12 @@ pub fn compile_project_to_binary(
             "rat_app"
         });
 
-    if !built_bin.exists() {
+    // Path crates can change at any time (any file, or their own path dependencies), so let
+    // Cargo's own change tracking decide whether they need a rebuild.
+    let has_path_dep = canonical_deps
+        .iter()
+        .any(|(_, spec)| matches!(spec, CrateSpec::Path(_)));
+    if has_path_dep || !built_bin.exists() {
         let mut cargo_toml = String::from(
             "[package]\nname = \"rat_app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n",
         );
@@ -196,9 +195,9 @@ pub fn compile_project_to_binary(
 
         let manifest_path = cache_dir.join("Cargo.toml");
         let main_rs = src_dir.join("main.rs");
-        fs::write(&manifest_path, cargo_toml)
+        write_if_changed(&manifest_path, &cargo_toml)
             .map_err(|e| format!("failed to write Cargo.toml: {}", e))?;
-        fs::write(&main_rs, &proj.rust_src)
+        write_if_changed(&main_rs, &proj.rust_src)
             .map_err(|e| format!("failed to write generated Rust file: {}", e))?;
 
         let mut cmd = Command::new("cargo");
@@ -238,6 +237,14 @@ pub fn compile_project_to_binary(
         }
         None => Ok(built_bin),
     }
+}
+
+/// Leave the file (and its modification time) alone when it is already up to date.
+fn write_if_changed(path: &Path, content: &str) -> std::io::Result<()> {
+    if fs::read_to_string(path).is_ok_and(|old| old == content) {
+        return Ok(());
+    }
+    fs::write(path, content)
 }
 
 pub fn compile_rust_to_binary(rust_src: &str, out_path: Option<&Path>) -> Result<PathBuf, String> {
