@@ -1,0 +1,19 @@
+# Counts words with a fast `hashdict`, and sorts them by a key.
+TEXT = "the cat and the dog and the bird"
+TOP = 2
+
+
+def count(text: str) -> hashdict[str, int]:
+    counts: hashdict[str, int] = {}
+    for word in text.split():
+        counts[word] = counts.get(word, 0) + 1
+    return counts
+
+
+def main():
+    counts = count(TEXT)
+    print(counts)
+    ranked = sorted(counts.items(), key=lambda pair: pair[1], reverse=True)
+    for word, n in ranked[:TOP]:
+        print(f"{word}: {n}")
+    print("longest:", max(counts.keys(), key=len))

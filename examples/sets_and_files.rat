@@ -1,0 +1,14 @@
+# Sets, `with` and files.
+import os
+
+
+def main():
+    path = "rat_example.txt"
+    with open(path, "w") as f:
+        f.write("red\ngreen\nred\n")
+    colors: set[str] = set()
+    with open(path) as f:
+        for line in f.read().split():
+            colors.add(line)
+    os.remove(path)
+    print(colors, "red" in colors, colors | {"blue"})

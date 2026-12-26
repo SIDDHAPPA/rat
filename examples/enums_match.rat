@@ -1,0 +1,22 @@
+# Enums that carry data, and `match`.
+class Shape(Enum):
+    Circle(radius: float)
+    Rect(w: float, h: float)
+    Empty
+
+
+def describe(s: Shape) -> str:
+    match s:
+        case Shape.Circle(r):
+            return f"circle with area {3.14 * r * r:.2f}"
+        case Shape.Rect(w, h) if w == h:
+            return f"square of {w}"
+        case Shape.Rect(w, h):
+            return f"{w} by {h}"
+        case Shape.Empty:
+            return "nothing"
+
+
+def main():
+    for s in [Shape.Circle(1.0), Shape.Rect(2.0, 2.0), Shape.Rect(2.0, 3.0), Shape.Empty]:
+        print(describe(s))

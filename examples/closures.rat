@@ -1,0 +1,14 @@
+# Functions as values.
+def twice(f: Callable[[int], int], x: int) -> int:
+    return f(f(x))
+
+
+def adder(n: int) -> Callable[[int], int]:
+    return lambda x: x + n
+
+
+def main():
+    print(twice(adder(5), 1))
+    numbers = [1, 2, 3, 4]
+    print(map(lambda x: x * x, numbers))
+    print(filter(lambda x: x % 2 == 0, numbers))

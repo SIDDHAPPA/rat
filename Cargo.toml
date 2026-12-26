@@ -2,7 +2,7 @@
 name = "rat-lang"
 version = "0.1.0"
 edition = "2021"
-description = "Rat: Python syntax, Rust speed and safety (transpiles to Rust)"
+description = "Rat: a compiled language with Python-like syntax and Rust speed and safety"
 license = "MIT"
 
 [[bin]]

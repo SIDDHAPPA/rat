@@ -1,8 +1,8 @@
 # Rat
 
-**Python syntax. Rust speed and safety.**
+**Python-like syntax. Rust speed and safety.**
 
-Rat is a programming language designed so anyone who knows Python can immediately write programs that compile to fast, memory-safe, zero-GC native binaries powered by Rust.
+Rat is a compiled programming language with Python-like syntax and Rust's speed and safety. Programs become native binaries without a garbage collector. Rat is its own language, not a way to run Python code: see [Differences from Python](#differences-from-python).
 
 ```python
 from math import sqrt
@@ -32,7 +32,7 @@ def main():
     print(f"moved a = {a}")
 ```
 
-A file without top-level code runs its `main()` function, which can also be `async def main()`. If the file has top-level code, that runs instead, and it has to call `main()` itself.
+A file without top-level code (other than constants) runs its `main()` function, which can also be `async def main()`. If the file has top-level code, that runs instead, and it has to call `main()` itself.
 
 ## How It Works
 
@@ -71,6 +71,8 @@ rat --version
 rat help
 ```
 
+Compiled programs are kept in your own cache folder (`~/.cache/rat` on Linux, `~/Library/Caches/rat` on macOS, `%LOCALAPPDATA%\rat` on Windows), so running a program again starts at once. Programs that weren't run for 30 days are removed. Set `RAT_CACHE_DIR` to use another folder.
+
 ## Benchmark
 
 Recursive `fib(35)` (`examples/fib.rat`), measured on this machine with `/usr/bin/time -p` (warmed binary vs Python 3.14.8):
@@ -82,9 +84,10 @@ Recursive `fib(35)` (`examples/fib.rat`), measured on this machine with `/usr/bi
 
 ## Language Tour
 
-- **Types:** `int` (`i64`), `float` (`f64`), `bool`, `str`, `None`, `T | None` / `Optional[T]`, `list[T]`, `dict[K, V]` (sorted keys), `set[T]`, `tuple[A, B, ...]`, `Callable[[A], R]`, `File`, `Task[T]`, `Mutex[T]`, classes, protocols (`List`/`Dict`/`Tuple` aliases accepted).
+- **Types:** `int` (`i64`), `float` (`f64`), `bool`, `str`, `None`, `T | None` / `Optional[T]`, `list[T]`, `dict[K, V]` (sorted keys), `hashdict[K, V]` (faster, keeps insertion order), `set[T]`, `tuple[A, B, ...]`, `Callable[[A], R]`, `File`, `Task[T]`, `Mutex[T]`, classes, protocols (`List`/`Dict`/`Tuple` aliases accepted).
 - **Control flow:** `if`/`elif`/`else`, `while`, `for`, `break`, `continue`, `pass`, `return`, `del`, `with`, and `match`/`case`.
 - **Functions:** inferred return types, default parameter values, keyword arguments, automatic `&T`/`&mut T`/owned parameter inference, **move inference** (eliding unnecessary `.clone()` calls on last-use values), and **generic functions** (`def largest[T](xs: list[T]) -> T:`).
+- **Constants:** a top-level `LIMIT = 10` that is set once and never changed can be read in functions, methods and importing files.
 - **Enums & pattern matching:** algebraic enums whose variants carry data and can be class fields, and exhaustive `match`/`case` with guards, `|` alternatives, and tuple, class and variant patterns.
 - **Closures:** functions are values (`Callable`), plus `lambda`, `map` and `filter`. Lambda parameter types come from the context, or can be annotated: `lambda (x: int): x + 1`.
 - **Files & system:** `with` context managers (`__enter__`/`__exit__`), `open`, and the `os` and `sys` modules.
@@ -93,11 +96,11 @@ Recursive `fib(35)` (`examples/fib.rat`), measured on this machine with `/usr/bi
 - **Rust interop & Cargo integration:** import Rust stdlib or crate items directly with `use std::cmp::max as rust_max`, declare Cargo crate dependencies with `use mycrate = "1.0"` or `use mycrate = { path = "../mycrate" }` (or in `rat.toml` under `[dependencies]`), and bind typed callables via `extern def name(p: T) -> R [= "rust::path"]`.
 - **Built-in LSP server:** `rat lsp` provides zero-dependency stdio LSP support with live diagnostics (`publishDiagnostics`), `hover`, go-to-`definition` (including cross-module jumps), `documentSymbol`, completion and inlay type hints.
 - **Tooling:** `rat test` runs `test_*` functions (sync or `async`, without parameters) and `rat fmt` formats source files.
-- **Optional & `None` narrowing:** recursive classes (`next: Node | None = None` lowered to `Option<Box<Node>>`, or `left: Expr` in a subclass of `Expr`), `is None` / `is not None`, flow-sensitive narrowing through `if`/`elif`/`while`/`and`/`or`/early-exit guards and assignments (`if xs is None: xs = []`), and `dict.get(k)` returning `V | None`.
+- **Optional & `None` narrowing:** recursive classes (`next: Node | None = None` lowered to `Option<Box<Node>>`, or `left: Expr` in a subclass of `Expr`), `is None` / `is not None`, flow-sensitive narrowing through `if`/`elif`/`while`/`and`/`or`/early-exit guards and assignments (`if xs is None: xs = []`), also for fields (`if self.left is not None: self.left.insert(v)`), and `dict.get(k)` returning `V | None`.
 - **Exceptions:** `try`/`except`/`else`/`finally`, `except (A, B) as e:`, bare `except:`, `raise`, bare re-`raise`, `assert`, and user exception subclasses (`class AppError(Exception): pass`). Built-in runtime errors (`IndexError`, `KeyError`, `ValueError`, `ZeroDivisionError`, `OverflowError`, `RecursionError`, `AssertionError`, and `EOFError` from `input()`) are catchable and report exact `.rat` file and line numbers.
-- **Modules:** multi-file local imports (`import geometry as geo`, `from geometry import add`, dotted paths for subdirectories: `import pkg.util`, `from pkg import util`) with exact multi-file error spans.
+- **Modules:** multi-file local imports (`import geometry as geo`, `from geometry import add, PI`, dotted paths for subdirectories: `import pkg.util`, `from pkg import util`) with exact multi-file error spans.
 - **Expressions:** f-strings (`{expr}`, `{x:.2f}`, `{x:>10}`, `{x:<5}`, `{x:^7}`, `{{ }}`), slicing (`a[i:j:k]`), negative indexing, list, set and dict comprehensions, `a if x else b`, `a = b = 3`, generators as an argument (`sum(x * x for x in xs)`), tuple unpacking/swap (`a, b = b, a`), chained comparisons, right-associative `**`.
-- **Builtins & math:** `print`, `len`, `range`, `str`, `int`, `float`, `bool`, `abs`, `min`, `max`, `sum`, `any`, `all`, `sorted`, `reversed`, `enumerate`, `zip`, `input`, `list`, `set`, `map`, `filter`, `open`, `round`, `isinstance`, `spawn`, `gather`, `sleep_ms`, `Mutex`, with the usual options (`sorted(xs, reverse=True)`, `enumerate(xs, start=1)`, `sum(xs, 10)`); common `list`/`str`/`dict`/`set` methods, including `"{} is {:.2f}".format(a, b)`; `math` module (`sqrt`, `floor`, `ceil`, `sin`, `cos`, `tan`, `log`, `exp`, `pow`, `pi`, `e`, `inf`).
+- **Builtins & math:** `print`, `len`, `range`, `str`, `int`, `float`, `bool`, `abs`, `min`, `max`, `sum`, `any`, `all`, `sorted`, `reversed`, `enumerate`, `zip`, `input`, `list`, `set`, `dict`, `hashdict`, `map`, `filter`, `open`, `round`, `isinstance`, `spawn`, `gather`, `sleep_ms`, `Mutex`, with the usual options (`sorted(xs, reverse=True)`, `key=` for `sorted`, `min`, `max` and `list.sort`, `enumerate(xs, start=1)`, `sum(xs, 10)`); common `list`/`str`/`dict`/`set` methods, including `"{} is {:.2f}".format(a, b)`; `math` module (`sqrt`, `floor`, `ceil`, `sin`, `cos`, `tan`, `log`, `exp`, `pow`, `pi`, `e`, `inf`).
 
 ### Optional & Linked List
 ```python
@@ -110,6 +113,36 @@ total = 0
 while cur is not None:
     total += cur.value
     cur = cur.next
+```
+
+### Trees
+```python
+class Node:
+    key: int
+    left: Node | None = None
+    right: Node | None = None
+
+def insert(node: Node | None, key: int) -> Node:
+    if node is None:
+        return Node(key)
+    if key < node.key:
+        node.left = insert(node.left, key)
+    else:
+        node.right = insert(node.right, key)
+    return node
+```
+
+Values are copied when they are assigned or returned, but Rat moves a node instead when nobody can tell, as in `node.left = insert(node.left, key)`.
+
+### Constants, `hashdict` & Sorting by a Key
+```python
+TOP = 3
+
+def most_common(words: list[str]) -> list[tuple[str, int]]:
+    counts: hashdict[str, int] = {}
+    for w in words:
+        counts[w] = counts.get(w, 0) + 1
+    return sorted(counts.items(), key=lambda pair: pair[1], reverse=True)[:TOP]
 ```
 
 ### Exceptions
@@ -227,8 +260,9 @@ Uncaught exceptions print `RatError: Kind: message` followed by `  --> file:line
 - **Lambdas capture copies:** a `lambda` copies the variables it uses when it is created, so later changes to them aren't seen, and modifying a captured variable is a compile error. Pass it as a parameter or share it with a `Mutex`.
 - **Single inheritance & invariant containers:** classes support single inheritance (no multiple inheritance or field redeclaration). A `Dog` works where `Animal` is expected, while `list[Dog]` is not a subtype of `list[Animal]`.
 - **Fast exceptions:** an exception that a `try` catches is returned like a Rust `Result`, which is faster than in Python. That includes exceptions from functions, methods, constructors, lambdas, comprehensions and built-ins. A few rare ones still use Rust unwinding, which takes about 20 µs per exception: integer overflow, a `raise` in `__str__`, `__len__`, `__eq__` or `__lt__`, and exceptions from `async` functions and other threads. `return`/`break`/`continue` inside `finally` is not supported yet.
-- **Sorted dicts:** `dict` uses `BTreeMap`, so iteration order is sorted by key. Sets are sorted too. Dict keys and set items must be `int`, `str`, `bool`, or tuples of these.
-- **Modules:** imported `.rat` files may only contain `def`, `class`, and `import` (no top-level script statements).
+- **Sorted dicts:** `dict` uses `BTreeMap`, so iteration order is sorted by key. Sets are sorted too. For large dicts, `hashdict` is much faster and keeps insertion order like Python. It is a type of its own: `hashdict(d)` and `dict(h)` convert. Dict keys and set items must be `int`, `str`, `bool`, or tuples of these.
+- **Modules:** imported `.rat` files may only contain `def`, `class`, `import` and constants (no top-level script statements).
+- **Functions only read constants:** a top-level variable that is changed, or whose value isn't a constant, can't be read in a function. Pass it as a parameter.
 - **Truthiness in conditions only:** `if`/`while`/`not` and `and`/`or` inside conditions support truthiness (`0`, `""`, empty collections and `None` are false, also for a `T | None`); `x = a or b` outside conditions requires `bool` operands.
 - **Operators on classes:** `__iadd__` and the like must always end with `return self`. If only `__add__` is defined, `a += b` means `a = a + b`.
 - **`isinstance` works on variables:** `if isinstance(x, Dog):` lets you use `x` as a `Dog` until `x` is assigned again. For `self.pet` or `pets[0]`, store it in a variable first.
@@ -245,6 +279,11 @@ Uncaught exceptions print `RatError: Kind: message` followed by `  --> file:line
 - [`examples/primes.rat`](examples/primes.rat)
 - [`examples/strings.rat`](examples/strings.rat)
 - [`examples/optional.rat`](examples/optional.rat)
+- [`examples/tree.rat`](examples/tree.rat)
+- [`examples/word_count.rat`](examples/word_count.rat)
+- [`examples/enums_match.rat`](examples/enums_match.rat)
+- [`examples/closures.rat`](examples/closures.rat)
+- [`examples/sets_and_files.rat`](examples/sets_and_files.rat)
 - [`examples/exceptions.rat`](examples/exceptions.rat)
 - [`examples/shapes.rat`](examples/shapes.rat)
 - [`examples/generics.rat`](examples/generics.rat)

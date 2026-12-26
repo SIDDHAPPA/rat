@@ -1,0 +1,30 @@
+# A binary search tree, with None checks on fields.
+class Node:
+    key: int
+    left: Node | None = None
+    right: Node | None = None
+
+    def insert(self, key: int):
+        if key < self.key:
+            if self.left is None:
+                self.left = Node(key)
+            else:
+                self.left.insert(key)
+        elif key > self.key:
+            if self.right is None:
+                self.right = Node(key)
+            else:
+                self.right.insert(key)
+
+
+def keys(node: Node | None) -> list[int]:
+    if node is None:
+        return []
+    return keys(node.left) + [node.key] + keys(node.right)
+
+
+def main():
+    root = Node(50)
+    for key in [30, 70, 20, 40, 60, 80]:
+        root.insert(key)
+    print(keys(root))
