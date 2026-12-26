@@ -73,7 +73,7 @@ pub fn generate(program: &Program, typed: &Typed) -> String {
         tmp_counter: 0,
     };
 
-    cg.line("#![allow(warnings)]");
+    cg.line("#![allow(warnings, arithmetic_overflow, unconditional_panic)]");
     cg.out.push_str(PRELUDE);
     cg.out.push('\n');
 

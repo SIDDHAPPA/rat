@@ -1,0 +1,4 @@
+g = 10
+
+def foo() -> int:
+    return g

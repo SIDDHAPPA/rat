@@ -1,0 +1,5 @@
+def main():
+    flag = True
+    if flag:
+        x = 1
+    print(x)

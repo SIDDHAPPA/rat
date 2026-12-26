@@ -1,0 +1,7 @@
+class Point:
+    x: float
+
+def main():
+    points = [Point(1.0)]
+    for p in points:
+        p.x += 1.0

@@ -1,0 +1,2 @@
+can't tell what type of items `xs` holds; write `xs: list[int] = []`
+2:5
