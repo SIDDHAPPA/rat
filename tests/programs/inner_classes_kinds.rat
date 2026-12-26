@@ -1,0 +1,65 @@
+LIMIT = 3
+def f() -> None:
+    class Color(Enum):
+        Red
+        Mix(a: int, b: int)
+        def n(self) -> int:
+            match self:
+                case Color.Red:
+                    return 1
+                case Color.Mix(a, b):
+                    return a + b
+    print(Color.Red, Color.Mix(1, 2).n(), Color.Red == Color.Red)
+    c: Color = Color.Mix(5, 6)
+    match c:
+        case Color.Red:
+            print("r")
+        case Color.Mix(x, y):
+            print(x, y)
+f()
+def g() -> None:
+    class Speaks(Protocol):
+        def say(self) -> str: ...
+    class Dog:
+        name: str = "rex"
+        def say(self) -> str:
+            return self.name + str(LIMIT)
+    class Box[T]:
+        v: T
+        def __init__(self, v: T):
+            self.v = v
+        def get(self) -> T:
+            return self.v
+    def talk(s: Speaks) -> None:
+        print(s.say())
+    talk(Dog())
+    b: Box[int] = Box(4)
+    print(b.get(), Box("s").get())
+    print(Dog())
+    d: int | Dog = Dog()
+    if isinstance(d, Dog):
+        print(d.name)
+g()
+class Gen[T]:
+    v: T
+    def __init__(self, v: T):
+        self.v = v
+    def run(self) -> T:
+        class K:
+            n: int = 2
+        print(K().n)
+        return self.v
+    def run2(self) -> T:
+        def h() -> T:
+            return self.v
+        return h()
+print(Gen("t").run(), Gen(4).run2())
+async def m() -> None:
+    class J:
+        n: int = 1
+        async def go(self) -> int:
+            self.n += 1
+            return self.n
+    j = J()
+    print(await j.go(), j.n)
+await m()

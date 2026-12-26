@@ -1,0 +1,5 @@
+def f(n: int) -> None:
+    class A:
+        v: int = n
+    print(A().v)
+f(1)

@@ -1,0 +1,116 @@
+def a() -> None:
+    class Point:
+        x: int
+        y: int
+        def __init__(self, x: int, y: int):
+            self.x = x
+            self.y = y
+        def add(self, o: Point) -> Point:
+            return Point(self.x + o.x, self.y + o.y)
+        def __repr__(self) -> str:
+            return f"Point({self.x}, {self.y})"
+    p = Point(1, 2).add(Point(3, 4))
+    ps: list[Point] = [p]
+    ps.append(Point(0, 0))
+    print(p, ps, isinstance(p, Point))
+    def far(q: Point) -> int:
+        return Point(q.x, q.x).x + q.y
+    print(far(p))
+    match p:
+        case Point(x=4, y=yy):
+            print("four", yy)
+        case _:
+            print("no")
+def b() -> str:
+    class Point:
+        name: str
+        def __init__(self, name: str):
+            self.name = name
+    class Sub(Point):
+        def hi(self) -> str:
+            return "hi " + self.name
+    return Sub("b").hi()
+class Point:
+    z: int
+    def __init__(self, z: int):
+        self.z = z
+    def go(self) -> int:
+        class Helper:
+            v: int
+            def __init__(self, v: int):
+                self.v = v
+            def twice(self) -> int:
+                def dbl(k: int) -> int:
+                    return k * 2 + self.v * 0
+                return dbl(self.v)
+        return Helper(self.z).twice()
+a()
+print(b(), Point(9).z, Point(9).go())
+def c(n: int) -> int:
+    class TooBig(Exception):
+        pass
+    try:
+        if n > 3:
+            raise TooBig("big")
+    except TooBig as e:
+        print("caught", e)
+        return -1
+    return n
+print(c(1), c(5))
+def loops() -> None:
+    for i in range(2):
+        class Count:
+            n: int
+            def __init__(self):
+                self.n = 0
+            def inc(self) -> None:
+                self.n += 1
+        k = Count()
+        k.inc()
+        k.inc()
+        print(i, k.n)
+loops()
+def outer() -> None:
+    def inner() -> None:
+        class A:
+            def who(self) -> str:
+                return "inner A"
+        print(A().who())
+    class A:
+        def who(self) -> str:
+            return "outer A"
+    inner()
+    print(A().who())
+outer()
+if True:
+    class Late:
+        q: int
+        def __init__(self, q: int):
+            self.q = q
+    print(Late(4).q)
+def shadow(Point: int) -> int:
+    return Point + 1
+print(shadow(1))
+def stack() -> None:
+    class Node:
+        v: int
+        next: Node | None
+        def __init__(self, v: int, next: Node | None):
+            self.v = v
+            self.next = next
+    head: Node | None = None
+    for i in range(4):
+        head = Node(i, head)
+    while head is not None:
+        print(head.v, end=" ")
+        head = head.next
+    print()
+stack()
+def gen():
+    class It:
+        def items(self):
+            yield 1
+            yield 2
+    for x in It().items():
+        yield x * 10
+print(list(gen()))

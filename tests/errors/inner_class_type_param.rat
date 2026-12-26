@@ -1,0 +1,7 @@
+def f[T](x: T) -> None:
+    class A:
+        v: T
+        def __init__(self, v: T):
+            self.v = v
+    print(A(x).v)
+f(1)

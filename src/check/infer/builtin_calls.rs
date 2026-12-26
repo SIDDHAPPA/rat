@@ -1,7 +1,7 @@
 //! Checking built-in functions and the methods of built-in types.
 
 use super::*;
-use crate::parser::{AT_LEAST, EXACTLY};
+use crate::parser::{AT_LEAST, EXACTLY, SHOW_REPR, SHOW_STR};
 
 impl<'a> Checker<'a> {
     /// Checks an argument that is stored in or looked up in a container of `want` items.
@@ -526,6 +526,11 @@ impl<'a> Checker<'a> {
         args: &[CallArg],
         span: Span,
     ) -> Type {
+        let name = match name {
+            SHOW_REPR => "repr",
+            SHOW_STR => "str",
+            _ => name,
+        };
         let orders = matches!(name, "sorted" | "min" | "max");
         let tys: Vec<Type> = args
             .iter()

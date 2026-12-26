@@ -1,0 +1,10 @@
+def f() -> None:
+    def h() -> int:
+        return 1
+    class A:
+        def go(self) -> int:
+            def k() -> int:
+                return h()
+            return k()
+    print(A().go())
+f()

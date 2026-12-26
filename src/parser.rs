@@ -1,7 +1,7 @@
 use crate::ast::*;
 use crate::diagnostics::{Diagnostic, Span};
 use crate::lexer::{lex_fragment, FStringRawPart, Token, TokenKind};
-use crate::nest::flatten;
+use crate::nest::{flatten, InnerClass, Inside};
 
 struct Parser {
     tokens: Vec<Token>,
@@ -25,6 +25,8 @@ struct Parser {
     inner: crate::nest::Inner,
     /// Those that got a place of their own.
     moved_out: Vec<FnDef>,
+    /// Classes and enums inside functions.
+    inner_classes: Vec<InnerClass>,
     class_type_params: Vec<TypeParam>,
 }
 
@@ -61,6 +63,9 @@ pub const CHAIN_NAME: &str = "__rat_chain";
 pub const STAR: &str = "__rat_star";
 /// The built-in that hands a value to the loop over a generator.
 pub const YIELD: &str = "__rat_yield";
+/// The built-ins `repr` and `str` for `{x!r}` and `{x!s}`, also where those names mean something else.
+pub const SHOW_REPR: &str = "__rat_repr";
+pub const SHOW_STR: &str = "__rat_str";
 /// `(xs, n)`: the list `xs`, if it has `n` items or more.
 pub const AT_LEAST: &str = "__rat_at_least";
 /// `(xs, n)`: the list `xs`, if it has just `n` items.
@@ -87,6 +92,7 @@ impl Parser {
             loose_generators: Vec::new(),
             inner: Vec::new(),
             moved_out: Vec::new(),
+            inner_classes: Vec::new(),
             class_type_params: Vec::new(),
         }
     }
@@ -217,6 +223,7 @@ impl Parser {
             self.skip_newlines();
         }
         items.extend(self.moved_out.drain(..).map(TopItem::Func));
+        items.extend(self.inner_classes.drain(..).map(|c| c.item));
         Ok(Program {
             items,
             next_id: self.next_id,
@@ -612,6 +619,7 @@ impl Parser {
         self.expect(&TokenKind::Colon, "`:`")?;
         self.fn_depth += 1;
         let outer_has_yield = std::mem::take(&mut self.has_yield);
+        let before = (self.inner.len(), self.moved_out.len(), self.inner_classes.len());
         let body = self.parse_suite()?;
         let is_generator = std::mem::replace(&mut self.has_yield, outer_has_yield);
         self.fn_depth -= 1;
@@ -634,6 +642,14 @@ impl Parser {
             needs: Vec::new(),
             outer_type_params: Vec::new(),
         };
+        if self.inner_classes.len() > before.2 {
+            let inside = Inside {
+                functions: &mut self.inner[before.0..],
+                moved_out: &mut self.moved_out[before.1..],
+                classes: &mut self.inner_classes[before.2..],
+            };
+            crate::nest::name_classes(&mut f, inside)?;
+        }
         if self.fn_depth == 0 {
             self.moved_out.extend(flatten(&mut f, &mut self.inner, &self.class_type_params)?);
         }
@@ -648,6 +664,23 @@ impl Parser {
         let item = self.parse_class_rest(cls_tok, name, name_span, type_params);
         self.class_type_params.clear();
         item
+    }
+
+    /// A class that isn't at the top level of the file. It leaves a `pass` where it was.
+    fn parse_inner_class(&mut self) -> Result<Stmt, Diagnostic> {
+        let id = self.fresh_id();
+        // Its methods are no functions inside the one around the class.
+        let fn_depth = std::mem::take(&mut self.fn_depth);
+        let has_yield = std::mem::take(&mut self.has_yield);
+        let type_params = std::mem::take(&mut self.class_type_params);
+        let start = self.peek().span;
+        let name_span = self.tokens.get(self.pos + 1).map_or(start, |t| t.span);
+        let item = self.parse_class_or_enum()?;
+        self.fn_depth = fn_depth;
+        self.has_yield = has_yield;
+        self.class_type_params = type_params;
+        self.inner_classes.push(InnerClass { id, item, name_span, is_named: fn_depth == 0 });
+        Ok(Stmt { id, kind: StmtKind::Pass, span: start })
     }
 
     fn parse_class_rest(
@@ -747,6 +780,10 @@ impl Parser {
                 _ => {
                     if let Some(err) = self.reserved_error(self.peek()) {
                         return Err(err);
+                    }
+                    if matches!(self.peek_kind(), TokenKind::Class) {
+                        return Err(Diagnostic::new("a class can't be inside another class", self.peek().span)
+                            .with_help("move it out, in front of this one"));
                     }
                     return Err(Diagnostic::new(
                         "expected field declaration or method definition in class body",
@@ -1077,10 +1114,7 @@ impl Parser {
                 }
                 Ok(Stmt { id, kind: StmtKind::Pass, span })
             }
-            TokenKind::Class => Err(Diagnostic::new(
-                "nested `class` isn't supported in Rat yet",
-                self.peek().span,
-            )),
+            TokenKind::Class => self.parse_inner_class(),
             _ => self.parse_simple_stmt(),
         }
     }
@@ -2990,13 +3024,14 @@ impl Parser {
                             start,
                             line,
                             col,
+                            conversion,
                             format_spec,
                             spec_span,
                         } => {
                             let mut sub_tokens = lex_fragment(&raw, start, line, col)?;
                             crate::lexer::set_file(&mut sub_tokens, self.file);
                             let mut sub_parser = Parser::new(sub_tokens, self.next_id, self.file);
-                            let sub_expr = sub_parser.parse_expr()?;
+                            let mut sub_expr = sub_parser.parse_expr()?;
                             if !matches!(
                                 sub_parser.peek_kind(),
                                 TokenKind::Newline | TokenKind::Eof
@@ -3007,6 +3042,15 @@ impl Parser {
                                 ));
                             }
                             self.next_id = sub_parser.next_id;
+                            if let Some(c) = conversion {
+                                let span = sub_expr.span;
+                                let name = if c == 'r' { SHOW_REPR } else { SHOW_STR };
+                                let kind = ExprKind::Name(name.to_string());
+                                let callee = Box::new(Expr { id: self.fresh_id(), kind, span });
+                                let args = vec![CallArg { name: None, value: sub_expr, span }];
+                                let kind = ExprKind::Call { callee, args };
+                                sub_expr = Expr { id: self.fresh_id(), kind, span };
+                            }
                             parts.push(FStringPart::Expr {
                                 expr: Box::new(sub_expr),
                                 format_spec,

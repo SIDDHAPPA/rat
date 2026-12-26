@@ -462,7 +462,8 @@ fn rewrite_type_ann(
     }
 }
 
-fn rewrite_items(
+/// Gives `own` names to what they stand for, in types, patterns and code.
+pub fn rewrite_items(
     items: &mut [TopItem],
     own: &HashMap<String, String>,
     from: &HashMap<String, String>,
@@ -525,7 +526,7 @@ fn rewrite_items(
     }
 }
 
-fn rewrite_fn(
+pub fn rewrite_fn(
     f: &mut FnDef,
     outer_tps: &HashSet<String>,
     own: &HashMap<String, String>,

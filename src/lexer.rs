@@ -8,6 +8,8 @@ pub enum FStringRawPart {
         start: usize,
         line: usize,
         col: usize,
+        /// The `r` in `{x!r}`.
+        conversion: Option<char>,
         format_spec: Option<String>,
         spec_span: Option<Span>,
     },
@@ -821,6 +823,31 @@ impl<'a> Lexer<'a> {
                     (self.src[expr_start_pos..expr_end_pos].to_string(), None, None)
                 };
 
+                // `{x!r}`
+                let mut raw = raw;
+                let mut conversion = None;
+                if let Some((before, name)) = raw.rsplit_once('!') {
+                    let letters = name.trim_end();
+                    if !letters.is_empty() && letters.chars().all(|c| c.is_ascii_alphabetic()) {
+                        let at = expr_start_pos + before.len();
+                        let has_newline = self.src[expr_start_pos..at].contains('\n');
+                        let span = match has_newline {
+                            true => Span::new(brace_abs, self.abs_pos(), brace_line, brace_col),
+                            false => {
+                                let start = expr_start_abs + before.len();
+                                let col = expr_col + before.chars().count();
+                                Span::new(start, start + 1 + letters.len(), expr_line, col)
+                            }
+                        };
+                        if !matches!(letters, "r" | "s") {
+                            return Err(Diagnostic::new(format!("`!{}` isn't supported in an f-string", letters), span)
+                                .with_help("use `!r` for the text that `repr` gives, or `!s` for that of `str`"));
+                        }
+                        conversion = letters.chars().next();
+                        raw = before.to_string();
+                    }
+                }
+
                 if raw.trim().is_empty() {
                     return Err(Diagnostic::new(
                         "empty expression in f-string",
@@ -828,11 +855,19 @@ impl<'a> Lexer<'a> {
                     ));
                 }
 
+                // `{ x }`: a space in front would look like an indented line.
+                let code = raw.trim_start();
+                let skipped = &raw[..raw.len() - code.len()];
+                let col = match skipped.rsplit_once('\n') {
+                    Some((_, last)) => last.chars().count() + 1,
+                    None => expr_col + skipped.chars().count(),
+                };
                 parts.push(FStringRawPart::Expr {
-                    raw,
-                    start: expr_start_abs,
-                    line: expr_line,
-                    col: expr_col,
+                    start: expr_start_abs + skipped.len(),
+                    line: expr_line + skipped.matches('\n').count(),
+                    col,
+                    raw: code.to_string(),
+                    conversion,
                     format_spec,
                     spec_span,
                 });

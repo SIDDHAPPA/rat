@@ -18,6 +18,7 @@
 use crate::ast::*;
 use crate::constants::{assigned_names, local_names};
 use crate::diagnostics::{Diagnostic, Span};
+use crate::modules::{rewrite_fn, rewrite_items};
 use std::collections::{HashMap, HashSet};
 
 const INNER: &str = "__rat_inner_";
@@ -54,6 +55,126 @@ pub fn flatten(f: &mut FnDef, inner: &mut Inner, class_type_params: &[TypeParam]
     let mut done = nest.done;
     find_needs(&mut done);
     Ok(done)
+}
+
+/// A class or enum in a function or in a block outside of functions.
+pub struct InnerClass {
+    /// Of the `pass` where it was.
+    pub id: NodeId,
+    pub item: TopItem,
+    pub name_span: Span,
+    /// Has it got the name that it keeps?
+    pub is_named: bool,
+}
+
+impl InnerClass {
+    fn name(&mut self) -> Option<&mut String> {
+        match &mut self.item {
+            TopItem::Class(c) => Some(&mut c.name),
+            TopItem::Enum(e) => Some(&mut e.name),
+            _ => None,
+        }
+    }
+
+    fn methods(&self) -> &[FnDef] {
+        match &self.item {
+            TopItem::Class(c) => &c.methods,
+            TopItem::Enum(e) => &e.methods,
+            _ => &[],
+        }
+    }
+}
+
+/// What the parser found in the body of a function.
+pub struct Inside<'a> {
+    pub functions: &'a mut [(NodeId, FnDef)],
+    /// Functions from inside the methods of `classes`.
+    pub moved_out: &'a mut [FnDef],
+    pub classes: &'a mut [InnerClass],
+}
+
+/// Gives the classes right inside `f` names of their own: `A` becomes `__rat_inner_7_A`. That lets
+/// them stand outside of `f`, like any other class.
+pub fn name_classes(f: &mut FnDef, inside: Inside) -> Result<(), Diagnostic> {
+    let Inside { functions, moved_out, classes } = inside;
+    let mut ids = HashSet::new();
+    pass_ids(&f.body, &mut ids);
+    let mut others = local_names(f);
+    others.extend(functions.iter().filter(|(id, _)| ids.contains(id)).map(|(_, g)| g.name.clone()));
+    let mut names = HashMap::new();
+    for c in classes.iter_mut().filter(|c| !c.is_named) {
+        c.is_named = true;
+        let span = c.name_span;
+        let Some(name) = c.name() else { continue };
+        if others.contains(name) || names.contains_key(name) {
+            let msg = format!("`{}` is already the name of something else in `{}`", name, f.name);
+            return Err(Diagnostic::new(msg, span).with_help("pick another name"));
+        }
+        let new = format!("{}{}_{}", INNER, f.id.0, name);
+        names.insert(std::mem::replace(name, new.clone()), new);
+    }
+
+    // A method can run after `f` is done, so it can't use the variables of `f`.
+    let methods = classes.iter().flat_map(|c| c.methods()).chain(moved_out.iter());
+    let defaults = classes.iter().flat_map(|c| match &c.item {
+        TopItem::Class(c) => c.fields.iter().filter_map(|f| f.default.as_ref()).collect(),
+        _ => Vec::new(),
+    });
+    let mut parts: Vec<(HashSet<String>, Vec<&Expr>)> = Vec::new();
+    for m in methods {
+        let mut used = HashSet::new();
+        used_names(&m.body, &mut used);
+        let mut own = local_names(m);
+        own.extend(global_names(&m.body).into_iter().map(|(n, _)| n));
+        used.retain(|n| !own.contains(n));
+        let mut exprs = Vec::new();
+        all_exprs(&m.body, &mut exprs);
+        parts.push((used, exprs));
+        parts.extend(m.params.iter().filter_map(|p| p.default.as_ref()).map(used_by));
+    }
+    parts.extend(defaults.map(used_by));
+    for (used, exprs) in parts {
+        let mut found: Vec<&String> = used.iter().filter(|n| others.contains(*n)).collect();
+        found.sort();
+        let Some(n) = found.first() else { continue };
+        let mut span = f.name_span;
+        for e in exprs.iter().rev() {
+            e.walk(&mut |e| {
+                if matches!(&e.kind, ExprKind::Name(m) if m == *n) {
+                    span = e.span;
+                }
+            });
+        }
+        return Err(Diagnostic::new(format!("a class inside a function can't use `{}` of that function", n), span)
+            .with_help("pass it to `__init__` and store it in a field"));
+    }
+
+    // The parameters of `f` are outside of its body, so they can't mean a class in there.
+    let head = (f.type_params.clone(), f.params.clone(), f.ret_ann.clone());
+    let none = HashMap::new();
+    let outer = HashSet::new();
+    let inner = functions.iter_mut().map(|(_, g)| g);
+    for g in inner.chain(moved_out).chain([&mut *f]) {
+        rewrite_fn(g, &outer, &names, &none, &none);
+    }
+    (f.type_params, f.params, f.ret_ann) = head;
+    for c in classes {
+        rewrite_items(std::slice::from_mut(&mut c.item), &names, &none, &none);
+    }
+    Ok(())
+}
+
+fn used_by(e: &Expr) -> (HashSet<String>, Vec<&Expr>) {
+    let mut used = HashSet::new();
+    used_in_expr(e, &mut Vec::new(), &mut used);
+    (used, vec![e])
+}
+
+fn all_exprs<'a>(stmts: &'a [Stmt], out: &mut Vec<&'a Expr>) {
+    for s in stmts {
+        out.extend(s.own_exprs());
+        s.blocks().into_iter().for_each(|b| all_exprs(b, out));
+    }
 }
 
 struct Nest<'a> {

@@ -1,0 +1,2 @@
+a class inside a function can't use `n` of that function
+3:18

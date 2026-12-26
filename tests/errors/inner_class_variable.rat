@@ -1,0 +1,6 @@
+def f(n: int) -> None:
+    class A:
+        def go(self) -> int:
+            return 1 + n
+    print(A().go())
+f(1)

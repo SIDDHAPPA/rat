@@ -1,0 +1,2 @@
+a class inside a function can't use `h` of that function
+7:24

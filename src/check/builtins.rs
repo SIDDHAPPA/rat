@@ -1,4 +1,4 @@
-use crate::parser::YIELD;
+use crate::parser::{SHOW_REPR, SHOW_STR, YIELD};
 
 pub const BUILTIN_NAMES: &[&str] = &[
     "print",
@@ -37,6 +37,8 @@ pub const BUILTIN_NAMES: &[&str] = &[
     "next",
     "iter",
     YIELD,
+    SHOW_REPR,
+    SHOW_STR,
 ];
 
 pub const LIST_METHODS: &[&str] = &[

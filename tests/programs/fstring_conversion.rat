@@ -1,0 +1,25 @@
+s = "it's"
+n = 5
+xs = ["a", "b"]
+print(f"{s!r} {s!s} {n!r} {xs!r} {xs!s}")
+print(f"{ n } { n + 1 :>4}")
+print(f"[{s!r:>10}] [{s!s:<7}] [{n!s:>4}] [{n!r:^5}]")
+print(f"{s !r} {s!r } {n != 5} {n!=4}")
+print(f"{'a!r'} {xs[0]!r} {s + '!'!r} {'x' if n else 'y'!r}")
+print(f"{None!r} {1.0!r} {(1, 'a')!r} { {'k': 'v'}!r}")
+class P:
+    x: int
+    def __init__(self, x: int):
+        self.x = x
+    def __repr__(self) -> str:
+        return f"P({self.x!r})"
+    def __str__(self) -> str:
+        return "str"
+p = P(3)
+print(f"{p} {p!r} {p!s} {[p]!r} {p!r:>8}|{p!s:>8}")
+def f(str: int, repr: int) -> None:
+    print(f"{str!r} {repr!s:>3}")
+f(1, 2)
+print([f"{x!r}" for x in xs])
+print(f'''{
+    s!r}''')
