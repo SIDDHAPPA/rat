@@ -58,6 +58,7 @@ pub struct Param {
 pub struct FnDef {
     pub id: NodeId,
     pub name: String,
+    pub type_params: Vec<String>,
     pub params: Vec<Param>,
     pub ret_ann: Option<TypeAnn>,
     pub body: Vec<Stmt>,

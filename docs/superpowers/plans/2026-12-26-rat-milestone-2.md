@@ -7,6 +7,6 @@
 - [x] Phase A — Optional types and `None` narrowing
 - [x] Phase B — Exceptions (`try`/`except`/`else`/`finally`, `raise`, `assert`)
 - [x] Phase C — Class inheritance and dynamic dispatch
-- [ ] Phase D — Generic functions
+- [x] Phase D — Generic functions
 - [ ] Phase E — Multi-file user modules
 - [ ] Phase F — Examples, README, full verification, and push

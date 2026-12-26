@@ -1,0 +1,36 @@
+class Score:
+    val: int
+
+def first[T](xs: list[T]) -> T:
+    return xs[0]
+
+def largest[T](xs: list[T]) -> T:
+    best = xs[0]
+    for x in xs:
+        if x > best:
+            best = x
+    return best
+
+def swap_pair[T, U](p: tuple[T, U]) -> tuple[U, T]:
+    a, b = p
+    return b, a
+
+def contains[T](xs: list[T], target: T) -> bool:
+    for x in xs:
+        if x == target:
+            return True
+    return False
+
+def first_is_largest[T](xs: list[T]) -> bool:
+    return first(xs) == largest(xs)
+
+def main():
+    nums = [3, 9, 1, 5]
+    words = ["pear", "apple", "zebra"]
+    scores = [Score(10), Score(40), Score(25)]
+    print(first(nums), largest(nums))
+    print(first(words), largest(words))
+    print(first(scores), largest(scores))
+    print(swap_pair((42, "hi")))
+    print(contains(nums, 9), contains(words, "mango"))
+    print(first_is_largest([5, 1, 2]), first_is_largest(nums))

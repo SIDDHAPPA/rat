@@ -239,7 +239,7 @@ impl<'a> Codegen<'a> {
         let mut variants = vec![cname.to_string()];
         variants.extend(descs.iter().cloned());
 
-        self.line("#[derive(Clone, Debug, PartialEq)]");
+        self.line("#[derive(Clone, Debug, PartialEq, PartialOrd)]");
         self.line(&format!("enum {} {{", enum_name));
         self.indent += 1;
         for v in &variants {
@@ -446,7 +446,7 @@ impl<'a> Codegen<'a> {
         let cname = escape_rust_type_name(&c.name);
         let cinfo = self.typed.classes.get(&c.name).unwrap();
 
-        self.line("#[derive(Clone, Debug, PartialEq)]");
+        self.line("#[derive(Clone, Debug, PartialEq, PartialOrd)]");
         self.line(&format!("struct {} {{", cname));
         self.indent += 1;
         for f in &cinfo.fields {
@@ -594,14 +594,30 @@ impl<'a> Codegen<'a> {
         } else {
             Self::rust_fn_name(&f.name)
         };
+        let generics = if sig.type_params.is_empty() {
+            String::new()
+        } else {
+            let bounds: Vec<String> = sig
+                .type_params
+                .iter()
+                .map(|tp| {
+                    format!(
+                        "{}: Clone + Default + PartialEq + PartialOrd + RatShow + std::fmt::Debug",
+                        tp
+                    )
+                })
+                .collect();
+            format!("<{}>", bounds.join(", "))
+        };
         let ret_str = if sig.ret == Type::None {
             String::new()
         } else {
             format!(" -> {}", self.rt(&sig.ret))
         };
         self.line(&format!(
-            "fn {}({}){} {{",
+            "fn {}{}({}){} {{",
             fn_name,
+            generics,
             params.join(", "),
             ret_str
         ));

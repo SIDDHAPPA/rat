@@ -43,6 +43,7 @@ pub struct ParamInfo {
 pub struct FuncSig {
     pub key: String,
     pub name: String,
+    pub type_params: Vec<String>,
     pub params: Vec<ParamInfo>, // excludes `self`
     pub ret: Type,
     pub ret_annotated: bool,

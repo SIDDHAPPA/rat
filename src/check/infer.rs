@@ -30,6 +30,7 @@ struct Checker<'a> {
     cur_narrowed: HashSet<String>,
     cur_except_depth: usize,
     cur_finally_depth: usize,
+    cur_type_params: HashSet<String>,
     cur_ret_ty: Type,
     cur_ret_annotated: bool,
     cur_saw_return_value: bool,
@@ -69,6 +70,7 @@ pub fn infer_program(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
         cur_narrowed: HashSet::new(),
         cur_except_depth: 0,
         cur_finally_depth: 0,
+        cur_type_params: HashSet::new(),
         cur_ret_ty: Type::None,
         cur_ret_annotated: true,
         cur_saw_return_value: false,
@@ -483,6 +485,18 @@ impl<'a> Checker<'a> {
 
     fn register_func(&mut self, key: &str, f: &'a FnDef, class_name: Option<&str>) {
         let is_method = class_name.is_some();
+        if is_method && !f.type_params.is_empty() {
+            self.diags.push(Diagnostic::new(
+                "generic methods aren't supported yet",
+                f.name_span,
+            ));
+        }
+        let saved_tps = std::mem::take(&mut self.cur_type_params);
+        if !is_method {
+            for tp in &f.type_params {
+                self.cur_type_params.insert(tp.clone());
+            }
+        }
         let has_self = is_method && f.params.first().map(|p| p.name == "self").unwrap_or(false);
         let mut params = Vec::new();
         for (i, p) in f.params.iter().enumerate() {
@@ -515,12 +529,14 @@ impl<'a> Checker<'a> {
         } else {
             (self.store.fresh_var(), false)
         };
+        self.cur_type_params = saved_tps;
 
         self.typed.func_sigs.insert(
             key.to_string(),
             FuncSig {
                 key: key.to_string(),
                 name: f.name.clone(),
+                type_params: f.type_params.clone(),
                 params,
                 ret,
                 ret_annotated,
@@ -599,6 +615,7 @@ impl<'a> Checker<'a> {
                     ));
                     Type::Unknown
                 }
+                other if self.cur_type_params.contains(other) => Type::Param(other.to_string()),
                 other if self.typed.classes.contains_key(other) => Type::Class(other.to_string()),
                 "Optional" => {
                     self.diags.push(Diagnostic::new(
@@ -726,7 +743,11 @@ impl<'a> Checker<'a> {
         let saved_params = std::mem::take(&mut self.cur_params);
         let saved_for_vars = std::mem::take(&mut self.cur_for_vars);
         let saved_narrowed = std::mem::take(&mut self.cur_narrowed);
+        let saved_tps = std::mem::take(&mut self.cur_type_params);
         let saved_ret_ty = std::mem::replace(&mut self.cur_ret_ty, sig.ret.clone());
+        for tp in &sig.type_params {
+            self.cur_type_params.insert(tp.clone());
+        }
         let saved_ret_ann = std::mem::replace(&mut self.cur_ret_annotated, sig.ret_annotated);
         let saved_saw_ret = std::mem::replace(&mut self.cur_saw_return_value, false);
 
@@ -793,6 +814,7 @@ impl<'a> Checker<'a> {
         self.cur_params = saved_params;
         self.cur_for_vars = saved_for_vars;
         self.cur_narrowed = saved_narrowed;
+        self.cur_type_params = saved_tps;
         self.cur_ret_ty = saved_ret_ty;
         self.cur_ret_annotated = saved_ret_ann;
         self.cur_saw_return_value = saved_saw_ret;
@@ -2215,6 +2237,15 @@ impl<'a> Checker<'a> {
                     if (rl == Type::Int && rr == Type::Str) || (rl == Type::Str && rr == Type::Int)
                     {
                         d = d.with_help("convert with str(...)");
+                    } else if matches!(rl, Type::Param(_)) || matches!(rr, Type::Param(_)) {
+                        d = Diagnostic::new(
+                            format!(
+                                "can't add `{}` and `{}` (generic types only support comparison and printing)",
+                                rl.display(),
+                                rr.display()
+                            ),
+                            span,
+                        );
                     } else if let Some(h) = optional_operand_help(left, &rl, right, &rr) {
                         d = d.with_help(h);
                     }
@@ -2382,15 +2413,41 @@ impl<'a> Checker<'a> {
         if self.typed.func_sigs.contains_key(name) {
             self.ensure_checked(name, span);
             let sig = self.typed.func_sigs.get(name).unwrap().clone();
-            let arg_map = self.match_args(&sig.name, &sig.params, args, span);
-            self.typed.call_info.insert(
-                call_id,
-                CallInfo {
-                    kind: CallKind::UserFn(name.clone()),
-                    arg_map,
-                },
-            );
-            return self.store.deep_resolve(&sig.ret);
+            if sig.type_params.is_empty() {
+                let arg_map = self.match_args(&sig.name, &sig.params, args, span);
+                self.typed.call_info.insert(
+                    call_id,
+                    CallInfo {
+                        kind: CallKind::UserFn(name.clone()),
+                        arg_map,
+                    },
+                );
+                return self.store.deep_resolve(&sig.ret);
+            } else {
+                let mut subst: HashMap<String, Type> = HashMap::new();
+                for tp in &sig.type_params {
+                    subst.insert(tp.clone(), self.store.fresh_var());
+                }
+                let inst_params: Vec<ParamInfo> = sig
+                    .params
+                    .iter()
+                    .map(|p| ParamInfo {
+                        name: p.name.clone(),
+                        ty: subst_type_params(&p.ty, &subst),
+                        default: p.default.clone(),
+                    })
+                    .collect();
+                let inst_ret = subst_type_params(&sig.ret, &subst);
+                let arg_map = self.match_args(&sig.name, &inst_params, args, span);
+                self.typed.call_info.insert(
+                    call_id,
+                    CallInfo {
+                        kind: CallKind::UserFn(name.clone()),
+                        arg_map,
+                    },
+                );
+                return self.store.deep_resolve(&inst_ret);
+            }
         }
 
         // 3. Class constructor
@@ -3029,6 +3086,20 @@ fn target_root_name(expr: &Expr) -> Option<&str> {
         ExprKind::Name(n) => Some(n.as_str()),
         ExprKind::Attr { value, .. } | ExprKind::Index { value, .. } => target_root_name(value),
         _ => None,
+    }
+}
+
+fn subst_type_params(ty: &Type, subst: &HashMap<String, Type>) -> Type {
+    match ty {
+        Type::Param(name) => subst.get(name).cloned().unwrap_or_else(|| ty.clone()),
+        Type::List(t) => Type::List(Box::new(subst_type_params(t, subst))),
+        Type::Dict(k, v) => Type::Dict(
+            Box::new(subst_type_params(k, subst)),
+            Box::new(subst_type_params(v, subst)),
+        ),
+        Type::Tuple(ts) => Type::Tuple(ts.iter().map(|t| subst_type_params(t, subst)).collect()),
+        Type::Optional(t) => Type::Optional(Box::new(subst_type_params(t, subst))),
+        other => other.clone(),
     }
 }
 
