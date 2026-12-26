@@ -68,12 +68,12 @@ rat help
 
 ## Benchmark
 
-Recursive `fib(32)` (`examples/fib.rat`), measured on this machine with `/usr/bin/time -p` (warmed binary vs Python 3.14.8):
+Recursive `fib(35)` (`examples/fib.rat`), measured on this machine with `/usr/bin/time -p` (warmed binary vs Python 3.14.8):
 
 | Runtime | Result | Real Time | User Time |
 |---|---:|---:|---:|
-| **Rat** (`rustc -O -C overflow-checks=on`) | `2178309` | `0.00s` | `0.00s` |
-| **Python 3.14.8** | `2178309` | `0.13s` | `0.12s` |
+| **Rat** (`rustc -O -C overflow-checks=on`) | `9227465` | `0.02s` | `0.02s` |
+| **Python 3.14.8** | `9227465` | `0.50s` | `0.49s` |
 
 ## Quick Tour (Milestone 1)
 
@@ -101,7 +101,7 @@ Runtime errors print `RatError: ...` and exit with status `1` without Rust stack
 
 ## Differences from Python
 
-- **Static types:** every variable keeps one type; function parameters (except `self`) need type annotations. Local types, empty-free lists/dicts, and non-recursive return types are inferred.
+- **Static types:** every variable keeps one type; function parameters (except `self`) need type annotations. Local variable types, non-empty list/dict literals, and non-recursive return types are inferred.
 - **Value semantics:** assigning or passing a `list`, `str`, `dict`, or object makes an independent copy. The exception is a function parameter mutated in place, which updates the caller's value just like Python.
 - **Sorted dicts:** `dict` uses `BTreeMap`, so iteration order is sorted by key. Dict keys must be `int`, `str`, or `bool`.
 - **Truthiness in conditions only:** `if`/`while`/`not` and `and`/`or` inside conditions support truthiness; `x = a or b` outside conditions requires `bool` operands.

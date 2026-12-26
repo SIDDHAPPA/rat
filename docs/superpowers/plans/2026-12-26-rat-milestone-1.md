@@ -16,4 +16,4 @@
 - [x] 5. Widen features: lists, strs, dicts, tuples, classes, param modes, truthiness, math, enumerate/zip, defaults/kwargs, entry forms.
 - [x] 6. Compile-time and runtime error test suites.
 - [x] 7. Six examples, README, and real `fib(32)` benchmark vs Python.
-- [ ] 8. Full test/clippy/release verification and push to GitHub.
+- [x] 8. Full test/clippy/release verification and push to GitHub.

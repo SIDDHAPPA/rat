@@ -1092,6 +1092,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::approx_constant)]
     fn numbers_and_keywords() {
         let k = kinds("1_000 0xff 3.14 1e-3 try async is");
         assert_eq!(
