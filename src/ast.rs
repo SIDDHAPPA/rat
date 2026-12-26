@@ -1,0 +1,266 @@
+use crate::diagnostics::Span;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct NodeId(pub u32);
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Program {
+    pub items: Vec<TopItem>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum TopItem {
+    Func(FnDef),
+    Class(ClassDef),
+    Import(ImportStmt),
+    Stmt(Stmt),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ImportStmt {
+    Import {
+        module: String,
+        alias: Option<String>,
+        span: Span,
+    },
+    FromImport {
+        module: String,
+        names: Vec<(String, Option<String>)>,
+        span: Span,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TypeAnn {
+    pub kind: TypeAnnKind,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum TypeAnnKind {
+    Named(String),
+    Generic(String, Vec<TypeAnn>),
+    None,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Param {
+    pub id: NodeId,
+    pub name: String,
+    pub ann: Option<TypeAnn>,
+    pub default: Option<Expr>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FnDef {
+    pub id: NodeId,
+    pub name: String,
+    pub params: Vec<Param>,
+    pub ret_ann: Option<TypeAnn>,
+    pub body: Vec<Stmt>,
+    pub span: Span,
+    pub name_span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FieldDef {
+    pub name: String,
+    pub ann: TypeAnn,
+    pub default: Option<Expr>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClassDef {
+    pub id: NodeId,
+    pub name: String,
+    pub fields: Vec<FieldDef>,
+    pub methods: Vec<FnDef>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stmt {
+    pub id: NodeId,
+    pub kind: StmtKind,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ForTarget {
+    Name(String, NodeId, Span),
+    Tuple(Vec<(String, NodeId, Span)>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum StmtKind {
+    Assign {
+        target: Expr,
+        ann: Option<TypeAnn>,
+        value: Expr,
+    },
+    AugAssign {
+        target: Expr,
+        op: AugOp,
+        value: Expr,
+    },
+    Expr(Expr),
+    Return(Option<Expr>),
+    If {
+        branches: Vec<(Expr, Vec<Stmt>)>,
+        else_body: Option<Vec<Stmt>>,
+    },
+    While {
+        cond: Expr,
+        body: Vec<Stmt>,
+    },
+    For {
+        target: ForTarget,
+        iter: Expr,
+        body: Vec<Stmt>,
+    },
+    Break,
+    Continue,
+    Pass,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AugOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    FloorDiv,
+    Mod,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnaryOp {
+    Neg,
+    Pos,
+    BitNot,
+    Not,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BinOp {
+    Or,
+    And,
+    BitOr,
+    BitXor,
+    BitAnd,
+    Shl,
+    Shr,
+    Add,
+    Sub,
+    Mul,
+    Div,
+    FloorDiv,
+    Mod,
+    Pow,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CmpOp {
+    Eq,
+    NotEq,
+    Lt,
+    LtEq,
+    Gt,
+    GtEq,
+    In,
+    NotIn,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CallArg {
+    pub name: Option<String>,
+    pub value: Expr,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum FStringPart {
+    Text(String),
+    Expr {
+        expr: Box<Expr>,
+        format_spec: Option<String>,
+        spec_span: Option<Span>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Expr {
+    pub id: NodeId,
+    pub kind: ExprKind,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ExprKind {
+    Int(i64),
+    Float(f64),
+    Str(String),
+    Bool(bool),
+    None,
+    FString(Vec<FStringPart>),
+    Name(String),
+    Unary {
+        op: UnaryOp,
+        expr: Box<Expr>,
+    },
+    Binary {
+        op: BinOp,
+        left: Box<Expr>,
+        right: Box<Expr>,
+    },
+    Compare {
+        left: Box<Expr>,
+        ops: Vec<(CmpOp, Expr)>,
+    },
+    Call {
+        callee: Box<Expr>,
+        args: Vec<CallArg>,
+    },
+    Attr {
+        value: Box<Expr>,
+        name: String,
+    },
+    Index {
+        value: Box<Expr>,
+        index: Box<Expr>,
+    },
+    Slice {
+        value: Box<Expr>,
+        start: Option<Box<Expr>>,
+        stop: Option<Box<Expr>>,
+        step: Option<Box<Expr>>,
+    },
+    List(Vec<Expr>),
+    Tuple(Vec<Expr>),
+    Dict(Vec<(Expr, Expr)>),
+    ListComp {
+        elt: Box<Expr>,
+        target: ForTarget,
+        iter: Box<Expr>,
+        cond: Option<Box<Expr>>,
+    },
+}
+
+pub fn is_name_main_guard(expr: &Expr) -> bool {
+    if let ExprKind::Compare { left, ops } = &expr.kind {
+        if ops.len() == 1 && ops[0].0 == CmpOp::Eq {
+            match (&left.kind, &ops[0].1.kind) {
+                (ExprKind::Name(n), ExprKind::Str(s)) if n == "__name__" && s == "__main__" => {
+                    return true;
+                }
+                (ExprKind::Str(s), ExprKind::Name(n)) if n == "__name__" && s == "__main__" => {
+                    return true;
+                }
+                _ => {}
+            }
+        }
+    }
+    false
+}
