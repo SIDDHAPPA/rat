@@ -1,7 +1,7 @@
 use crate::ast::*;
 use crate::check::builtins::is_mutating_builtin_method;
 use crate::check::{AttrKind, CallKind, FormatPart, ParamMode};
-use crate::codegen::giving::version_suffix;
+use crate::codegen::giving::{is_super_init_key, version_suffix};
 use crate::codegen::raising::RETURNS_ERR;
 use crate::codegen::{Codegen, FnCtx};
 use crate::constants::constant_read;
@@ -824,6 +824,8 @@ impl<'a> Codegen<'a> {
                     child_ctx.param_modes.insert(cname.clone(), ParamMode::Owned);
                     child_ctx.param_types.insert(cname.clone(), cty.clone());
                 }
+                // Inside, names mean the copies.
+                let stored_params = std::mem::take(&mut self.stored_params);
                 let mut pat_names = Vec::new();
                 let mut pat_tys = Vec::new();
                 for p in params {
@@ -870,6 +872,7 @@ impl<'a> Codegen<'a> {
                 let mut body_s = self.emit_value_coerced(body, Some(&ret_ty), &child_ctx);
                 self.frames = frames;
                 self.returns_err = returns_err;
+                self.stored_params = stored_params;
                 let mut rust_ret = self.rt(&ret_ty);
                 if raises {
                     body_s = format!("Ok({})", body_s);
@@ -1597,7 +1600,9 @@ impl<'a> Codegen<'a> {
                 let mut fields = Vec::new();
                 for (i, f) in cinfo_cls.fields.iter().enumerate() {
                     let (order, val) = if let Some(Some(ai)) = cinfo.arg_map.get(i) {
-                        (*ai, self.emit_arg(&args[*ai].value, &f.ty, ctx))
+                        // Move a value only when nothing can go wrong, or read it, any more.
+                        let is_moved = self.is_taken(&args[*ai].value);
+                        (if is_moved { usize::MAX } else { *ai }, self.emit_arg(&args[*ai].value, &f.ty, ctx))
                     } else if let Some(d) = &f.default {
                         (args.len(), self.emit_value_coerced(d, Some(&f.ty), &FnCtx::empty()))
                     } else {
@@ -2044,7 +2049,12 @@ impl<'a> Codegen<'a> {
         if let Some(param) = self.given_param(call_id) {
             modes[param] = ParamMode::BorrowMut;
         }
-        let call_args = self.emit_mapped_args(&sig.params, &modes, arg_map, args, mut_root, ctx);
+        let mut call_args = self.emit_mapped_args(&sig.params, &modes, arg_map, args, mut_root, ctx);
+        if self.given_param(call_id).is_some() && is_super_init_key(key) {
+            // Here it says how to undo what it did.
+            let undo = if self.guarded.is_some() { "&mut __rat_undo" } else { "&mut None" };
+            call_args.args.push(undo.to_string());
+        }
         let method = key.rsplit("::").next().unwrap_or(key);
         let callee = format!("({}).{}", recv, escape_rust_ident(method));
         self.call_or_return(call_id, key, &callee, &call_args)

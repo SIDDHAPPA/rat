@@ -1,0 +1,113 @@
+# Parent classes that change, or may not store, what the child gives them.
+class Base:
+    val: int
+    next: Base | None = None
+    other: Base | None = None
+    items: list[int] = []
+
+    def __init__(self, val: int, next: Base | None, items: list[int]):
+        self.val = val
+        self.items = items
+        self.items.append(val)
+        if val % 4 == 1:
+            self.next = next
+        elif val % 4 == 2:
+            self.other = next
+            return
+        if val == 9:
+            raise ValueError("base")
+        if self.next is not None:
+            self.next.val += 1000
+            self.next.items.append(-val)
+        if val == 13:
+            raise ValueError("base changed")
+
+
+class Mid(Base):
+    tag: str
+
+    def __init__(self, val: int, next: Base | None, items: list[int]):
+        try:
+            super().__init__(val, next, items)
+        finally:
+            self.tag = "mid"
+        if self.next is not None:
+            self.next.val += 1
+            self.next.next = None
+        if self.other is not None:
+            self.other.items.clear()
+        self.items.extend([7, 7])
+        if val % 3 == 0:
+            raise ValueError("mid")
+
+
+class Leaf(Mid):
+    size: int
+
+    def __init__(self, val: int, next: Base | None, items: list[int]):
+        super().__init__(val, next, items)
+        self.size = len(self.items)
+        if self.next is not None:
+            self.next.items.sort()
+            self.next.val *= 2
+        if self.other is not None:
+            self.other = self.other.next
+        self.items[0] = 99
+        if val % 5 == 0:
+            raise ValueError(f"leaf {self.items}")
+
+
+class Last(Base):
+    def __init__(self, val: int, next: Base | None, items: list[int]):
+        super().__init__(val, next, items)
+
+
+class Some:
+    n: int
+    next: Some | None = None
+
+    def __init__(self, n: int, next: Some | None):
+        self.n = n
+        if next is not None:
+            self.next = next
+
+
+class Reads(Some):
+    size: int
+
+    def __init__(self, n: int, next: Some | None):
+        super().__init__(n + (0 if next is None else 1), next)
+        self.size = 1 if next is None else next.n + 1
+        if n % 3 == 2:
+            raise ValueError(f"reads {self.size}")
+        self.grow(next)
+
+    def grow(self, other: Some | None):
+        if other is not None:
+            self.size += other.n
+
+
+class Holder:
+    base: Base | None = None
+    some: Some | None = None
+    xs: list[int] = []
+
+
+for start in range(3):
+    h = Holder()
+    for v in list(range(start, 16)) + [5, 9, 13, 2, 6]:
+        for kind in range(4):
+            try:
+                if kind == 0:
+                    h.base = Mid(v, h.base, [v])
+                elif kind == 1:
+                    h.base = Leaf(v, h.base, [v, 3])
+                elif kind == 2:
+                    h.base = Last(v, h.base, [v])
+                else:
+                    h.some = Reads(v, h.some)
+            except ValueError as e:
+                print(v, kind, "error:", e)
+            print(h)
+        if v % 7 == 6:
+            h.base = None

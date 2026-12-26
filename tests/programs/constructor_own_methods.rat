@@ -1,0 +1,169 @@
+# Constructors that pass a stored value to their own methods.
+class Calls:
+    val: int
+    next: Calls | None
+    size: int = 0
+    seen: list[int]
+
+    def __init__(self, val: int, next: Calls | None):
+        self.val = val
+        self.seen = []
+        self.next = next
+        self.check(next)
+        self.size += self.look(next)
+        if next is not None:
+            self.seen.append(next.val)
+        self.check(next)
+        if val % 5 == 4:
+            raise ValueError("after check")
+        self.val = 100 // (val - 7)
+
+    def check(self, other: Calls | None):
+        self.size += 1
+        if other is not None:
+            self.seen.extend(other.seen[:2])
+            if other.val > 20 and self.val == 3:
+                raise ValueError("in check")
+
+    def look(self, other: Calls | None) -> int:
+        return self.val if other is None else other.size
+
+
+class Uses:
+    val: int
+    next: Uses | None
+    size: int = 0
+
+    def __init__(self, val: int, next: Uses | None):
+        self.val = val
+        self.next = next
+        self.both(next)
+        if val % 3 == 2:
+            raise ValueError("uses")
+
+    def both(self, other: Uses | None):
+        if self.next is not None and other is not None:
+            self.next.val += 1
+            self.size = self.next.val * 100 + other.val
+
+
+class Looks:
+    val: int
+    next: Looks | None
+    size: int = 0
+
+    def __init__(self, val: int, next: Looks | None):
+        self.val = val
+        self.next = next
+        self.size = self.sum(next)
+        self.size += self.sum(next)
+        if val % 3 == 2:
+            raise ValueError(f"looks {self.size}")
+
+    def sum(self, other: Looks | None) -> int:
+        a = 0 if self.next is None else self.next.val
+        return a + (0 if other is None else other.val)
+
+
+class Twice:
+    val: int
+    a: Twice | None
+    b: Twice | None
+    n: int = 0
+
+    def __init__(self, val: int, a: Twice | None):
+        self.val = val
+        try:
+            self.a = a
+            self.add(a)
+        except ValueError as e:
+            print("own:", e, self.n)
+        if val > 1:
+            self.b = a
+            self.add(a)
+            if val == 4:
+                return
+        self.n += 1
+        if val == 5:
+            raise ValueError("twice")
+
+    def add(self, other: Twice | None):
+        self.n += 1
+        if other is not None:
+            self.n += other.n
+            if self.val == 3:
+                raise ValueError("add")
+
+
+class Early:
+    val: int
+    next: Early | None
+    n: int = 0
+
+    def __init__(self, val: int, next: Early | None):
+        self.val = val
+        self.next = next
+        if val == 2:
+            return
+        self.add(next)
+        if val == 3:
+            raise ValueError("early")
+
+    def add(self, other: Early | None):
+        self.n += 1 if other is None else other.n + 1
+
+
+class Keys:
+    names: list[str]
+    order: list[str]
+    more: Keys | None
+
+    def __init__(self, names: list[str], more: Keys | None, k: int):
+        self.names = names
+        self.order = sorted(["b", "a"], key=lambda s: len(s + names[0]))
+        self.note(names)
+        self.more = more
+        if k == 1:
+            raise ValueError("keys")
+
+    def note(self, names: list[str]):
+        self.order.append(names[0])
+
+
+calls: Calls | None = None
+uses: Uses | None = None
+looks: Looks | None = None
+twice: Twice | None = None
+early: Early | None = None
+keys = Keys(["a", "b", "b"], None, 0)
+for v in [1, 9, 3, 7, 1, 2, 3, 4, 5, 6, 8, 2]:
+    try:
+        calls = Calls(v, calls)
+    except (ValueError, ZeroDivisionError) as e:
+        print("error:", e)
+    print(calls)
+    try:
+        uses = Uses(v, uses)
+    except ValueError as e:
+        print("error:", e)
+    print(uses)
+    try:
+        looks = Looks(v, looks)
+    except ValueError as e:
+        print("error:", e)
+    print(looks)
+    try:
+        twice = Twice(v % 6, twice)
+    except ValueError as e:
+        print("error:", e)
+    print(twice)
+    try:
+        early = Early(v, early)
+    except ValueError as e:
+        print("error:", e)
+    print(early)
+    try:
+        keys = Keys(keys.names, keys, v)
+    except ValueError as e:
+        print("error:", e)
+    print(keys)

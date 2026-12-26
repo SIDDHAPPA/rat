@@ -45,6 +45,7 @@ pub struct Codegen<'a> {
     /// can see.
     pub kept_var: Option<String>,
     pub guarded: Option<giving::Guarded>,
+    pub waiting: Vec<giving::Waiting>,
     /// Parameters whose values were moved into fields, and the places of those fields.
     pub stored_params: HashMap<String, String>,
     /// The fields of `self` that methods read.
@@ -159,6 +160,7 @@ pub fn generate_with_mode(
         lent_raw: None,
         kept_var: None,
         guarded: None,
+        waiting: Vec::new(),
         stored_params: HashMap::new(),
         self_reads: HashMap::new(),
         in_constant: false,
@@ -167,8 +169,8 @@ pub fn generate_with_mode(
         returns_err: false,
     };
 
-    cg.giving = find_giving(&cg, program);
     cg.self_reads = find_self_reads(&cg, program);
+    cg.giving = find_giving(&cg, program);
 
     cg.line("#![allow(warnings, arithmetic_overflow, unconditional_panic)]");
     // Long expressions become deeply nested macros.
@@ -1363,9 +1365,9 @@ impl<'a> Codegen<'a> {
         for (i, p) in sig.params.iter().enumerate() {
             let rname = escape_rust_ident(&p.name);
             let by = match sig.param_modes.get(i) {
+                _ if lent == Some(i) => "&mut ",
                 Some(ParamMode::Borrow) => "&",
                 Some(ParamMode::BorrowMut) => "&mut ",
-                _ if lent == Some(i) => "&mut ",
                 _ => "",
             };
             params.push(format!("{}: {}{}", rname, by, self.rt(&p.ty)));
@@ -1424,6 +1426,11 @@ impl<'a> Codegen<'a> {
                 }
                 ParamMode::BorrowMut => params.push(format!("mut {}: &mut {}", rname, rty)),
             }
+        }
+
+        if let Some(param) = lent.filter(|_| giving::is_super_init_key(sig_key)) {
+            let rty = self.rt(&sig.params[param].ty);
+            params.push(format!("__rat_out: &mut Option<std::boxed::Box<dyn FnOnce(&mut Self) -> {}>>", rty));
         }
 
         let fn_name = if class_name.is_some() {

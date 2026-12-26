@@ -1,0 +1,94 @@
+Calls(val=-17, next=None, size=3, seen=[])
+Uses(val=1, next=None, size=0)
+Looks(val=1, next=None, size=0)
+Twice(val=1, a=None, b=None, n=2)
+Early(val=1, next=None, n=1)
+error: keys
+Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=None)
+error: after check
+Calls(val=-17, next=None, size=3, seen=[])
+Uses(val=9, next=Uses(val=2, next=None, size=0), size=201)
+Looks(val=9, next=Looks(val=1, next=None, size=0), size=4)
+own: add 3
+error: add
+Twice(val=1, a=None, b=None, n=2)
+Early(val=9, next=Early(val=1, next=None, n=1), n=2)
+Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=None))
+Calls(val=-25, next=Calls(val=-17, next=None, size=3, seen=[]), size=5, seen=[-17])
+Uses(val=3, next=Uses(val=10, next=Uses(val=2, next=None, size=0), size=201), size=1009)
+Looks(val=3, next=Looks(val=9, next=Looks(val=1, next=None, size=0), size=4), size=36)
+own: add 3
+error: add
+Twice(val=1, a=None, b=None, n=2)
+error: early
+Early(val=9, next=Early(val=1, next=None, n=1), n=2)
+Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=None)))
+error: division by zero
+Calls(val=-25, next=Calls(val=-17, next=None, size=3, seen=[]), size=5, seen=[-17])
+Uses(val=7, next=Uses(val=4, next=Uses(val=10, next=Uses(val=2, next=None, size=0), size=201), size=1009), size=403)
+Looks(val=7, next=Looks(val=3, next=Looks(val=9, next=Looks(val=1, next=None, size=0), size=4), size=36), size=12)
+Twice(val=1, a=Twice(val=1, a=None, b=None, n=2), b=None, n=4)
+Early(val=7, next=Early(val=9, next=Early(val=1, next=None, n=1), n=2), n=3)
+Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=None))))
+Calls(val=-17, next=Calls(val=-25, next=Calls(val=-17, next=None, size=3, seen=[]), size=5, seen=[-17]), size=7, seen=[-17, -25, -17])
+Uses(val=1, next=Uses(val=8, next=Uses(val=4, next=Uses(val=10, next=Uses(val=2, next=None, size=0), size=201), size=1009), size=403), size=807)
+Looks(val=1, next=Looks(val=7, next=Looks(val=3, next=Looks(val=9, next=Looks(val=1, next=None, size=0), size=4), size=36), size=12), size=28)
+Twice(val=1, a=Twice(val=1, a=Twice(val=1, a=None, b=None, n=2), b=None, n=4), b=None, n=6)
+Early(val=1, next=Early(val=7, next=Early(val=9, next=Early(val=1, next=None, n=1), n=2), n=3), n=4)
+error: keys
+Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=None))))
+Calls(val=-20, next=Calls(val=-17, next=Calls(val=-25, next=Calls(val=-17, next=None, size=3, seen=[]), size=5, seen=[-17]), size=7, seen=[-17, -25, -17]), size=9, seen=[-17, -25, -17, -17, -25])
+error: uses
+Uses(val=1, next=Uses(val=8, next=Uses(val=4, next=Uses(val=10, next=Uses(val=2, next=None, size=0), size=201), size=1009), size=403), size=807)
+error: looks 4
+Looks(val=1, next=Looks(val=7, next=Looks(val=3, next=Looks(val=9, next=Looks(val=1, next=None, size=0), size=4), size=36), size=12), size=28)
+Twice(val=2, a=Twice(val=1, a=Twice(val=1, a=Twice(val=1, a=None, b=None, n=2), b=None, n=4), b=None, n=6), b=Twice(val=1, a=Twice(val=1, a=Twice(val=1, a=None, b=None, n=2), b=None, n=4), b=None, n=6), n=15)
+Early(val=2, next=Early(val=1, next=Early(val=7, next=Early(val=9, next=Early(val=1, next=None, n=1), n=2), n=3), n=4), n=0)
+Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=None)))))
+Calls(val=-25, next=Calls(val=-20, next=Calls(val=-17, next=Calls(val=-25, next=Calls(val=-17, next=None, size=3, seen=[]), size=5, seen=[-17]), size=7, seen=[-17, -25, -17]), size=9, seen=[-17, -25, -17, -17, -25]), size=11, seen=[-17, -25, -20, -17, -25])
+Uses(val=3, next=Uses(val=2, next=Uses(val=8, next=Uses(val=4, next=Uses(val=10, next=Uses(val=2, next=None, size=0), size=201), size=1009), size=403), size=807), size=201)
+Looks(val=3, next=Looks(val=1, next=Looks(val=7, next=Looks(val=3, next=Looks(val=9, next=Looks(val=1, next=None, size=0), size=4), size=36), size=12), size=28), size=4)
+own: add 16
+error: add
+Twice(val=2, a=Twice(val=1, a=Twice(val=1, a=Twice(val=1, a=None, b=None, n=2), b=None, n=4), b=None, n=6), b=Twice(val=1, a=Twice(val=1, a=Twice(val=1, a=None, b=None, n=2), b=None, n=4), b=None, n=6), n=15)
+error: early
+Early(val=2, next=Early(val=1, next=Early(val=7, next=Early(val=9, next=Early(val=1, next=None, n=1), n=2), n=3), n=4), n=0)
+Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=None))))))
+error: after check
+Calls(val=-25, next=Calls(val=-20, next=Calls(val=-17, next=Calls(val=-25, next=Calls(val=-17, next=None, size=3, seen=[]), size=5, seen=[-17]), size=7, seen=[-17, -25, -17]), size=9, seen=[-17, -25, -17, -17, -25]), size=11, seen=[-17, -25, -20, -17, -25])
+Uses(val=4, next=Uses(val=4, next=Uses(val=2, next=Uses(val=8, next=Uses(val=4, next=Uses(val=10, next=Uses(val=2, next=None, size=0), size=201), size=1009), size=403), size=807), size=201), size=403)
+Looks(val=4, next=Looks(val=3, next=Looks(val=1, next=Looks(val=7, next=Looks(val=3, next=Looks(val=9, next=Looks(val=1, next=None, size=0), size=4), size=36), size=12), size=28), size=4), size=12)
+Twice(val=4, a=Twice(val=2, a=Twice(val=1, a=Twice(val=1, a=Twice(val=1, a=None, b=None, n=2), b=None, n=4), b=None, n=6), b=Twice(val=1, a=Twice(val=1, a=Twice(val=1, a=None, b=None, n=2), b=None, n=4), b=None, n=6), n=15), b=Twice(val=2, a=Twice(val=1, a=Twice(val=1, a=Twice(val=1, a=None, b=None, n=2), b=None, n=4), b=None, n=6), b=Twice(val=1, a=Twice(val=1, a=Twice(val=1, a=None, b=None, n=2), b=None, n=4), b=None, n=6), n=15), n=32)
+Early(val=4, next=Early(val=2, next=Early(val=1, next=Early(val=7, next=Early(val=9, next=Early(val=1, next=None, n=1), n=2), n=3), n=4), n=0), n=1)
+Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=None)))))))
+Calls(val=-50, next=Calls(val=-25, next=Calls(val=-20, next=Calls(val=-17, next=Calls(val=-25, next=Calls(val=-17, next=None, size=3, seen=[]), size=5, seen=[-17]), size=7, seen=[-17, -25, -17]), size=9, seen=[-17, -25, -17, -17, -25]), size=11, seen=[-17, -25, -20, -17, -25]), size=13, seen=[-17, -25, -25, -17, -25])
+error: uses
+Uses(val=4, next=Uses(val=4, next=Uses(val=2, next=Uses(val=8, next=Uses(val=4, next=Uses(val=10, next=Uses(val=2, next=None, size=0), size=201), size=1009), size=403), size=807), size=201), size=403)
+error: looks 16
+Looks(val=4, next=Looks(val=3, next=Looks(val=1, next=Looks(val=7, next=Looks(val=3, next=Looks(val=9, next=Looks(val=1, next=None, size=0), size=4), size=36), size=12), size=28), size=4), size=12)
+error: twice
+Twice(val=4, a=Twice(val=2, a=Twice(val=1, a=Twice(val=1, a=Twice(val=1, a=None, b=None, n=2), b=None, n=4), b=None, n=6), b=Twice(val=1, a=Twice(val=1, a=Twice(val=1, a=None, b=None, n=2), b=None, n=4), b=None, n=6), n=15), b=Twice(val=2, a=Twice(val=1, a=Twice(val=1, a=Twice(val=1, a=None, b=None, n=2), b=None, n=4), b=None, n=6), b=Twice(val=1, a=Twice(val=1, a=Twice(val=1, a=None, b=None, n=2), b=None, n=4), b=None, n=6), n=15), n=32)
+Early(val=5, next=Early(val=4, next=Early(val=2, next=Early(val=1, next=Early(val=7, next=Early(val=9, next=Early(val=1, next=None, n=1), n=2), n=3), n=4), n=0), n=1), n=2)
+Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=None))))))))
+Calls(val=-100, next=Calls(val=-50, next=Calls(val=-25, next=Calls(val=-20, next=Calls(val=-17, next=Calls(val=-25, next=Calls(val=-17, next=None, size=3, seen=[]), size=5, seen=[-17]), size=7, seen=[-17, -25, -17]), size=9, seen=[-17, -25, -17, -17, -25]), size=11, seen=[-17, -25, -20, -17, -25]), size=13, seen=[-17, -25, -25, -17, -25]), size=15, seen=[-17, -25, -50, -17, -25])
+Uses(val=6, next=Uses(val=5, next=Uses(val=4, next=Uses(val=2, next=Uses(val=8, next=Uses(val=4, next=Uses(val=10, next=Uses(val=2, next=None, size=0), size=201), size=1009), size=403), size=807), size=201), size=403), size=504)
+Looks(val=6, next=Looks(val=4, next=Looks(val=3, next=Looks(val=1, next=Looks(val=7, next=Looks(val=3, next=Looks(val=9, next=Looks(val=1, next=None, size=0), size=4), size=36), size=12), size=28), size=4), size=12), size=16)
+Twice(val=0, a=Twice(val=4, a=Twice(val=2, a=Twice(val=1, a=Twice(val=1, a=Twice(val=1, a=None, b=None, n=2), b=None, n=4), b=None, n=6), b=Twice(val=1, a=Twice(val=1, a=Twice(val=1, a=None, b=None, n=2), b=None, n=4), b=None, n=6), n=15), b=Twice(val=2, a=Twice(val=1, a=Twice(val=1, a=Twice(val=1, a=None, b=None, n=2), b=None, n=4), b=None, n=6), b=Twice(val=1, a=Twice(val=1, a=Twice(val=1, a=None, b=None, n=2), b=None, n=4), b=None, n=6), n=15), n=32), b=None, n=34)
+Early(val=6, next=Early(val=5, next=Early(val=4, next=Early(val=2, next=Early(val=1, next=Early(val=7, next=Early(val=9, next=Early(val=1, next=None, n=1), n=2), n=3), n=4), n=0), n=1), n=2), n=3)
+Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=None)))))))))
+Calls(val=100, next=Calls(val=-100, next=Calls(val=-50, next=Calls(val=-25, next=Calls(val=-20, next=Calls(val=-17, next=Calls(val=-25, next=Calls(val=-17, next=None, size=3, seen=[]), size=5, seen=[-17]), size=7, seen=[-17, -25, -17]), size=9, seen=[-17, -25, -17, -17, -25]), size=11, seen=[-17, -25, -20, -17, -25]), size=13, seen=[-17, -25, -25, -17, -25]), size=15, seen=[-17, -25, -50, -17, -25]), size=17, seen=[-17, -25, -100, -17, -25])
+error: uses
+Uses(val=6, next=Uses(val=5, next=Uses(val=4, next=Uses(val=2, next=Uses(val=8, next=Uses(val=4, next=Uses(val=10, next=Uses(val=2, next=None, size=0), size=201), size=1009), size=403), size=807), size=201), size=403), size=504)
+error: looks 24
+Looks(val=6, next=Looks(val=4, next=Looks(val=3, next=Looks(val=1, next=Looks(val=7, next=Looks(val=3, next=Looks(val=9, next=Looks(val=1, next=None, size=0), size=4), size=36), size=12), size=28), size=4), size=12), size=16)
+Twice(val=2, a=Twice(val=0, a=Twice(val=4, a=Twice(val=2, a=Twice(val=1, a=Twice(val=1, a=Twice(val=1, a=None, b=None, n=2), b=None, n=4), b=None, n=6), b=Twice(val=1, a=Twice(val=1, a=Twice(val=1, a=None, b=None, n=2), b=None, n=4), b=None, n=6), n=15), b=Twice(val=2, a=Twice(val=1, a=Twice(val=1, a=Twice(val=1, a=None, b=None, n=2), b=None, n=4), b=None, n=6), b=Twice(val=1, a=Twice(val=1, a=Twice(val=1, a=None, b=None, n=2), b=None, n=4), b=None, n=6), n=15), n=32), b=None, n=34), b=Twice(val=0, a=Twice(val=4, a=Twice(val=2, a=Twice(val=1, a=Twice(val=1, a=Twice(val=1, a=None, b=None, n=2), b=None, n=4), b=None, n=6), b=Twice(val=1, a=Twice(val=1, a=Twice(val=1, a=None, b=None, n=2), b=None, n=4), b=None, n=6), n=15), b=Twice(val=2, a=Twice(val=1, a=Twice(val=1, a=Twice(val=1, a=None, b=None, n=2), b=None, n=4), b=None, n=6), b=Twice(val=1, a=Twice(val=1, a=Twice(val=1, a=None, b=None, n=2), b=None, n=4), b=None, n=6), n=15), n=32), b=None, n=34), n=71)
+Early(val=8, next=Early(val=6, next=Early(val=5, next=Early(val=4, next=Early(val=2, next=Early(val=1, next=Early(val=7, next=Early(val=9, next=Early(val=1, next=None, n=1), n=2), n=3), n=4), n=0), n=1), n=2), n=3), n=4)
+Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=None))))))))))
+Calls(val=-20, next=Calls(val=100, next=Calls(val=-100, next=Calls(val=-50, next=Calls(val=-25, next=Calls(val=-20, next=Calls(val=-17, next=Calls(val=-25, next=Calls(val=-17, next=None, size=3, seen=[]), size=5, seen=[-17]), size=7, seen=[-17, -25, -17]), size=9, seen=[-17, -25, -17, -17, -25]), size=11, seen=[-17, -25, -20, -17, -25]), size=13, seen=[-17, -25, -25, -17, -25]), size=15, seen=[-17, -25, -50, -17, -25]), size=17, seen=[-17, -25, -100, -17, -25]), size=19, seen=[-17, -25, 100, -17, -25])
+error: uses
+Uses(val=6, next=Uses(val=5, next=Uses(val=4, next=Uses(val=2, next=Uses(val=8, next=Uses(val=4, next=Uses(val=10, next=Uses(val=2, next=None, size=0), size=201), size=1009), size=403), size=807), size=201), size=403), size=504)
+error: looks 24
+Looks(val=6, next=Looks(val=4, next=Looks(val=3, next=Looks(val=1, next=Looks(val=7, next=Looks(val=3, next=Looks(val=9, next=Looks(val=1, next=None, size=0), size=4), size=36), size=12), size=28), size=4), size=12), size=16)
+Twice(val=2, a=Twice(val=2, a=Twice(val=0, a=Twice(val=4, a=Twice(val=2, a=Twice(val=1, a=Twice(val=1, a=Twice(val=1, a=None, b=None, n=2), b=None, n=4), b=None, n=6), b=Twice(val=1, a=Twice(val=1, a=Twice(val=1, a=None, b=None, n=2), b=None, n=4), b=None, n=6), n=15), b=Twice(val=2, a=Twice(val=1, a=Twice(val=1, a=Twice(val=1, a=None, b=None, n=2), b=None, n=4), b=None, n=6), b=Twice(val=1, a=Twice(val=1, a=Twice(val=1, a=None, b=None, n=2), b=None, n=4), b=None, n=6), n=15), n=32), b=None, n=34), b=Twice(val=0, a=Twice(val=4, a=Twice(val=2, a=Twice(val=1, a=Twice(val=1, a=Twice(val=1, a=None, b=None, n=2), b=None, n=4), b=None, n=6), b=Twice(val=1, a=Twice(val=1, a=Twice(val=1, a=None, b=None, n=2), b=None, n=4), b=None, n=6), n=15), b=Twice(val=2, a=Twice(val=1, a=Twice(val=1, a=Twice(val=1, a=None, b=None, n=2), b=None, n=4), b=None, n=6), b=Twice(val=1, a=Twice(val=1, a=Twice(val=1, a=None, b=None, n=2), b=None, n=4), b=None, n=6), n=15), n=32), b=None, n=34), n=71), b=Twice(val=2, a=Twice(val=0, a=Twice(val=4, a=Twice(val=2, a=Twice(val=1, a=Twice(val=1, a=Twice(val=1, a=None, b=None, n=2), b=None, n=4), b=None, n=6), b=Twice(val=1, a=Twice(val=1, a=Twice(val=1, a=None, b=None, n=2), b=None, n=4), b=None, n=6), n=15), b=Twice(val=2, a=Twice(val=1, a=Twice(val=1, a=Twice(val=1, a=None, b=None, n=2), b=None, n=4), b=None, n=6), b=Twice(val=1, a=Twice(val=1, a=Twice(val=1, a=None, b=None, n=2), b=None, n=4), b=None, n=6), n=15), n=32), b=None, n=34), b=Twice(val=0, a=Twice(val=4, a=Twice(val=2, a=Twice(val=1, a=Twice(val=1, a=Twice(val=1, a=None, b=None, n=2), b=None, n=4), b=None, n=6), b=Twice(val=1, a=Twice(val=1, a=Twice(val=1, a=None, b=None, n=2), b=None, n=4), b=None, n=6), n=15), b=Twice(val=2, a=Twice(val=1, a=Twice(val=1, a=Twice(val=1, a=None, b=None, n=2), b=None, n=4), b=None, n=6), b=Twice(val=1, a=Twice(val=1, a=Twice(val=1, a=None, b=None, n=2), b=None, n=4), b=None, n=6), n=15), n=32), b=None, n=34), n=71), n=145)
+Early(val=2, next=Early(val=8, next=Early(val=6, next=Early(val=5, next=Early(val=4, next=Early(val=2, next=Early(val=1, next=Early(val=7, next=Early(val=9, next=Early(val=1, next=None, n=1), n=2), n=3), n=4), n=0), n=1), n=2), n=3), n=4), n=0)
+Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=Keys(names=['a', 'b', 'b'], order=['b', 'a', 'a'], more=None)))))))))))

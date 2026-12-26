@@ -1,0 +1,107 @@
+# Fast only if constructors copy nothing, also with own methods and parent classes.
+class Calls:
+    next: Calls | None
+    size: int = 0
+
+    def __init__(self, next: Calls | None, i: int):
+        self.next = next
+        self.add(next)
+        self.add(None)
+        if i % 4 == 3:
+            raise ValueError("calls")
+
+    def add(self, other: Calls | None):
+        self.size += 1 if other is None else other.size
+
+
+class Base:
+    size: int
+    next: Base | None = None
+
+    def __init__(self, next: Base | None, i: int):
+        self.size = 1
+        if i >= 0:
+            self.next = next
+        if self.next is not None:
+            self.next.size += 1
+
+
+class Child(Base):
+    n: int
+
+    def __init__(self, next: Base | None, i: int):
+        super().__init__(next, i)
+        self.n = 0
+        if self.next is not None:
+            self.n = self.next.size
+            self.next.size = 3
+        if i % 4 == 3:
+            raise ValueError("child")
+
+
+class Some:
+    size: int
+    next: Some | None = None
+
+    def __init__(self, size: int, next: Some | None):
+        self.size = size
+        if next is not None:
+            self.next = next
+
+
+class More(Some):
+    n: int = 0
+
+    def __init__(self, next: Some | None, i: int):
+        super().__init__(1 if next is None else next.size + 1, next)
+        self.grow(next)
+        if i % 4 == 3:
+            raise ValueError("more")
+
+    def grow(self, other: Some | None):
+        self.n += 0 if other is None else other.size
+
+
+class Plain:
+    next: Plain | None
+    size: int
+    n: int = 0
+
+
+def size(p: Plain | None) -> int:
+    return 0 if p is None else p.size
+
+
+class Lists:
+    calls: Calls | None = None
+    base: Base | None = None
+    some: Some | None = None
+    plain: Plain | None = None
+
+    def add(self, kind: int, i: int):
+        if kind == 0:
+            self.calls = Calls(self.calls, i)
+        elif kind == 1:
+            self.base = Child(self.base, i)
+        elif kind == 2:
+            self.some = More(self.some, i)
+        else:
+            self.plain = Plain(self.plain, size(self.plain) + 1, 5 // (i % 4))
+
+
+for kind in range(4):
+    lists = Lists()
+    errors = 0
+    for i in range(20000):
+        try:
+            lists.add(kind, i)
+        except (ValueError, ZeroDivisionError):
+            errors += 1
+    print(kind, errors)
+    if lists.calls is not None:
+        print(lists.calls.size)
+    if lists.base is not None:
+        print(lists.base.size)
+    if lists.some is not None:
+        print(lists.some.size)
+    print(size(lists.plain))

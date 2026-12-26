@@ -2,7 +2,7 @@ use crate::ast::*;
 use crate::check::changes::{field_path, is_inside};
 use crate::check::{AttrKind, ParamMode};
 use crate::codegen::expr::{literal_index, tuple_position};
-use crate::codegen::giving::{Guard, Guarded};
+use crate::codegen::giving::{Guard, Guarded, Waiting};
 use crate::codegen::{Codegen, FnCtx, Frame};
 use crate::types::{escape_rust_ident, escape_rust_type_name, Type};
 
@@ -44,15 +44,34 @@ impl<'a> Codegen<'a> {
                 self.emit_guarded(&guard, &stmts[i..], ctx);
                 break;
             }
-            self.emit_saves(s, ctx);
-            self.emit_stmt(s, ctx);
-            if let Some(flag) = self.guarded.as_ref().and_then(|g| g.moved.get(&s.id)) {
-                self.line(&format!("{} = true;", flag));
+            let delayed = self.delayed(s);
+            if delayed.iter().all(|d| d.is_lent) {
+                self.emit_storing(s, &mut stored, ctx);
             }
-            for (param, field) in self.stored(s) {
-                let place = self.emit_place(&field, ctx);
-                self.stored_params.insert(param.clone(), place);
-                stored.push(param);
+            for d in delayed {
+                let ExprKind::Name(name) = &d.param.kind else {
+                    continue;
+                };
+                let param = self.emit_raw_ref(&d.param, ctx);
+                let field = self.emit_raw_ref(&d.field, ctx);
+                if d.is_lent {
+                    self.line(&format!("*({}) = std::mem::take({});", param, field));
+                }
+                // Until it is stored, reads of the parameter must not move it.
+                let place = self.emit_place_name(name, ctx);
+                self.stored_params.insert(name.clone(), place);
+                let mut lines = vec![format!("*({}) = std::mem::take({});", field, param)];
+                if let Some(flag) = self.guarded.as_ref().and_then(|g| g.moved.get(&s.id)) {
+                    lines.push(format!("{} = true;", flag));
+                }
+                self.waiting.push(Waiting { after: d.after, param: name.clone(), lines });
+            }
+            let (now, later): (Vec<_>, Vec<_>) =
+                std::mem::take(&mut self.waiting).into_iter().partition(|w| w.after == s.id);
+            self.waiting = later;
+            for w in now {
+                self.stored_params.remove(&w.param);
+                w.lines.iter().for_each(|l| self.line(l));
             }
             if let Some((from, to)) = self.put_back(s) {
                 self.emit_put_back(&from, &to, &stmts[i + 1..], ctx);
@@ -61,6 +80,22 @@ impl<'a> Codegen<'a> {
         }
         for param in stored {
             self.stored_params.remove(&param);
+        }
+    }
+
+    /// Emits `s`, and notes what it stores.
+    fn emit_storing(&mut self, s: &Stmt, stored: &mut Vec<String>, ctx: &FnCtx) {
+        self.emit_saves(s, ctx);
+        self.emit_stmt(s, ctx);
+        if self.delayed(s).is_empty() {
+            if let Some(flag) = self.guarded.as_ref().and_then(|g| g.moved.get(&s.id)) {
+                self.line(&format!("{} = true;", flag));
+            }
+        }
+        for (param, field) in self.stored(s) {
+            let place = self.emit_place(&field, ctx);
+            self.stored_params.insert(param.clone(), place);
+            stored.push(param);
         }
     }
 
@@ -92,11 +127,17 @@ impl<'a> Codegen<'a> {
     /// the parameter back out of the object, which nobody gets.
     fn emit_guarded(&mut self, guard: &Guard, stmts: &[Stmt], ctx: &FnCtx) {
         let mut guarded = Guarded::default();
+        // What to do after an exception, and otherwise.
         let mut undo = Vec::new();
+        let mut done = Vec::new();
+        let to = self.emit_raw_ref(&guard.param, ctx);
+        if guard.stores.iter().any(|s| s.is_lent) {
+            self.line("let mut __rat_undo = None;");
+        }
         for store in &guard.stores {
             let flag = self.fresh_tmp();
             self.line(&format!("let mut {} = false;", flag));
-            undo.push(format!("if {} {{", flag));
+            let mut restore = String::new();
             for save in &store.saves {
                 let old = self.fresh_tmp();
                 self.line(&format!("let mut {} = None;", old));
@@ -105,22 +146,35 @@ impl<'a> Codegen<'a> {
                     guarded.saves.entry(*stmt).or_default().push(entry);
                 }
                 let place = self.emit_raw_ref(&save.place, ctx);
-                let restore = match save.only_len {
+                let back = match save.only_len {
                     true => format!("(*({})).truncate(__rat_v)", place),
                     false => format!("*({}) = __rat_v", place),
                 };
-                undo.push(format!("    if let Some(__rat_v) = {} {{ {}; }}", old, restore));
+                restore.push_str(&format!("if let Some(__rat_v) = {} {{ {}; }} ", old, back));
             }
-            let from = self.emit_raw_ref(&store.field, ctx);
-            let to = self.emit_raw_ref(&guard.param, ctx);
-            undo.push(format!("    *({}) = std::mem::take({});", to, from));
-            undo.push("}".to_string());
+            let (is_moved, value) = match &store.field {
+                Some(field) => {
+                    let from = self.emit_raw_ref(field, ctx);
+                    (flag.clone(), format!("std::mem::take({})", from))
+                }
+                None => {
+                    ("let Some(__rat_f) = __rat_undo.take()".to_string(), "__rat_f(&mut (*self))".to_string())
+                }
+            };
+            undo.push(format!("if {} {{ {}*({}) = {}; }}", is_moved, restore, to, value));
+            if guard.gives_undo {
+                let body = format!("{}{}", restore, value).replace("(*self)", "(*__rat_obj)");
+                done.push(format!(
+                    "if {} {{ *__rat_out = Some(std::boxed::Box::new(move |__rat_obj: &mut Self| {{ {} }})); }}",
+                    is_moved, body
+                ));
+            }
             guarded.moved.insert(store.stmt, flag);
         }
         self.guarded = Some(guarded);
         let result = self.emit_caught(stmts, ctx);
         self.guarded = None;
-        self.emit_after_caught(&result, &undo);
+        self.emit_after_caught(&result, &undo, &done);
     }
 
     /// Runs `stmts` in a closure that catches exceptions. Gives the name of the result.
@@ -140,12 +194,16 @@ impl<'a> Codegen<'a> {
     }
 
     /// Goes on after `emit_caught`. Runs `undo` if there was an exception, and raises it again.
-    fn emit_after_caught(&mut self, result: &str, undo: &[String]) {
+    /// Runs `done` otherwise.
+    fn emit_after_caught(&mut self, result: &str, undo: &[String], done: &[String]) {
         self.line(&format!("match {} {{", result));
         self.indent += 1;
-        self.line("Ok(RatFlow::Normal) => {}");
+        self.line("Ok(RatFlow::Normal) => {");
+        done.iter().for_each(|l| self.line(l));
+        self.line("}");
         self.line("Ok(RatFlow::Return(__rat_v)) => {");
         self.indent += 1;
+        done.iter().for_each(|l| self.line(l));
         self.emit_return_val("__rat_v", false);
         self.indent -= 1;
         self.line("}");
@@ -178,7 +236,7 @@ impl<'a> Codegen<'a> {
                 "}".to_string(),
             ]
         };
-        self.emit_after_caught(&result, &undo);
+        self.emit_after_caught(&result, &undo, &[]);
     }
 
     pub fn emit_stmt(&mut self, stmt: &Stmt, ctx: &FnCtx) {
@@ -208,6 +266,8 @@ impl<'a> Codegen<'a> {
                 self.line(&format!("{};", s));
             }
             StmtKind::Return(opt) => {
+                let lines: Vec<String> = self.waiting.iter().flat_map(|w| w.lines.clone()).collect();
+                lines.iter().for_each(|l| self.line(l));
                 if let Some(e) = opt {
                     let v = self.emit_value_coerced(e, Some(&ctx.ret_ty), ctx);
                     self.emit_return_val(&v, ctx.is_async);
