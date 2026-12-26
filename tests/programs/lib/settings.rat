@@ -1,0 +1,17 @@
+"""Constants for module_constants.rat."""
+from math import sqrt
+
+SIZE = 3
+NAMES = ["ann", "bob"]
+ROOT = sqrt(SIZE * 3)
+
+
+class Grid:
+    side: int = SIZE
+
+    def cells(self) -> int:
+        return self.side * self.side
+
+
+def first_name() -> str:
+    return NAMES[0]

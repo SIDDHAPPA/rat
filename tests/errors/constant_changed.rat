@@ -1,0 +1,32 @@
+class P:
+    xs: list[int]
+
+    def add(self, n: int):
+        self.xs.append(n)
+
+
+NUMS = [1, 2]
+BOX = P([1])
+TABLE = {"a": [1]}
+ROWS = [[1], [2]]
+
+
+def push(xs: list[int]):
+    xs.append(3)
+
+
+def bad():
+    NUMS.append(3)
+    NUMS[0] = 5
+    del NUMS[0]
+    BOX.add(1)
+    BOX.xs[0] = 2
+    push(NUMS)
+    TABLE["a"].append(2)
+    NUMS.sort(key=lambda x: -x)
+    for r in ROWS:
+        r.append(1)
+    f = lambda (x: int): NUMS.pop() + x
+
+
+bad()

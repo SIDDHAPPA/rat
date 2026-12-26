@@ -1063,10 +1063,15 @@ impl<'a> Checker<'a> {
             }
         }
         if self.cur_fn_id != TOPLEVEL_ID && self.typed.toplevel_vars.contains(name) {
-            self.diags.push(Diagnostic::new(
-                "globals aren't supported yet; pass it as a parameter",
-                span,
-            ));
+            let found = crate::constants::find(self.program);
+            let reason = found.not_constant.get(name).map_or("it can change", |r| r.as_str());
+            self.diags.push(
+                Diagnostic::new(
+                    format!("functions can only read global constants, and `{}` isn't one", name),
+                    span,
+                )
+                .with_help(format!("{}; pass it as a parameter instead", reason)),
+            );
             return Type::Unknown;
         }
         let mut cands: Vec<String> = Vec::new();

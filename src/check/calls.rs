@@ -4,7 +4,8 @@ use crate::ast::*;
 use crate::check::builtins::is_mutating_builtin_method;
 use crate::check::{is_read_only_method, CallInfo, CallKind, ParamMode, Typed};
 use crate::diagnostics::{Diagnostic, Span};
-use crate::types::Type;
+use crate::constants::{constant_of_fn, constant_read};
+use crate::types::{unmangle_display, Type};
 use std::collections::{HashMap, HashSet};
 
 /// Every function body with its signature key.
@@ -154,7 +155,28 @@ fn changed_by_call<'a>(expr: &'a Expr, typed: &Typed) -> Vec<&'a str> {
         let changed = m.args.iter().filter(|(_, mode)| *mode == ParamMode::BorrowMut);
         places.extend(changed.map(|(a, _)| *a));
     }
-    places.into_iter().filter_map(|p| typed.place_root(p)).collect()
+    places.into_iter().filter_map(|p| changed_root(p, typed)).collect()
+}
+
+/// The variable or global constant that changes when `expr` is modified in place.
+fn changed_root<'e>(expr: &'e Expr, typed: &Typed) -> Option<&'e str> {
+    let mut e = expr;
+    loop {
+        e = match &e.kind {
+            ExprKind::Attr { value, .. } | ExprKind::Index { value, .. } => value,
+            _ => match typed.returned_receiver(e) {
+                Some(value) => value,
+                None => break,
+            },
+        };
+    }
+    match &e.kind {
+        ExprKind::Call { callee, .. } if constant_read(e).is_some() => match &callee.kind {
+            ExprKind::Name(n) => Some(n),
+            _ => None,
+        },
+        _ => typed.place_root(expr),
+    }
 }
 
 /// Names of variables that `expr` definitely modifies in place.
@@ -178,6 +200,12 @@ enum CopiedFrom {
     Dict,
 }
 
+fn constant_changed(name: &str, span: Span) -> Diagnostic {
+    let name = unmangle_display(name);
+    Diagnostic::new(format!("`{}` is a constant here, so it can't be changed", name), span)
+        .with_help(format!("change a copy (`new = {}`), or pass it as a parameter", name))
+}
+
 /// Reports changes to loop items: Rat copies them, so the change would be lost.
 struct LostChanges<'t, 'd> {
     typed: &'t Typed,
@@ -188,6 +216,10 @@ struct LostChanges<'t, 'd> {
 
 impl LostChanges<'_, '_> {
     fn report(&mut self, name: &str, span: Span) {
+        if let Some(constant) = constant_of_fn(name) {
+            self.diags.push(constant_changed(constant, span));
+            return;
+        }
         let Some(from) = self.copies.get(name) else {
             return;
         };
@@ -211,9 +243,10 @@ impl LostChanges<'_, '_> {
     fn source(&self, iter: &Expr) -> Option<CopiedFrom> {
         let is_shared = |e: &Expr| {
             let is_mutable = self.typed.node_types.get(&e.id).is_some_and(|t| t.is_mutable_value());
-            (is_mutable && self.typed.place_root(e).is_some()).then_some(CopiedFrom::List)
+            (is_mutable && changed_root(e, self.typed).is_some()).then_some(CopiedFrom::List)
         };
         match &iter.kind {
+            _ if constant_read(iter).is_some() => Some(CopiedFrom::List),
             ExprKind::Name(_) | ExprKind::Attr { .. } | ExprKind::Index { .. } => {
                 Some(CopiedFrom::List)
             }
@@ -303,7 +336,7 @@ impl LostChanges<'_, '_> {
             ExprKind::Tuple(items) => items.iter().for_each(|t| self.assign(t)),
             _ => {
                 self.exprs(target.children());
-                if let Some(root) = self.typed.place_root(target) {
+                if let Some(root) = changed_root(target, self.typed) {
                     self.report(root, target.span);
                 }
             }
@@ -375,7 +408,7 @@ impl LostChanges<'_, '_> {
                         let sig = self.typed.func_sigs.get(&format!("{}::{}", c, m));
                         sig.is_some_and(|s| s.self_mut)
                     });
-                    if let Some(root) = self.typed.place_root(ctx_expr).filter(|_| changes) {
+                    if let Some(root) = changed_root(ctx_expr, self.typed).filter(|_| changes) {
                         self.report(root, ctx_expr.span);
                     }
                 }
@@ -451,6 +484,9 @@ pub fn check_mutation(program: &Program, typed: &Typed, diags: &mut Vec<Diagnost
         ExprKind::Lambda { .. } => {
             let mut mutated = HashSet::new();
             mutated_names(e, typed, &mut mutated);
+            for name in mutated.iter().filter_map(|n| constant_of_fn(n)) {
+                diags.push(constant_changed(name, e.span));
+            }
             for (name, _) in typed.lambda_captures.get(&e.id).into_iter().flatten() {
                 if mutated.contains(name) {
                     diags.push(

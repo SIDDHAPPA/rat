@@ -1,6 +1,7 @@
 pub mod ast;
 pub mod check;
 pub mod codegen;
+pub mod constants;
 pub mod diagnostics;
 pub mod driver;
 pub mod fmt;
@@ -59,12 +60,10 @@ struct CheckedProject {
     crate_deps: Vec<(String, CrateSpec)>,
 }
 
-/// Adds `main()` or `await main()` to a file that defines `main` but has no top-level code.
+/// Adds `main()` or `await main()` to a file that defines `main` but has no top-level code
+/// other than constants.
 fn add_main_call(program: &mut ast::Program) {
     use ast::{Expr, ExprKind, NodeId, Stmt, StmtKind, TopItem};
-    if program.items.iter().any(|i| matches!(i, TopItem::Stmt(_))) {
-        return;
-    }
     let main = program.items.iter().find_map(|i| match i {
         TopItem::Func(f) if f.name == "main" && f.span.file == 0 => Some((f.is_async, f.name_span)),
         _ => None,
@@ -72,6 +71,9 @@ fn add_main_call(program: &mut ast::Program) {
     let Some((is_async, span)) = main else {
         return;
     };
+    if constants::has_script(program) {
+        return;
+    }
     let mut fresh_id = || {
         program.next_id += 1;
         NodeId(program.next_id - 1)
@@ -103,6 +105,9 @@ fn check_project(
     run_main: bool,
 ) -> Result<CheckedProject, CompileError> {
     let (mut program, map) = modules::load_project(main_src, main_path)?;
+    if let Err(diags) = constants::check_modules(&program) {
+        return Err((diags, map));
+    }
     if run_main {
         add_main_call(&mut program);
     }

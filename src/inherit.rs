@@ -9,7 +9,7 @@ const BUILTIN_TYPE_NAMES: &[&str] = &[
 ];
 
 pub fn desugar_inheritance(program: &mut Program) -> Result<(), Vec<Diagnostic>> {
-    crate::scope::rename_comprehensions(program);
+    crate::scope::resolve_names(program);
     let mut diags = Vec::new();
     let mut next_id = program.next_id;
 

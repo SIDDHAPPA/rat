@@ -1,2 +1,2 @@
-globals aren't supported yet; pass it as a parameter
-4:12
+functions can only read global constants, and `g` isn't one
+5:12

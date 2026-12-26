@@ -37,7 +37,8 @@ impl<'a> Codegen<'a> {
     }
 
     pub fn emit_stmt(&mut self, stmt: &Stmt, ctx: &FnCtx) {
-        let skip_loc = matches!(&stmt.kind, StmtKind::Pass)
+        let skip_loc = self.in_constant
+            || matches!(&stmt.kind, StmtKind::Pass)
             || matches!(&stmt.kind, StmtKind::Expr(e) if matches!(e.kind, ExprKind::Str(_)));
         if !skip_loc {
             if let Some(map) = self.source_map {

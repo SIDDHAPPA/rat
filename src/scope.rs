@@ -4,9 +4,13 @@
 //! `x` in the function. Renaming it here means that no later pass has to know that.
 //!
 //! It also turns a built-in function that is passed on, as in `sorted(xs, key=len)`, into a
-//! lambda that calls it.
+//! lambda that calls it, and puts the values of global constants where functions read them.
 
 use crate::ast::*;
+use crate::constants::{self, Constant};
+use crate::diagnostics::Span;
+use crate::inherit::clone_expr_fresh;
+use std::collections::{HashMap, HashSet};
 
 const MARK: &str = "__rat_comp";
 
@@ -16,11 +20,15 @@ const ONE_ARG_BUILTINS: &[&str] = &[
     "list", "set",
 ];
 
-pub fn rename_comprehensions(program: &mut Program) {
+pub fn resolve_names(program: &mut Program) {
     let mut r = Renamer {
         next: 0,
         next_id: program.next_id,
         names: Vec::new(),
+        constants: constants::find(program).constants,
+        in_script: false,
+        locals: HashSet::new(),
+        used: Vec::new(),
     };
     for item in &mut program.items {
         match item {
@@ -32,9 +40,20 @@ pub fn rename_comprehensions(program: &mut Program) {
                 c.methods.iter_mut().for_each(|m| r.func(m));
             }
             TopItem::Enum(e) => e.methods.iter_mut().for_each(|m| r.func(m)),
-            TopItem::Stmt(s) => r.stmt(s),
+            TopItem::Stmt(s) => {
+                r.in_script = true;
+                r.stmt(s);
+                r.in_script = false;
+            }
             _ => {}
         }
+    }
+    // Making one constant's function can need another one.
+    let mut done = 0;
+    while let Some(name) = r.used.get(done).cloned() {
+        done += 1;
+        let f = r.constant_fn(&name);
+        program.items.push(TopItem::Func(f));
     }
     program.next_id = r.next_id;
 }
@@ -56,6 +75,13 @@ struct Renamer {
     next_id: u32,
     /// (name in the source, new name), innermost last.
     names: Vec<(String, String)>,
+    constants: HashMap<String, Constant>,
+    /// Top-level code reads the variables themselves.
+    in_script: bool,
+    /// The variables of the function. They hide constants with the same name.
+    locals: HashSet<String>,
+    /// Constants that need a function.
+    used: Vec<String>,
 }
 
 impl Renamer {
@@ -63,7 +89,54 @@ impl Renamer {
         for d in f.params.iter_mut().filter_map(|p| p.default.as_mut()) {
             self.expr(d);
         }
+        self.locals = f.params.iter().map(|p| p.name.clone()).collect();
+        for s in &f.body {
+            constants::assigned_names(s, &mut |n| {
+                self.locals.insert(n.to_string());
+            });
+        }
         self.block(&mut f.body);
+        self.locals.clear();
+    }
+
+    /// `def __rat_const_X(): return <the value of X>`
+    fn constant_fn(&mut self, name: &str) -> FnDef {
+        let c = self.constants[name].clone();
+        let mut value = clone_expr_fresh(&c.value, &mut self.next_id);
+        self.expr(&mut value);
+        FnDef {
+            id: self.fresh_id(),
+            name: constants::fn_name(name),
+            is_async: false,
+            type_params: Vec::new(),
+            params: Vec::new(),
+            ret_ann: c.ann,
+            body: vec![Stmt { id: self.fresh_id(), kind: StmtKind::Return(Some(value)), span: c.span }],
+            span: c.span,
+            name_span: c.span,
+        }
+    }
+
+    fn fresh_id(&mut self) -> NodeId {
+        self.next_id += 1;
+        NodeId(self.next_id - 1)
+    }
+
+    /// What to put where a function reads the constant `name`.
+    fn read_constant(&mut self, name: &str, span: Span) -> Option<ExprKind> {
+        if self.in_script || self.locals.contains(name) {
+            return None;
+        }
+        let c = self.constants.get(name)?;
+        if constants::is_inline(c) {
+            return Some(clone_expr_fresh(&c.value, &mut self.next_id).kind);
+        }
+        if !self.used.iter().any(|n| n == name) {
+            self.used.push(name.to_string());
+        }
+        let kind = ExprKind::Name(constants::fn_name(name));
+        let callee = Box::new(Expr { id: self.fresh_id(), kind, span });
+        Some(ExprKind::Call { callee, args: Vec::new() })
     }
 
     fn block(&mut self, stmts: &mut [Stmt]) {
@@ -133,17 +206,13 @@ impl Renamer {
             return;
         }
         let span = e.span;
-        let mut id = || {
-            self.next_id += 1;
-            NodeId(self.next_id - 1)
-        };
         let name = format!("item{}{}", MARK, self.next);
         self.next += 1;
-        let item = Expr { id: id(), kind: ExprKind::Name(name.clone()), span };
-        let param = Param { id: id(), name, ann: None, default: None, span };
-        let callee = Expr { id: id(), kind: e.kind.clone(), span };
+        let item = Expr { id: self.fresh_id(), kind: ExprKind::Name(name.clone()), span };
+        let param = Param { id: self.fresh_id(), name, ann: None, default: None, span };
+        let callee = Expr { id: self.fresh_id(), kind: e.kind.clone(), span };
         let args = vec![CallArg { name: None, value: item, span }];
-        let body = Expr { id: id(), kind: ExprKind::Call { callee: Box::new(callee), args }, span };
+        let body = Expr { id: self.fresh_id(), kind: ExprKind::Call { callee: Box::new(callee), args }, span };
         e.kind = ExprKind::Lambda { params: vec![param], body: Box::new(body) };
     }
 
@@ -152,6 +221,11 @@ impl Renamer {
             ExprKind::Name(n) => {
                 if let Some((_, new)) = self.names.iter().rev().find(|(old, _)| old == n) {
                     *n = new.clone();
+                } else {
+                    let name = n.clone();
+                    if let Some(kind) = self.read_constant(&name, e.span) {
+                        e.kind = kind;
+                    }
                 }
             }
             ExprKind::Int(_)

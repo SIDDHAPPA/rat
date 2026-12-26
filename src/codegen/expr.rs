@@ -3,6 +3,7 @@ use crate::check::builtins::is_mutating_builtin_method;
 use crate::check::{AttrKind, CallKind, FormatPart, ParamMode};
 use crate::codegen::raising::RETURNS_ERR;
 use crate::codegen::{Codegen, FnCtx};
+use crate::constants::constant_read;
 use crate::types::{escape_rust_ident, escape_rust_type_name, Type};
 use std::collections::HashSet;
 
@@ -66,6 +67,9 @@ impl<'a> Codegen<'a> {
     }
 
     pub fn emit_place(&mut self, expr: &Expr, ctx: &FnCtx) -> String {
+        if let Some(name) = constant_read(expr) {
+            return format!("(*{}())", constant_getter(name));
+        }
         match &expr.kind {
             ExprKind::Name(n) => {
                 match self.typed.attr_info.get(&expr.id) {
@@ -994,6 +998,14 @@ impl<'a> Codegen<'a> {
                 let t = self.emit_value_coerced(then, Some(&ty), ctx);
                 let o = self.emit_value_coerced(other, Some(&ty), ctx);
                 format!("(if {} {{ {} }} else {{ {} }})", c, t, o)
+            }
+            ExprKind::Call { .. } if constant_read(expr).is_some() => {
+                let place = self.emit_place(expr, ctx);
+                if ty.is_copy() {
+                    place
+                } else {
+                    format!("{}.clone()", place)
+                }
             }
             ExprKind::Call { callee, args } => self.emit_call(expr.id, callee, args, ctx),
         }
@@ -3072,7 +3084,7 @@ fn lent_modes(sig: &crate::check::FuncSig) -> Vec<ParamMode> {
 }
 
 fn is_place_expr(expr: &Expr) -> bool {
-    matches!(
+    constant_read(expr).is_some() || matches!(
         expr.kind,
         ExprKind::Name(_) | ExprKind::Attr { .. } | ExprKind::Index { .. }
     )
@@ -3112,6 +3124,11 @@ fn format_float_lit(v: f64) -> String {
             format!("{}.0f64", s)
         }
     }
+}
+
+/// The Rust function that gives a reference to the value of a global constant.
+pub fn constant_getter(name: &str) -> String {
+    escape_rust_ident(&format!("__rat_get_const_{}", name))
 }
 
 /// The Rust type that holds a dict of type `ty`.

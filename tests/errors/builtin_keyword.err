@@ -1,2 +1,2 @@
-`sorted` has no keyword argument `key`
+`sorted` has no keyword argument `cmp`
 1:19

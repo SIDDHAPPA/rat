@@ -1,4 +1,5 @@
 use crate::ast::*;
+use crate::constants;
 use crate::diagnostics::{Diagnostic, SourceMap};
 use crate::lexer::{lex, set_file};
 use crate::parser::parse_with;
@@ -344,11 +345,12 @@ fn load_module(
                 own_names.insert(e.name.clone(), format!("{}__{}", prefix, e.name));
                 own_items.push(TopItem::Enum(e));
             }
+            // `constants::check_modules` reports anything but constants.
             TopItem::Stmt(s) => {
-                diags.push(Diagnostic::new(
-                    "modules can only contain `def`, `class` and `import` for now",
-                    s.span,
-                ));
+                constants::assigned_names(&s, &mut |n| {
+                    own_names.insert(n.to_string(), format!("{}__{}", prefix, n));
+                });
+                own_items.push(TopItem::Stmt(s));
             }
         }
     }
@@ -374,6 +376,13 @@ fn load_module(
             TopItem::Enum(e) => {
                 if let Some(mangled) = own_names.get(&e.name) {
                     e.name = mangled.clone();
+                }
+            }
+            TopItem::Stmt(Stmt { kind: StmtKind::Assign { target, .. }, .. }) => {
+                if let ExprKind::Name(n) = &mut target.kind {
+                    if let Some(mangled) = own_names.get(n) {
+                        *n = mangled.clone();
+                    }
                 }
             }
             _ => {}

@@ -1,0 +1,12 @@
+# Imported files can have constants, and a file with only constants and functions runs `main`.
+import lib.settings
+import lib.settings as conf
+from lib.settings import NAMES, SIZE as SIDE, first_name
+
+TITLE = "settings"
+AREA = SIDE * conf.SIZE
+
+
+def main():
+    print(TITLE, AREA, conf.ROOT, lib.settings.NAMES, NAMES[1])
+    print(first_name(), conf.Grid().cells(), SIDE)

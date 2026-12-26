@@ -1,4 +1,22 @@
 g = 10
+g += 1
 
 def foo() -> int:
     return g
+
+
+xs: list[int] = []
+xs.append(1)
+n = foo()
+
+
+def bar() -> int:
+    return len(xs) + n
+
+
+for i in range(3):
+    print(i)
+
+
+def baz() -> int:
+    return i

@@ -423,6 +423,9 @@ pub fn check(program: &mut Program) -> Result<Typed, Vec<Diagnostic>> {
             d.message = original_names(&d.message);
             d.help = d.help.take().map(|h| original_names(&h));
         }
+        // The value of a constant is checked where it is and again for the functions that read it.
+        let mut seen = HashSet::new();
+        diags.retain(|d| seen.insert((d.span.file, d.span.line, d.span.col, d.message.clone())));
         diags
     })
 }

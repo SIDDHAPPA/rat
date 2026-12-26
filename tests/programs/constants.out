@@ -1,0 +1,9 @@
+3 2.0 rat False -7 6.283
+[0, 1, 4, 9, 16] ['banana', 'pear', 'fig'] {'cake': 3.0, 'tea': 1.5} {'banana': 6, 'pear': 4, 'fig': 3} hello rat, 5 squares
+True 0 Point(x=0, y=0) True -7
+0 1 4 True False 16 [1, 4] r 16
+19 [7, 12, 19]
+blue
+9.0 131 2 2
+Point(x=9, y=-7) Point(x=12, y=-4) True ['tea', 'cake']
+1.5 -1.0 3 [0, 1, 4, 9, 16]

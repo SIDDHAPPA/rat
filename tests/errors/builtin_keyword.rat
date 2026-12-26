@@ -1,1 +1,1 @@
-print(sorted([1], key=2))
+print(sorted([1], cmp=2))

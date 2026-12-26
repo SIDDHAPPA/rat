@@ -5,6 +5,7 @@ mod raising;
 use crate::codegen::raising::{find_raising, Raising, RETURNS_ERR};
 use crate::ast::*;
 use crate::check::{holds_by_value, order_methods};
+use crate::constants::constant_of_fn;
 use crate::check::{FuncSig, ParamMode, Typed, TOPLEVEL_ID};
 use crate::diagnostics::SourceMap;
 use crate::types::{escape_rust_ident, escape_rust_type_name, Type};
@@ -32,6 +33,8 @@ pub struct Codegen<'a> {
     pub rebound_params: HashSet<String>,
     /// The field being replaced by the current assignment that can be moved out of it.
     pub taken: Option<crate::ast::NodeId>,
+    /// Working out a constant doesn't change which line the program is at.
+    pub in_constant: bool,
     /// Classes that enums hold in a `Box`, because objects of them contain that enum again.
     pub boxed_classes: HashSet<String>,
     pub raising: Raising,
@@ -135,6 +138,7 @@ pub fn generate_with_mode(
         exc_var_stack: Vec::new(),
         rebound_params: HashSet::new(),
         taken: None,
+        in_constant: false,
         boxed_classes: find_boxed_classes(typed),
         raising: find_raising(program, typed),
         returns_err: false,
@@ -222,8 +226,13 @@ pub fn generate_with_mode(
     // Emit top-level functions.
     for item in &program.items {
         if let TopItem::Func(f) = item {
+            cg.in_constant = constant_of_fn(&f.name).is_some();
             cg.emit_func(f, &f.name, None);
+            cg.in_constant = false;
             cg.out.push('\n');
+            if let Some(name) = constant_of_fn(&f.name) {
+                cg.emit_constant_getter(name, &f.name);
+            }
         }
     }
 
@@ -334,6 +343,19 @@ impl<'a> Codegen<'a> {
         }
         self.out.push_str(s);
         self.out.push('\n');
+    }
+
+    /// A function that runs `make` once and then always gives the same value.
+    fn emit_constant_getter(&mut self, name: &str, make: &str) {
+        let ty = self.rt(&self.typed.func_sigs[make].ret);
+        self.line(&format!("fn {}() -> &'static {} {{", expr::constant_getter(name), ty));
+        self.line(&format!(
+            "    static VALUE: std::sync::OnceLock<{}> = std::sync::OnceLock::new();",
+            ty
+        ));
+        self.line(&format!("    VALUE.get_or_init({})", Self::rust_fn_name(make)));
+        self.line("}");
+        self.line("");
     }
 
     pub fn rust_fn_name(name: &str) -> String {
