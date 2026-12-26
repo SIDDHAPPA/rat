@@ -1,0 +1,12 @@
+[package]
+name = "rat-lang"
+version = "0.1.0"
+edition = "2021"
+description = "Rat: Python syntax, Rust speed and safety (transpiles to Rust)"
+license = "MIT"
+
+[[bin]]
+name = "rat"
+path = "src/main.rs"
+
+[dependencies]
