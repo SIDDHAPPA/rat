@@ -1,16 +1,34 @@
 // Embedded Rat runtime prelude (Rust 2021).
 
+std::thread_local! {
+    static RAT_LOC: std::cell::Cell<(&'static str, u32)> = const { std::cell::Cell::new(("", 0)) };
+}
+
+#[inline(always)]
+fn rat_set_loc(file: &'static str, line: u32) {
+    RAT_LOC.with(|c| c.set((file, line)));
+}
+
+fn rat_get_loc() -> (&'static str, u32) {
+    RAT_LOC.with(|c| c.get())
+}
+
 #[derive(Clone, Debug, PartialEq, Default)]
 struct RatException {
     kind: String,
     msg: String,
+    file: &'static str,
+    line: u32,
 }
 
 impl RatException {
     fn new(kind: impl Into<String>, msg: impl Into<String>) -> Self {
+        let (file, line) = rat_get_loc();
         Self {
             kind: kind.into(),
             msg: msg.into(),
+            file,
+            line,
         }
     }
 }
@@ -111,6 +129,9 @@ fn rat_report_uncaught(payload: RatPayload) -> ! {
         eprintln!("RatError: {}", kind);
     } else {
         eprintln!("RatError: {}: {}", kind, exc.msg);
+    }
+    if !exc.file.is_empty() && exc.line > 0 {
+        eprintln!("  --> {}:{}", exc.file, exc.line);
     }
     std::process::exit(1);
 }

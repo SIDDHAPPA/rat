@@ -23,7 +23,7 @@ pub fn compile_project(
         Ok(t) => t,
         Err(diags) => return Err((diags, map)),
     };
-    Ok(codegen::generate(&program, &typed))
+    Ok(codegen::generate(&program, &typed, Some(&map)))
 }
 
 pub fn compile_to_rust(src: &str, filename: &str) -> Result<String, Vec<Diagnostic>> {

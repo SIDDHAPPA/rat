@@ -1,0 +1,6 @@
+def boom(xs: list[int]) -> int:
+    return xs[10]
+
+def main():
+    nums = [1, 2, 3]
+    print(boom(nums))

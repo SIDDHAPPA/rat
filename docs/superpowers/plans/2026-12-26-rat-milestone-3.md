@@ -4,7 +4,7 @@
 
 ## Phases
 - [x] Phase 0 — Design spec and plan docs
-- [ ] Phase A — Runtime errors mapped back to Rat file and line numbers
+- [x] Phase A — Runtime errors mapped back to Rat file and line numbers
 - [ ] Phase B — Move inference (eliminate unnecessary `.clone()`s)
 - [ ] Phase C — Protocols (traits) and generic classes/methods
 - [ ] Phase D — Threads (`spawn`, `Mutex`, `sleep_ms`) and `async`/`await`

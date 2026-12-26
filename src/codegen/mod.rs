@@ -3,6 +3,7 @@ pub mod stmt;
 
 use crate::ast::*;
 use crate::check::{FuncSig, ParamMode, Typed, TOPLEVEL_ID};
+use crate::diagnostics::SourceMap;
 use crate::types::{escape_rust_ident, escape_rust_type_name, Type};
 use std::collections::HashMap;
 
@@ -16,6 +17,8 @@ pub enum Frame {
 
 pub struct Codegen<'a> {
     pub typed: &'a Typed,
+    pub source_map: Option<&'a SourceMap>,
+    pub last_loc: (&'a str, usize),
     pub out: String,
     pub indent: usize,
     pub tmp_counter: u32,
@@ -76,9 +79,11 @@ impl FnCtx {
     }
 }
 
-pub fn generate(program: &Program, typed: &Typed) -> String {
+pub fn generate(program: &Program, typed: &Typed, source_map: Option<&SourceMap>) -> String {
     let mut cg = Codegen {
         typed,
+        source_map,
+        last_loc: ("", 0),
         out: String::new(),
         indent: 0,
         tmp_counter: 0,
@@ -150,6 +155,7 @@ pub fn generate(program: &Program, typed: &Typed) -> String {
         cg.line("fn __rat_toplevel() {");
         cg.indent += 1;
         cg.tmp_counter = 0;
+        cg.last_loc = ("", 0);
         let ctx = FnCtx::empty();
         cg.emit_hoisted_locals(TOPLEVEL_ID, &ctx);
         for s in top_stmts {
@@ -570,6 +576,7 @@ impl<'a> Codegen<'a> {
         let sig = self.typed.func_sigs.get(sig_key).unwrap();
         let ctx = FnCtx::from_sig(sig);
         self.tmp_counter = 0;
+        self.last_loc = ("", 0);
 
         let mut params = Vec::new();
         if sig.has_self {

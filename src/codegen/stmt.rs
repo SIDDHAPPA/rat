@@ -30,6 +30,18 @@ impl<'a> Codegen<'a> {
     }
 
     pub fn emit_stmt(&mut self, stmt: &Stmt, ctx: &FnCtx) {
+        let skip_loc = matches!(&stmt.kind, StmtKind::Pass)
+            || matches!(&stmt.kind, StmtKind::Expr(e) if matches!(e.kind, ExprKind::Str(_)));
+        if !skip_loc {
+            if let Some(map) = self.source_map {
+                let (filename, _) = map.get(stmt.span.file);
+                let line = stmt.span.line;
+                if !filename.is_empty() && line > 0 && self.last_loc != (filename, line) {
+                    self.line(&format!("rat_set_loc({:?}, {});", filename, line));
+                    self.last_loc = (filename, line);
+                }
+            }
+        }
         match &stmt.kind {
             StmtKind::Pass => {}
             StmtKind::Break => self.emit_break(),
@@ -126,6 +138,7 @@ impl<'a> Codegen<'a> {
                         self.line(&format!("}} else if {} {{", cs));
                     }
                     self.indent += 1;
+                    self.last_loc = ("", 0);
                     for s in body {
                         self.emit_stmt(s, ctx);
                     }
@@ -134,17 +147,20 @@ impl<'a> Codegen<'a> {
                 if let Some(eb) = else_body {
                     self.line("} else {");
                     self.indent += 1;
+                    self.last_loc = ("", 0);
                     for s in eb {
                         self.emit_stmt(s, ctx);
                     }
                     self.indent -= 1;
                 }
                 self.line("}");
+                self.last_loc = ("", 0);
             }
             StmtKind::While { cond, body } => {
                 let cs = self.emit_truthy(cond, ctx);
                 self.line(&format!("while {} {{", cs));
                 self.indent += 1;
+                self.last_loc = ("", 0);
                 self.frames.push(Frame::Loop);
                 for s in body {
                     self.emit_stmt(s, ctx);
@@ -152,12 +168,14 @@ impl<'a> Codegen<'a> {
                 self.frames.pop();
                 self.indent -= 1;
                 self.line("}");
+                self.last_loc = ("", 0);
             }
             StmtKind::For { target, iter, body } => {
                 let it_expr = self.emit_for_iter(iter, ctx);
                 let it_var = self.fresh_tmp();
                 self.line(&format!("for {} in {} {{", it_var, it_expr));
                 self.indent += 1;
+                self.last_loc = ("", 0);
                 match target {
                     ForTarget::Name(n, _, _) => {
                         self.line(&format!("{} = {};", escape_rust_ident(n), it_var));
@@ -175,6 +193,7 @@ impl<'a> Codegen<'a> {
                 self.frames.pop();
                 self.indent -= 1;
                 self.line("}");
+                self.last_loc = ("", 0);
             }
         }
     }
@@ -333,6 +352,7 @@ impl<'a> Codegen<'a> {
 
         self.indent -= 1;
         self.line("};");
+        self.last_loc = ("", 0);
     }
 
     fn emit_assign(&mut self, target: &Expr, value: &Expr, ctx: &FnCtx) {
