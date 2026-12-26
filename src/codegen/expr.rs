@@ -18,8 +18,8 @@ impl<'a> Codegen<'a> {
     }
 
     pub fn wrap_some(val: String, inner: &Type) -> String {
-        if matches!(inner, Type::Class(_)) {
-            format!("Some(Box::new({}))", val)
+        if matches!(inner, Type::Class(_) | Type::GenericClass(_, _)) {
+            format!("Some(std::boxed::Box::new({}))", val)
         } else {
             format!("Some({})", val)
         }
@@ -36,7 +36,7 @@ impl<'a> Codegen<'a> {
                         .get(&expr.id)
                         .cloned()
                         .unwrap_or(Type::Unknown);
-                    if matches!(ty, Type::Class(_)) {
+                    if matches!(ty, Type::Class(_) | Type::GenericClass(_, _)) {
                         format!("(**({}).as_ref().unwrap())", p)
                     } else {
                         format!("(*({}).as_ref().unwrap())", p)
@@ -138,7 +138,7 @@ impl<'a> Codegen<'a> {
                         .get(&expr.id)
                         .cloned()
                         .unwrap_or(Type::Unknown);
-                    if matches!(ty, Type::Class(_)) {
+                    if matches!(ty, Type::Class(_) | Type::GenericClass(_, _)) {
                         format!("&mut **({}).as_mut().unwrap()", base_place)
                     } else {
                         format!("&mut *({}).as_mut().unwrap()", base_place)
@@ -214,7 +214,10 @@ impl<'a> Codegen<'a> {
                     if sub != sup && self.typed.dyn_classes.contains(sup) {
                         let v = self.emit_expr_val(expr, ctx);
                         let sup_dyn = format!("{}Dyn", escape_rust_type_name(sup));
-                        return format!("{}.map(|__rat_b| Box::new({}::from(*__rat_b)))", v, sup_dyn);
+                        return format!(
+                            "{}.map(|__rat_b| std::boxed::Box::new({}::from(*__rat_b)))",
+                            v, sup_dyn
+                        );
                     }
                 }
             }
@@ -226,6 +229,13 @@ impl<'a> Codegen<'a> {
                     let sup_dyn = format!("{}Dyn", escape_rust_type_name(sup));
                     return format!("{}::from({})", sup_dyn, v);
                 }
+            }
+        }
+        if let Some(Type::Protocol(pname)) = expected {
+            if let Type::Class(_) = &got {
+                let v = self.emit_expr_val(expr, ctx);
+                let pdyn = format!("{}ProtoDyn", escape_rust_type_name(pname));
+                return format!("{}::from({})", pdyn, v);
             }
         }
         if matches!(expected, Some(Type::Float)) {
@@ -352,7 +362,7 @@ impl<'a> Codegen<'a> {
                 }
                 let p = self.emit_place_name(n, ctx);
                 if self.typed.narrowed.contains(&expr.id) {
-                    if matches!(ty, Type::Class(_)) {
+                    if matches!(ty, Type::Class(_) | Type::GenericClass(_, _)) {
                         format!("(*({}).clone().unwrap())", p)
                     } else if ty.is_copy() {
                         format!("({}).unwrap()", p)
@@ -870,6 +880,42 @@ impl<'a> Codegen<'a> {
                 );
                 format!("{}{}", preamble, call).with_optional_block(has_block)
             }
+            CallKind::ProtocolMethod { protocol, method } => {
+                let ExprKind::Attr { value: recv, .. } = &callee.kind else {
+                    return "()".to_string();
+                };
+                let Some(pinfo) = self.typed.protocols.get(protocol) else {
+                    return "()".to_string();
+                };
+                let Some(pm) = pinfo.methods.iter().find(|m| m.name == *method) else {
+                    return "()".to_string();
+                };
+                let recv_root = if pm.self_mut {
+                    root_var_name(recv).map(|s| s.to_string())
+                } else {
+                    None
+                };
+                let (preamble, call_arg_strs, has_block) = self.emit_mapped_args(
+                    &pm.params,
+                    &pm.param_modes,
+                    &cinfo.arg_map,
+                    args,
+                    recv_root.as_deref(),
+                    ctx,
+                );
+                let recv_str = if pm.self_mut {
+                    self.emit_mut_ref(recv, ctx)
+                } else {
+                    self.emit_ref(recv, ctx)
+                };
+                let call = format!(
+                    "({}).{}({})",
+                    recv_str,
+                    escape_rust_ident(method),
+                    call_arg_strs.join(", ")
+                );
+                format!("{}{}", preamble, call).with_optional_block(has_block)
+            }
             CallKind::BuiltinMethod { method } => {
                 let ExprKind::Attr { value: recv, .. } = &callee.kind else {
                     return "()".to_string();
@@ -886,6 +932,39 @@ impl<'a> Codegen<'a> {
                     .cloned()
                     .unwrap_or(Type::Unknown);
                 match vt {
+                    Type::Protocol(pname) => {
+                        if &pname == target_class {
+                            "true".to_string()
+                        } else {
+                            let enum_name = format!("{}ProtoDyn", escape_rust_type_name(&pname));
+                            let impls = self
+                                .typed
+                                .protocol_impls
+                                .get(&pname)
+                                .cloned()
+                                .unwrap_or_default();
+                            let mut match_arms = Vec::new();
+                            for cand in impls {
+                                if &cand == target_class || self.typed.is_subtype(&cand, target_class) {
+                                    let rv = escape_rust_type_name(&cand);
+                                    match_arms.push(format!("{}::{}(_)", enum_name, rv));
+                                }
+                            }
+                            if match_arms.is_empty() {
+                                "false".to_string()
+                            } else {
+                                let p = self.emit_place(val_expr, ctx);
+                                format!("matches!({}, {})", p, match_arms.join(" | "))
+                            }
+                        }
+                    }
+                    Type::Class(cn) if self.typed.protocols.contains_key(target_class) => {
+                        if self.typed.protocol_impls.get(target_class).map(|v| v.contains(&cn)).unwrap_or(false) {
+                            "true".to_string()
+                        } else {
+                            "false".to_string()
+                        }
+                    }
                     Type::Class(cn) => {
                         let is_self_base = ctx.has_self
                             && matches!(&val_expr.kind, ExprKind::Name(n) if n == "self");
@@ -988,7 +1067,8 @@ impl<'a> Codegen<'a> {
                         .unwrap_or(Type::Unknown);
                     let needs_opt_wrap = matches!(&p.ty, Type::Optional(_))
                         && !matches!(&got_ty, Type::Optional(_));
-                    let needs_dyn_upcast = matches!((&p.ty, &got_ty), (Type::Class(sup), Type::Class(sub)) if sup != sub && self.typed.dyn_classes.contains(sup));
+                    let needs_dyn_upcast = matches!((&p.ty, &got_ty), (Type::Class(sup), Type::Class(sub)) if sup != sub && self.typed.dyn_classes.contains(sup))
+                        || matches!((&p.ty, &got_ty), (Type::Protocol(_), Type::Class(_)));
                     if needs_opt_wrap || needs_dyn_upcast {
                         let v = self.emit_value_coerced(expr_ref, Some(&p.ty), ctx);
                         if has_any_mut {

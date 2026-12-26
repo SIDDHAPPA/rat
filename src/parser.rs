@@ -195,15 +195,26 @@ impl Parser {
         }
     }
 
-    fn parse_def(&mut self) -> Result<FnDef, Diagnostic> {
-        let def_tok = self.expect(&TokenKind::Def, "`def`")?;
-        let (name, name_span) = self.expect_ident("function name")?;
+    fn parse_type_params(&mut self) -> Result<Vec<TypeParam>, Diagnostic> {
         let mut type_params = Vec::new();
         if matches!(self.peek_kind(), TokenKind::LBracket) {
             self.advance();
             while !matches!(self.peek_kind(), TokenKind::RBracket) {
-                let (tp, _) = self.expect_ident("type parameter name")?;
-                type_params.push(tp);
+                let (tp_name, tp_span) = self.expect_ident("type parameter name")?;
+                let mut end_span = tp_span;
+                let bound = if matches!(self.peek_kind(), TokenKind::Colon) {
+                    self.advance();
+                    let (bname, bspan) = self.parse_dotted_name("protocol bound")?;
+                    end_span = bspan;
+                    Some((bname, bspan))
+                } else {
+                    None
+                };
+                type_params.push(TypeParam {
+                    name: tp_name,
+                    bound,
+                    span: tp_span.merge(end_span),
+                });
                 if matches!(self.peek_kind(), TokenKind::Comma) {
                     self.advance();
                 } else {
@@ -212,6 +223,13 @@ impl Parser {
             }
             self.expect(&TokenKind::RBracket, "`]`")?;
         }
+        Ok(type_params)
+    }
+
+    fn parse_def(&mut self) -> Result<FnDef, Diagnostic> {
+        let def_tok = self.expect(&TokenKind::Def, "`def`")?;
+        let (name, name_span) = self.expect_ident("function name")?;
+        let type_params = self.parse_type_params()?;
         self.expect(&TokenKind::LParen, "`(`")?;
         let mut params = Vec::new();
         while !matches!(self.peek_kind(), TokenKind::RParen) {
@@ -271,6 +289,7 @@ impl Parser {
     fn parse_class(&mut self) -> Result<ClassDef, Diagnostic> {
         let cls_tok = self.expect(&TokenKind::Class, "`class`")?;
         let (name, name_span) = self.expect_ident("class name")?;
+        let type_params = self.parse_type_params()?;
         let base = if matches!(self.peek_kind(), TokenKind::LParen) {
             self.advance();
             if matches!(self.peek_kind(), TokenKind::RParen) {
@@ -366,6 +385,7 @@ impl Parser {
         Ok(ClassDef {
             id: self.fresh_id(),
             name,
+            type_params,
             base,
             fields,
             methods,
@@ -765,7 +785,7 @@ impl Parser {
                     span: tok.span,
                 })
             }
-            TokenKind::Pass => {
+            TokenKind::Pass | TokenKind::Ellipsis => {
                 let tok = self.advance();
                 self.expect_stmt_end()?;
                 Ok(Stmt {

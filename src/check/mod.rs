@@ -4,7 +4,7 @@ pub mod infer;
 pub mod modes;
 pub mod moves;
 
-use crate::ast::{Expr, NodeId, Program};
+use crate::ast::{Expr, NodeId, Program, TypeParam};
 use crate::diagnostics::Diagnostic;
 use crate::types::Type;
 use std::collections::{HashMap, HashSet};
@@ -44,7 +44,7 @@ pub struct ParamInfo {
 pub struct FuncSig {
     pub key: String,
     pub name: String,
-    pub type_params: Vec<String>,
+    pub type_params: Vec<TypeParam>,
     pub params: Vec<ParamInfo>, // excludes `self`
     pub ret: Type,
     pub ret_annotated: bool,
@@ -65,6 +65,7 @@ pub struct FieldInfo {
 #[derive(Clone, Debug)]
 pub struct ClassInfo {
     pub name: String,
+    pub type_params: Vec<TypeParam>,
     pub base: Option<String>,
     pub fields: Vec<FieldInfo>,
     pub methods: Vec<String>,
@@ -73,11 +74,27 @@ pub struct ClassInfo {
 }
 
 #[derive(Clone, Debug)]
+pub struct ProtocolMethodInfo {
+    pub name: String,
+    pub params: Vec<ParamInfo>,
+    pub ret: Type,
+    pub self_mut: bool,
+    pub param_modes: Vec<ParamMode>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ProtocolInfo {
+    pub name: String,
+    pub methods: Vec<ProtocolMethodInfo>,
+}
+
+#[derive(Clone, Debug)]
 pub enum CallKind {
     UserFn(String),
     ClassInit(String),     // has __init__
     ClassFieldInit(String), // direct field construction
     ClassMethod { class_name: String, method: String },
+    ProtocolMethod { protocol: String, method: String },
     BuiltinMethod { method: String },
     Builtin(String),
     IsInstance { target_class: String },
@@ -117,6 +134,8 @@ pub struct Typed {
     pub dyn_classes: HashSet<String>,
     pub class_descendants: HashMap<String, Vec<String>>,
     pub class_bases: HashMap<String, Option<String>>,
+    pub protocols: HashMap<String, ProtocolInfo>,
+    pub protocol_impls: HashMap<String, Vec<String>>,
     pub imports: ImportInfo,
     pub has_toplevel_stmts: bool,
     pub has_user_main: bool,
@@ -150,6 +169,9 @@ pub fn check(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
                 assign::check_definite_assignment(&f.body, init, &mut diags);
             }
             crate::ast::TopItem::Class(c) => {
+                if !typed.classes.contains_key(&c.name) {
+                    continue;
+                }
                 for m in &c.methods {
                     let init: HashSet<String> = m.params.iter().map(|p| p.name.clone()).collect();
                     assign::check_definite_assignment(&m.body, init, &mut diags);

@@ -350,8 +350,15 @@ fn rewrite_items(
 ) {
     for item in items {
         match item {
-            TopItem::Func(f) => rewrite_fn(f, own, from, aliases),
+            TopItem::Func(f) => rewrite_fn(f, &HashSet::new(), own, from, aliases),
             TopItem::Class(c) => {
+                let mut cls_tps = HashSet::new();
+                for tp in &mut c.type_params {
+                    cls_tps.insert(tp.name.clone());
+                    if let Some((b, _)) = &mut tp.bound {
+                        *b = rewrite_type_name(b, own, from, aliases);
+                    }
+                }
                 if let Some((bname, _)) = &mut c.base {
                     *bname = rewrite_type_name(bname, own, from, aliases);
                 }
@@ -362,7 +369,7 @@ fn rewrite_items(
                     }
                 }
                 for m in &mut c.methods {
-                    rewrite_fn(m, own, from, aliases);
+                    rewrite_fn(m, &cls_tps, own, from, aliases);
                 }
             }
             TopItem::Stmt(s) => rewrite_stmt(s, &HashSet::new(), own, from, aliases),
@@ -373,10 +380,17 @@ fn rewrite_items(
 
 fn rewrite_fn(
     f: &mut FnDef,
+    outer_tps: &HashSet<String>,
     own: &HashMap<String, String>,
     from: &HashMap<String, String>,
     aliases: &HashMap<String, String>,
 ) {
+    let _ = outer_tps;
+    for tp in &mut f.type_params {
+        if let Some((b, _)) = &mut tp.bound {
+            *b = rewrite_type_name(b, own, from, aliases);
+        }
+    }
     let mut shadowed: HashSet<String> = HashSet::new();
     for p in &mut f.params {
         shadowed.insert(p.name.clone());

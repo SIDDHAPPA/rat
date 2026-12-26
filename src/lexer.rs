@@ -77,6 +77,7 @@ pub enum TokenKind {
     Colon,
     Comma,
     Dot,
+    Ellipsis,
     Semicolon,
     Arrow,
 
@@ -851,7 +852,15 @@ impl<'a> Lexer<'a> {
             }
             ':' => TokenKind::Colon,
             ',' => TokenKind::Comma,
-            '.' => TokenKind::Dot,
+            '.' => {
+                if self.peek() == Some(b'.') && self.peek_at(1) == Some(b'.') {
+                    self.advance_char();
+                    self.advance_char();
+                    TokenKind::Ellipsis
+                } else {
+                    TokenKind::Dot
+                }
+            }
             ';' => TokenKind::Semicolon,
             '~' => TokenKind::Tilde,
             '&' => TokenKind::Amp,

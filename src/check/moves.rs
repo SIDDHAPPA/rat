@@ -610,6 +610,29 @@ fn try_mark_owned_subexprs(
                     }
                     let _ = callee;
                 }
+                CallKind::ProtocolMethod { protocol, method } => {
+                    if let Some(pinfo) = typed.protocols.get(protocol) {
+                        if let Some(pm) = pinfo.methods.iter().find(|m| m.name == *method) {
+                            for (pi, opt_ai) in cinfo.arg_map.iter().enumerate() {
+                                if let Some(ai) = opt_ai {
+                                    let mode =
+                                        pm.param_modes.get(pi).copied().unwrap_or(ParamMode::Owned);
+                                    if mode == ParamMode::Owned {
+                                        try_mark_owned_expr(
+                                            &args[*ai].value,
+                                            candidates,
+                                            live_after,
+                                            counts,
+                                            mutated,
+                                            typed,
+                                            moved,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 CallKind::BuiltinMethod { method } => {
                     if let ExprKind::Attr { value: recv, .. } = &callee.kind {
                         let is_list = matches!(typed.node_types.get(&recv.id), Some(Type::List(_)));
@@ -670,6 +693,19 @@ fn collect_mutated_in_expr(expr: &Expr, typed: &Typed, out: &mut HashSet<String>
                             if sig.self_mut {
                                 if let Some(r) = root_name(recv) {
                                     out.insert(r.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+                CallKind::ProtocolMethod { protocol, method } => {
+                    if let ExprKind::Attr { value: recv, .. } = &callee.kind {
+                        if let Some(pinfo) = typed.protocols.get(protocol) {
+                            if let Some(pm) = pinfo.methods.iter().find(|m| m.name == *method) {
+                                if pm.self_mut {
+                                    if let Some(r) = root_name(recv) {
+                                        out.insert(r.to_string());
+                                    }
                                 }
                             }
                         }

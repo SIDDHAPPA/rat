@@ -12,7 +12,16 @@ pub fn desugar_inheritance(program: &mut Program) -> Result<(), Vec<Diagnostic>>
     let mut diags = Vec::new();
     let mut next_id = program.next_id;
 
-    // 1. Identify user exception classes so we leave them untouched.
+    // 1. Identify user exception classes and Protocol definitions so we leave them untouched.
+    let mut protocols: HashSet<String> = HashSet::new();
+    for item in &program.items {
+        if let TopItem::Class(c) = item {
+            if c.base.as_ref().map(|(b, _)| b.as_str()) == Some("Protocol") {
+                protocols.insert(c.name.clone());
+            }
+        }
+    }
+
     let mut exc_names: HashSet<String> = BUILTIN_EXCEPTIONS
         .iter()
         .map(|s| s.to_string())
@@ -39,13 +48,18 @@ pub fn desugar_inheritance(program: &mut Program) -> Result<(), Vec<Diagnostic>>
         }
     }
 
-    // 2. Collect regular classes by index.
+    // 2. Collect regular classes by index. Strip explicit Protocol base markers.
     let mut class_indices: HashMap<String, usize> = HashMap::new();
     let mut bases: HashMap<String, Option<(String, Span)>> = HashMap::new();
-    for (idx, item) in program.items.iter().enumerate() {
+    for (idx, item) in program.items.iter_mut().enumerate() {
         if let TopItem::Class(c) = item {
-            if user_excs.contains(&c.name) {
+            if user_excs.contains(&c.name) || protocols.contains(&c.name) {
                 continue;
+            }
+            if let Some((bname, _)) = &c.base {
+                if protocols.contains(bname) {
+                    c.base = None;
+                }
             }
             if !class_indices.contains_key(&c.name) {
                 class_indices.insert(c.name.clone(), idx);
@@ -57,7 +71,20 @@ pub fn desugar_inheritance(program: &mut Program) -> Result<(), Vec<Diagnostic>>
     // 3. Validate bases.
     for (name, opt_base) in &bases {
         if let Some((bname, bspan)) = opt_base {
-            if BUILTIN_TYPE_NAMES.contains(&bname.as_str()) {
+            let child_has_tp = program.items.get(class_indices[name]).and_then(|it| match it {
+                TopItem::Class(c) => Some(!c.type_params.is_empty()),
+                _ => None,
+            }).unwrap_or(false);
+            let parent_has_tp = class_indices.get(bname).and_then(|&idx| match &program.items[idx] {
+                TopItem::Class(c) => Some(!c.type_params.is_empty()),
+                _ => None,
+            }).unwrap_or(false);
+            if child_has_tp || parent_has_tp {
+                diags.push(Diagnostic::new(
+                    "inheritance with generic classes isn't supported yet",
+                    *bspan,
+                ));
+            } else if BUILTIN_TYPE_NAMES.contains(&bname.as_str()) {
                 diags.push(Diagnostic::new(
                     format!("can't inherit from `{}`", bname),
                     *bspan,

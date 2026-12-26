@@ -32,6 +32,9 @@ pub fn analyze_modes(program: &Program, typed: &mut Typed) {
                 fn_bodies.push((f.name.clone(), f));
             }
             TopItem::Class(c) => {
+                if !typed.classes.contains_key(&c.name) {
+                    continue;
+                }
                 for m in &c.methods {
                     fn_bodies.push((format!("{}::{}", c.name, m.name), m));
                 }
@@ -129,11 +132,79 @@ pub fn analyze_modes(program: &Program, typed: &mut Typed) {
                             changed = true;
                         }
                         for (i, mm) in max_modes.iter().enumerate() {
-                            if i < s.param_modes.len() && s.param_modes[i] != *mm {
-                                if !s.params[i].ty.is_copy() {
-                                    s.param_modes[i] = *mm;
-                                    changed = true;
-                                }
+                            if i < s.param_modes.len() && s.param_modes[i] != *mm
+                                && !s.params[i].ty.is_copy()
+                            {
+                                s.param_modes[i] = *mm;
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Unify self_mut and param modes across every Protocol and its conforming classes.
+        let proto_names: Vec<String> = typed.protocols.keys().cloned().collect();
+        for pname in &proto_names {
+            let impls = typed
+                .protocol_impls
+                .get(pname)
+                .cloned()
+                .unwrap_or_default();
+            let pm_count = typed
+                .protocols
+                .get(pname)
+                .map(|p| p.methods.len())
+                .unwrap_or(0);
+            for mi in 0..pm_count {
+                let (mname, cur_self_mut, cur_modes) = {
+                    let pm = &typed.protocols[pname].methods[mi];
+                    (pm.name.clone(), pm.self_mut, pm.param_modes.clone())
+                };
+                let mut any_self_mut = cur_self_mut;
+                let mut max_modes = cur_modes;
+                for cname in &impls {
+                    let key = format!("{}::{}", cname, mname);
+                    if let Some(s) = typed.func_sigs.get(&key) {
+                        if s.self_mut {
+                            any_self_mut = true;
+                        }
+                        for (i, m) in s.param_modes.iter().enumerate() {
+                            if i < max_modes.len() {
+                                max_modes[i] = merge_mode(max_modes[i], *m);
+                            }
+                        }
+                    }
+                }
+                if let Some(pinfo) = typed.protocols.get_mut(pname) {
+                    let pm = &mut pinfo.methods[mi];
+                    if any_self_mut && !pm.self_mut {
+                        pm.self_mut = true;
+                        changed = true;
+                    }
+                    for (i, mm) in max_modes.iter().enumerate() {
+                        if i < pm.param_modes.len() && pm.param_modes[i] != *mm
+                            && !pm.params[i].ty.is_copy()
+                        {
+                            pm.param_modes[i] = *mm;
+                            changed = true;
+                        }
+                    }
+                }
+                for cname in &impls {
+                    let key = format!("{}::{}", cname, mname);
+                    if let Some(s) = typed.func_sigs.get_mut(&key) {
+                        if any_self_mut && !s.self_mut {
+                            s.self_mut = true;
+                            changed = true;
+                        }
+                        for (i, mm) in max_modes.iter().enumerate() {
+                            if i < s.param_modes.len() && s.param_modes[i] != *mm
+                                && !s.params[i].ty.is_copy()
+                            {
+                                s.param_modes[i] = *mm;
+                                changed = true;
                             }
                         }
                     }
@@ -444,6 +515,31 @@ fn visit_expr(
                                         {
                                             if let Some(r) = root_name(&args[*ai].value) {
                                                 mutated.insert(r.to_string());
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    CallKind::ProtocolMethod { protocol, method } => {
+                        if let ExprKind::Attr { value: recv, .. } = &callee.kind {
+                            visit_expr(recv, sigs, typed, rebound, mutated);
+                            if let Some(pinfo) = typed.protocols.get(protocol) {
+                                if let Some(pm) = pinfo.methods.iter().find(|m| m.name == *method) {
+                                    if pm.self_mut {
+                                        if let Some(r) = root_name(recv) {
+                                            mutated.insert(r.to_string());
+                                        }
+                                    }
+                                    for (param_idx, arg_idx) in cinfo.arg_map.iter().enumerate() {
+                                        if let Some(ai) = arg_idx {
+                                            if pm.param_modes.get(param_idx)
+                                                == Some(&ParamMode::BorrowMut)
+                                            {
+                                                if let Some(r) = root_name(&args[*ai].value) {
+                                                    mutated.insert(r.to_string());
+                                                }
                                             }
                                         }
                                     }

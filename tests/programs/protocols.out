@@ -1,0 +1,5 @@
+Dot(A, 2.0) / Dot(A, 2.0)
+Square(3.0) / Square(3.0)
+True
+Dot(A, 4.0) True
+Square(6.0) False

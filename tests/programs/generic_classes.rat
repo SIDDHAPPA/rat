@@ -1,0 +1,59 @@
+class Describable(Protocol):
+    def describe(self) -> str: ...
+
+class Item:
+    name: str
+
+    def describe(self) -> str:
+        return self.name
+
+class Box[T]:
+    value: T
+
+    def __init__(self, value: T):
+        self.value = value
+
+    def get(self) -> T:
+        return self.value
+
+    def pair_with[U](self, other: U) -> tuple[T, U]:
+        return (self.value, other)
+
+class Pair[K, V]:
+    first: K
+    second: V
+
+    def swap(self) -> Pair[V, K]:
+        return Pair(self.second, self.first)
+
+class Tree[T]:
+    val: T
+    left: Tree[T] | None = None
+    right: Tree[T] | None = None
+
+class Wrapper[T: Describable]:
+    inner: T
+
+    def show(self) -> str:
+        return "[" + self.inner.describe() + "]"
+
+def tree_sum(node: Tree[int] | None) -> int:
+    if node is None:
+        return 0
+    return node.val + tree_sum(node.left) + tree_sum(node.right)
+
+def main():
+    bi = Box[int](42)
+    bs = Box("rat")
+    print(bi.get(), bs.get())
+    print(bi.pair_with("ok"))
+
+    p = Pair(1, "one")
+    q = p.swap()
+    print(q.first, q.second)
+
+    root = Tree(10, Tree(5), Tree(7))
+    print(tree_sum(root))
+
+    w = Wrapper(Item("gadget"))
+    print(w.show())

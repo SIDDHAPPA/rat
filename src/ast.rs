@@ -55,10 +55,17 @@ pub struct Param {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct TypeParam {
+    pub name: String,
+    pub bound: Option<(String, Span)>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct FnDef {
     pub id: NodeId,
     pub name: String,
-    pub type_params: Vec<String>,
+    pub type_params: Vec<TypeParam>,
     pub params: Vec<Param>,
     pub ret_ann: Option<TypeAnn>,
     pub body: Vec<Stmt>,
@@ -78,6 +85,7 @@ pub struct FieldDef {
 pub struct ClassDef {
     pub id: NodeId,
     pub name: String,
+    pub type_params: Vec<TypeParam>,
     pub base: Option<(String, Span)>,
     pub fields: Vec<FieldDef>,
     pub methods: Vec<FnDef>,

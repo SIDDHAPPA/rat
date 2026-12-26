@@ -31,6 +31,7 @@ struct Checker<'a> {
     cur_except_depth: usize,
     cur_finally_depth: usize,
     cur_type_params: HashSet<String>,
+    cur_type_param_bounds: HashMap<String, String>,
     cur_ret_ty: Type,
     cur_ret_annotated: bool,
     cur_saw_return_value: bool,
@@ -53,6 +54,8 @@ pub fn infer_program(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
             dyn_classes: HashSet::new(),
             class_descendants: HashMap::new(),
             class_bases: HashMap::new(),
+            protocols: HashMap::new(),
+            protocol_impls: HashMap::new(),
             imports: ImportInfo::default(),
             has_toplevel_stmts: false,
             has_user_main: false,
@@ -72,6 +75,7 @@ pub fn infer_program(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
         cur_except_depth: 0,
         cur_finally_depth: 0,
         cur_type_params: HashSet::new(),
+        cur_type_param_bounds: HashMap::new(),
         cur_ret_ty: Type::None,
         cur_ret_annotated: true,
         cur_saw_return_value: false,
@@ -81,6 +85,7 @@ pub fn infer_program(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
     checker.collect_classes();
     checker.check_class_cycles();
     checker.collect_functions();
+    checker.compute_protocol_impls();
     checker.check_method_overrides();
     checker.collect_toplevel_vars();
     checker.check_class_field_defaults();
@@ -210,6 +215,35 @@ impl<'a> Checker<'a> {
     }
 
     fn collect_classes(&mut self) {
+        // First detect Protocol definitions (`class P(Protocol):`).
+        let mut proto_names: HashSet<String> = HashSet::new();
+        for item in &self.program.items {
+            if let TopItem::Class(c) = item {
+                if c.base.as_ref().map(|(b, _)| b.as_str()) == Some("Protocol") {
+                    if !c.fields.is_empty() {
+                        self.diags.push(Diagnostic::new(
+                            "protocols can only declare methods, not fields",
+                            c.fields[0].span,
+                        ));
+                    }
+                    if !c.type_params.is_empty() {
+                        self.diags.push(Diagnostic::new(
+                            "generic protocols aren't supported yet",
+                            c.span,
+                        ));
+                    }
+                    proto_names.insert(c.name.clone());
+                    self.typed.protocols.insert(
+                        c.name.clone(),
+                        ProtocolInfo {
+                            name: c.name.clone(),
+                            methods: Vec::new(),
+                        },
+                    );
+                }
+            }
+        }
+
         // First detect user exception classes (fixpoint handles chains like DbError(AppError)).
         let mut exc_names: HashSet<String> = BUILTIN_EXCEPTIONS
             .iter()
@@ -250,7 +284,7 @@ impl<'a> Checker<'a> {
         // Register regular class names so field types can reference other classes.
         for item in &self.program.items {
             if let TopItem::Class(c) = item {
-                if user_exc_set.contains(&c.name) {
+                if user_exc_set.contains(&c.name) || proto_names.contains(&c.name) {
                     continue;
                 }
                 self.typed
@@ -267,6 +301,7 @@ impl<'a> Checker<'a> {
                     c.name.clone(),
                     ClassInfo {
                         name: c.name.clone(),
+                        type_params: c.type_params.clone(),
                         base: c.base.as_ref().map(|(b, _)| b.clone()),
                         fields: Vec::new(),
                         methods: Vec::new(),
@@ -277,11 +312,83 @@ impl<'a> Checker<'a> {
             }
         }
 
-        // Now resolve field types.
+        // Resolve protocol method signatures now that all class and protocol names exist.
         for item in &self.program.items {
             if let TopItem::Class(c) = item {
-                if user_exc_set.contains(&c.name) {
+                if !proto_names.contains(&c.name) {
                     continue;
+                }
+                let mut pmethods = Vec::new();
+                for m in &c.methods {
+                    if !m.type_params.is_empty() {
+                        self.diags.push(Diagnostic::new(
+                            "generic methods aren't supported on protocols or base classes with subclasses yet",
+                            m.name_span,
+                        ));
+                    }
+                    let has_self =
+                        m.params.first().map(|p| p.name == "self").unwrap_or(false);
+                    let mut params = Vec::new();
+                    let mut pmodes = Vec::new();
+                    for (i, p) in m.params.iter().enumerate() {
+                        if i == 0 && has_self {
+                            continue;
+                        }
+                        let ty = if let Some(ann) = &p.ann {
+                            self.resolve_type_ann(ann)
+                        } else {
+                            self.diags.push(Diagnostic::new(
+                                format!(
+                                    "parameter `{}` needs a type, e.g. `{}: int`",
+                                    p.name, p.name
+                                ),
+                                p.span,
+                            ));
+                            Type::Unknown
+                        };
+                        pmodes.push(if ty.is_copy() {
+                            ParamMode::Owned
+                        } else {
+                            ParamMode::Borrow
+                        });
+                        params.push(ParamInfo {
+                            name: p.name.clone(),
+                            ty,
+                            default: p.default.clone(),
+                        });
+                    }
+                    let ret = if let Some(ann) = &m.ret_ann {
+                        self.resolve_type_ann(ann)
+                    } else {
+                        Type::None
+                    };
+                    pmethods.push(ProtocolMethodInfo {
+                        name: m.name.clone(),
+                        params,
+                        ret,
+                        self_mut: false,
+                        param_modes: pmodes,
+                    });
+                }
+                if let Some(pi) = self.typed.protocols.get_mut(&c.name) {
+                    pi.methods = pmethods;
+                }
+            }
+        }
+
+        // Now resolve field types (with class type params in scope).
+        for item in &self.program.items {
+            if let TopItem::Class(c) = item {
+                if user_exc_set.contains(&c.name) || proto_names.contains(&c.name) {
+                    continue;
+                }
+                let saved_tps = std::mem::take(&mut self.cur_type_params);
+                let saved_bounds = std::mem::take(&mut self.cur_type_param_bounds);
+                for tp in &c.type_params {
+                    self.cur_type_params.insert(tp.name.clone());
+                    if let Some((b, _)) = &tp.bound {
+                        self.cur_type_param_bounds.insert(tp.name.clone(), b.clone());
+                    }
                 }
                 let mut fields = Vec::new();
                 for f in &c.fields {
@@ -292,6 +399,8 @@ impl<'a> Checker<'a> {
                         default: f.default.clone(),
                     });
                 }
+                self.cur_type_params = saved_tps;
+                self.cur_type_param_bounds = saved_bounds;
                 let mut methods = Vec::new();
                 let mut has_init = false;
                 let mut has_str = false;
@@ -461,6 +570,133 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn compute_protocol_impls(&mut self) {
+        let pnames: Vec<String> = self.typed.protocols.keys().cloned().collect();
+        let mut cnames: Vec<String> = self.typed.classes.keys().cloned().collect();
+        cnames.sort();
+        for pname in pnames {
+            let mut impls = Vec::new();
+            for cname in &cnames {
+                let is_generic = self
+                    .typed
+                    .classes
+                    .get(cname)
+                    .map(|c| !c.type_params.is_empty())
+                    .unwrap_or(true);
+                if is_generic {
+                    continue;
+                }
+                if self.class_conforms_to_protocol(cname, &pname).is_ok() {
+                    impls.push(cname.clone());
+                }
+            }
+            self.typed.protocol_impls.insert(pname, impls);
+        }
+    }
+
+    fn class_conforms_to_protocol(&self, cname: &str, pname: &str) -> Result<(), String> {
+        let Some(pinfo) = self.typed.protocols.get(pname) else {
+            return Err(format!("unknown protocol `{}`", pname));
+        };
+        for pm in &pinfo.methods {
+            let key = format!("{}::{}", cname, pm.name);
+            let Some(csig) = self.typed.func_sigs.get(&key) else {
+                return Err(format!("missing method `{}`", pm.name));
+            };
+            if csig.params.len() != pm.params.len() {
+                return Err(format!(
+                    "method `{}` has {} parameter(s), expected {}",
+                    pm.name,
+                    csig.params.len(),
+                    pm.params.len()
+                ));
+            }
+            for (cp, pp) in csig.params.iter().zip(pm.params.iter()) {
+                let ct = self.store.deep_resolve(&cp.ty);
+                let pt = self.store.deep_resolve(&pp.ty);
+                if ct != pt {
+                    return Err(format!(
+                        "method `{}` parameter `{}` has type `{}`, expected `{}`",
+                        pm.name,
+                        cp.name,
+                        ct.display(),
+                        pt.display()
+                    ));
+                }
+            }
+            let cret = self.store.deep_resolve(&csig.ret);
+            let pret = self.store.deep_resolve(&pm.ret);
+            if csig.ret_annotated && cret != pret {
+                return Err(format!(
+                    "method `{}` returns `{}`, expected `{}`",
+                    pm.name,
+                    cret.display(),
+                    pret.display()
+                ));
+            }
+            if !csig.ret_annotated && pret != Type::None {
+                return Err(format!(
+                    "method `{}` needs return type annotation `-> {}`",
+                    pm.name,
+                    pret.display()
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn check_type_param_bounds(
+        &mut self,
+        type_params: &[TypeParam],
+        subst: &HashMap<String, Type>,
+        span: Span,
+    ) {
+        for tp in type_params {
+            let Some((pname, _)) = &tp.bound else {
+                continue;
+            };
+            if !self.typed.protocols.contains_key(pname) {
+                self.diags.push(Diagnostic::new(
+                    format!("unknown protocol bound `{}`", pname),
+                    tp.span,
+                ));
+                continue;
+            }
+            let Some(raw_ty) = subst.get(&tp.name) else {
+                continue;
+            };
+            let ty = self.store.deep_resolve(raw_ty);
+            if ty == Type::Unknown || matches!(ty, Type::Var(_)) {
+                continue;
+            }
+            match &ty {
+                Type::Class(cname) => {
+                    if let Err(reason) = self.class_conforms_to_protocol(cname, pname) {
+                        self.diags.push(Diagnostic::new(
+                            format!(
+                                "`{}` does not implement protocol `{}` ({})",
+                                cname, pname, reason
+                            ),
+                            span,
+                        ));
+                    }
+                }
+                Type::Protocol(q) if q == pname => {}
+                Type::Param(u) if self.cur_type_param_bounds.get(u) == Some(pname) => {}
+                other => {
+                    self.diags.push(Diagnostic::new(
+                        format!(
+                            "`{}` does not implement protocol `{}`",
+                            other.display(),
+                            pname
+                        ),
+                        span,
+                    ));
+                }
+            }
+        }
+    }
+
     fn collect_functions(&mut self) {
         for item in &self.program.items {
             match item {
@@ -471,13 +707,25 @@ impl<'a> Checker<'a> {
                     self.register_func(&f.name, f, None);
                 }
                 TopItem::Class(c) => {
-                    if self.is_exception_class(&c.name) {
+                    if self.is_exception_class(&c.name)
+                        || self.typed.protocols.contains_key(&c.name)
+                    {
                         continue;
+                    }
+                    let saved_tps = std::mem::take(&mut self.cur_type_params);
+                    let saved_bounds = std::mem::take(&mut self.cur_type_param_bounds);
+                    for tp in &c.type_params {
+                        self.cur_type_params.insert(tp.name.clone());
+                        if let Some((b, _)) = &tp.bound {
+                            self.cur_type_param_bounds.insert(tp.name.clone(), b.clone());
+                        }
                     }
                     for m in &c.methods {
                         let key = format!("{}::{}", c.name, m.name);
                         self.register_func(&key, m, Some(&c.name));
                     }
+                    self.cur_type_params = saved_tps;
+                    self.cur_type_param_bounds = saved_bounds;
                 }
                 _ => {}
             }
@@ -487,15 +735,21 @@ impl<'a> Checker<'a> {
     fn register_func(&mut self, key: &str, f: &'a FnDef, class_name: Option<&str>) {
         let is_method = class_name.is_some();
         if is_method && !f.type_params.is_empty() {
-            self.diags.push(Diagnostic::new(
-                "generic methods aren't supported yet",
-                f.name_span,
-            ));
+            if let Some(cn) = class_name {
+                if self.typed.dyn_classes.contains(cn) || self.typed.protocols.contains_key(cn) {
+                    self.diags.push(Diagnostic::new(
+                        "generic methods aren't supported on protocols or base classes with subclasses yet",
+                        f.name_span,
+                    ));
+                }
+            }
         }
-        let saved_tps = std::mem::take(&mut self.cur_type_params);
-        if !is_method {
-            for tp in &f.type_params {
-                self.cur_type_params.insert(tp.clone());
+        let saved_tps = self.cur_type_params.clone();
+        let saved_bounds = self.cur_type_param_bounds.clone();
+        for tp in &f.type_params {
+            self.cur_type_params.insert(tp.name.clone());
+            if let Some((b, _)) = &tp.bound {
+                self.cur_type_param_bounds.insert(tp.name.clone(), b.clone());
             }
         }
         let has_self = is_method && f.params.first().map(|p| p.name == "self").unwrap_or(false);
@@ -531,6 +785,7 @@ impl<'a> Checker<'a> {
             (self.store.fresh_var(), false)
         };
         self.cur_type_params = saved_tps;
+        self.cur_type_param_bounds = saved_bounds;
 
         self.typed.func_sigs.insert(
             key.to_string(),
@@ -617,7 +872,29 @@ impl<'a> Checker<'a> {
                     Type::Unknown
                 }
                 other if self.cur_type_params.contains(other) => Type::Param(other.to_string()),
-                other if self.typed.classes.contains_key(other) => Type::Class(other.to_string()),
+                other if self.typed.protocols.contains_key(other) => {
+                    Type::Protocol(other.to_string())
+                }
+                other if self.typed.classes.contains_key(other) => {
+                    let tp_len = self
+                        .typed
+                        .classes
+                        .get(other)
+                        .map(|c| c.type_params.len())
+                        .unwrap_or(0);
+                    if tp_len > 0 {
+                        self.diags.push(Diagnostic::new(
+                            format!(
+                                "`{}` expects {} type argument(s), e.g. `{}[int]`",
+                                other, tp_len, other
+                            ),
+                            ann.span,
+                        ));
+                        Type::Unknown
+                    } else {
+                        Type::Class(other.to_string())
+                    }
+                }
                 "Optional" => {
                     self.diags.push(Diagnostic::new(
                         "`Optional` needs a type parameter, e.g. `Optional[int]`",
@@ -690,6 +967,42 @@ impl<'a> Checker<'a> {
                     let ts: Vec<Type> = args.iter().map(|a| self.resolve_type_ann(a)).collect();
                     Type::Tuple(ts)
                 }
+                other if self.typed.classes.contains_key(other) => {
+                    let c_tps = self
+                        .typed
+                        .classes
+                        .get(other)
+                        .map(|c| c.type_params.clone())
+                        .unwrap_or_default();
+                    if c_tps.is_empty() {
+                        self.diags.push(Diagnostic::new(
+                            format!("`{}` is not a generic class", other),
+                            ann.span,
+                        ));
+                        return Type::Unknown;
+                    }
+                    if args.len() != c_tps.len() {
+                        self.diags.push(Diagnostic::new(
+                            format!(
+                                "`{}` expects {} type argument(s), got {}",
+                                other,
+                                c_tps.len(),
+                                args.len()
+                            ),
+                            ann.span,
+                        ));
+                        return Type::Unknown;
+                    }
+                    let resolved_args: Vec<Type> =
+                        args.iter().map(|a| self.resolve_type_ann(a)).collect();
+                    let subst: HashMap<String, Type> = c_tps
+                        .iter()
+                        .zip(resolved_args.iter())
+                        .map(|(tp, t)| (tp.name.clone(), t.clone()))
+                        .collect();
+                    self.check_type_param_bounds(&c_tps, &subst, ann.span);
+                    Type::GenericClass(other.to_string(), resolved_args)
+                }
                 other => {
                     self.diags.push(Diagnostic::new(
                         format!("`{}` isn't supported in Rat yet", other),
@@ -745,9 +1058,23 @@ impl<'a> Checker<'a> {
         let saved_for_vars = std::mem::take(&mut self.cur_for_vars);
         let saved_narrowed = std::mem::take(&mut self.cur_narrowed);
         let saved_tps = std::mem::take(&mut self.cur_type_params);
+        let saved_bounds = std::mem::take(&mut self.cur_type_param_bounds);
         let saved_ret_ty = std::mem::replace(&mut self.cur_ret_ty, sig.ret.clone());
+        if let Some(cn) = &sig.class_name {
+            if let Some(ci) = self.typed.classes.get(cn) {
+                for tp in &ci.type_params {
+                    self.cur_type_params.insert(tp.name.clone());
+                    if let Some((b, _)) = &tp.bound {
+                        self.cur_type_param_bounds.insert(tp.name.clone(), b.clone());
+                    }
+                }
+            }
+        }
         for tp in &sig.type_params {
-            self.cur_type_params.insert(tp.clone());
+            self.cur_type_params.insert(tp.name.clone());
+            if let Some((b, _)) = &tp.bound {
+                self.cur_type_param_bounds.insert(tp.name.clone(), b.clone());
+            }
         }
         let saved_ret_ann = std::mem::replace(&mut self.cur_ret_annotated, sig.ret_annotated);
         let saved_saw_ret = std::mem::replace(&mut self.cur_saw_return_value, false);
@@ -759,8 +1086,21 @@ impl<'a> Checker<'a> {
 
         if sig.has_self {
             if let Some(cn) = &sig.class_name {
-                self.cur_params
-                    .insert("self".to_string(), Type::Class(cn.clone()));
+                let c_tps = self
+                    .typed
+                    .classes
+                    .get(cn)
+                    .map(|c| c.type_params.clone())
+                    .unwrap_or_default();
+                let self_ty = if c_tps.is_empty() {
+                    Type::Class(cn.clone())
+                } else {
+                    Type::GenericClass(
+                        cn.clone(),
+                        c_tps.iter().map(|tp| Type::Param(tp.name.clone())).collect(),
+                    )
+                };
+                self.cur_params.insert("self".to_string(), self_ty);
             }
         }
         for p in &sig.params {
@@ -816,6 +1156,7 @@ impl<'a> Checker<'a> {
         self.cur_for_vars = saved_for_vars;
         self.cur_narrowed = saved_narrowed;
         self.cur_type_params = saved_tps;
+        self.cur_type_param_bounds = saved_bounds;
         self.cur_ret_ty = saved_ret_ty;
         self.cur_ret_annotated = saved_ret_ann;
         self.cur_saw_return_value = saved_saw_ret;
@@ -878,6 +1219,18 @@ impl<'a> Checker<'a> {
                 if self.typed.is_subtype(sub, sup) {
                     return Ok(re.clone());
                 }
+            }
+        }
+        if let Type::Protocol(pname) = &re {
+            match &rg {
+                Type::Protocol(q) if q == pname => return Ok(re.clone()),
+                Type::Class(cname) => {
+                    if self.class_conforms_to_protocol(cname, pname).is_ok() {
+                        return Ok(re.clone());
+                    }
+                    return Err((re, rg));
+                }
+                _ => return Err((re, rg)),
             }
         }
         if let Type::Optional(inner) = &re {
@@ -952,6 +1305,18 @@ impl<'a> Checker<'a> {
             let mut d = Diagnostic::new(format!("expected `{}`, got `{}`", ad, bd), expr.span);
             if let Some(h) = help {
                 d = d.with_help(h);
+            } else if let (Type::Protocol(pname), Type::Class(cname)) =
+                (self.store.deep_resolve(&a), self.store.deep_resolve(&b))
+            {
+                if let Err(reason) = self.class_conforms_to_protocol(&cname, &pname) {
+                    d = Diagnostic::new(
+                        format!(
+                            "`{}` does not implement protocol `{}` ({})",
+                            cname, pname, reason
+                        ),
+                        expr.span,
+                    );
+                }
             } else if matches!(self.store.deep_resolve(&b), Type::Optional(_)) {
                 if let ExprKind::Name(n) = &expr.kind {
                     d = d.with_help(format!("`{}` might be None; check `if {} is not None:` first", n, n));
@@ -2101,6 +2466,34 @@ impl<'a> Checker<'a> {
                             Type::Unknown
                         }
                     }
+                    Type::GenericClass(cn, targs) => {
+                        if let Some(ci) = self.typed.classes.get(&cn) {
+                            if let Some(fi) = ci.fields.iter().find(|f| f.name == *name) {
+                                let subst: HashMap<String, Type> = ci
+                                    .type_params
+                                    .iter()
+                                    .zip(targs.iter())
+                                    .map(|(tp, t)| (tp.name.clone(), t.clone()))
+                                    .collect();
+                                self.typed.attr_info.insert(expr.id, AttrKind::Field);
+                                subst_type_params(&fi.ty, &subst)
+                            } else {
+                                let cands: Vec<&str> =
+                                    ci.fields.iter().map(|f| f.name.as_str()).collect();
+                                let mut d = Diagnostic::new(
+                                    format!("`{}` has no field `{}`", cn, name),
+                                    expr.span,
+                                );
+                                if let Some(s) = find_similar(name, cands) {
+                                    d = d.with_help(format!("did you mean `{}`?", s));
+                                }
+                                self.diags.push(d);
+                                Type::Unknown
+                            }
+                        } else {
+                            Type::Unknown
+                        }
+                    }
                     Type::Unknown => Type::Unknown,
                     Type::Optional(inner) => {
                         let mut d = Diagnostic::new(
@@ -2358,7 +2751,30 @@ impl<'a> Checker<'a> {
             let rr = self.store.deep_resolve(&recv_ty);
             match rr {
                 Type::Class(cn) => {
-                    return self.check_class_method_call(call_id, &cn, name, args, span);
+                    return self.check_class_method_call(call_id, &cn, None, name, args, span);
+                }
+                Type::GenericClass(cn, targs) => {
+                    return self.check_class_method_call(
+                        call_id,
+                        &cn,
+                        Some(&targs),
+                        name,
+                        args,
+                        span,
+                    );
+                }
+                Type::Protocol(pname) => {
+                    return self.check_protocol_method_call(call_id, &pname, name, args, span);
+                }
+                Type::Param(tp) => {
+                    if let Some(pname) = self.cur_type_param_bounds.get(&tp).cloned() {
+                        return self.check_protocol_method_call(call_id, &pname, name, args, span);
+                    }
+                    self.diags.push(Diagnostic::new(
+                        format!("`{}` has no method `{}`", tp, name),
+                        callee.span,
+                    ));
+                    return Type::Unknown;
                 }
                 Type::List(_) | Type::Str | Type::Dict(_, _) => {
                     return self.check_builtin_method_call(call_id, &rr, name, args, span);
@@ -2396,6 +2812,43 @@ impl<'a> Checker<'a> {
             }
         }
 
+        // Explicit generic class instantiation: `Box[int](42)` or `Pair[int, str](1, "a")`.
+        if let ExprKind::Index { value, index } = &callee.kind {
+            if let ExprKind::Name(cname) = &value.kind {
+                if let Some(ci) = self.typed.classes.get(cname).cloned() {
+                    if !ci.type_params.is_empty() {
+                        let raw_args: Vec<&Expr> = match &index.kind {
+                            ExprKind::Tuple(elts) => elts.iter().collect(),
+                            _ => vec![index.as_ref()],
+                        };
+                        if raw_args.len() != ci.type_params.len() {
+                            self.diags.push(Diagnostic::new(
+                                format!(
+                                    "`{}` expects {} type argument(s), got {}",
+                                    cname,
+                                    ci.type_params.len(),
+                                    raw_args.len()
+                                ),
+                                callee.span,
+                            ));
+                            return Type::Unknown;
+                        }
+                        let mut explicit_tys = Vec::new();
+                        for ra in raw_args {
+                            explicit_tys.push(self.expr_to_type(ra));
+                        }
+                        return self.check_class_constructor(
+                            call_id,
+                            &ci,
+                            Some(explicit_tys),
+                            args,
+                            span,
+                        );
+                    }
+                }
+            }
+        }
+
         // Direct call by name
         let ExprKind::Name(name) = &callee.kind else {
             self.diags.push(Diagnostic::new(
@@ -2427,7 +2880,7 @@ impl<'a> Checker<'a> {
             } else {
                 let mut subst: HashMap<String, Type> = HashMap::new();
                 for tp in &sig.type_params {
-                    subst.insert(tp.clone(), self.store.fresh_var());
+                    subst.insert(tp.name.clone(), self.store.fresh_var());
                 }
                 let inst_params: Vec<ParamInfo> = sig
                     .params
@@ -2440,6 +2893,7 @@ impl<'a> Checker<'a> {
                     .collect();
                 let inst_ret = subst_type_params(&sig.ret, &subst);
                 let arg_map = self.match_args(&sig.name, &inst_params, args, span);
+                self.check_type_param_bounds(&sig.type_params, &subst, span);
                 self.typed.call_info.insert(
                     call_id,
                     CallInfo {
@@ -2453,38 +2907,7 @@ impl<'a> Checker<'a> {
 
         // 3. Class constructor
         if let Some(ci) = self.typed.classes.get(name).cloned() {
-            if ci.has_init {
-                let key = format!("{}::__init__", name);
-                self.ensure_checked(&key, span);
-                let sig = self.typed.func_sigs.get(&key).unwrap().clone();
-                let arg_map = self.match_args(name, &sig.params, args, span);
-                self.typed.call_info.insert(
-                    call_id,
-                    CallInfo {
-                        kind: CallKind::ClassInit(name.clone()),
-                        arg_map,
-                    },
-                );
-            } else {
-                let pseudo_params: Vec<ParamInfo> = ci
-                    .fields
-                    .iter()
-                    .map(|f| ParamInfo {
-                        name: f.name.clone(),
-                        ty: f.ty.clone(),
-                        default: f.default.clone(),
-                    })
-                    .collect();
-                let arg_map = self.match_args(name, &pseudo_params, args, span);
-                self.typed.call_info.insert(
-                    call_id,
-                    CallInfo {
-                        kind: CallKind::ClassFieldInit(name.clone()),
-                        arg_map,
-                    },
-                );
-            }
-            return Type::Class(name.clone());
+            return self.check_class_constructor(call_id, &ci, None, args, span);
         }
 
         // 4. Builtin function
@@ -2502,7 +2925,10 @@ impl<'a> Checker<'a> {
                 _ => None,
             };
             match cls_name {
-                Some(cn) if self.typed.classes.contains_key(&cn) => {
+                Some(cn)
+                    if self.typed.classes.contains_key(&cn)
+                        || self.typed.protocols.contains_key(&cn) =>
+                {
                     self.typed.call_info.insert(
                         call_id,
                         CallInfo {
@@ -2513,13 +2939,13 @@ impl<'a> Checker<'a> {
                 }
                 Some(cn) => {
                     self.diags.push(Diagnostic::new(
-                        format!("unknown class `{}`", cn),
+                        format!("unknown class or protocol `{}`", cn),
                         args[1].span,
                     ));
                 }
                 None => {
                     self.diags.push(Diagnostic::new(
-                        "`isinstance` second argument must be a class name",
+                        "`isinstance` second argument must be a class or protocol name",
                         args[1].span,
                     ));
                 }
@@ -2667,10 +3093,212 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn check_class_constructor(
+        &mut self,
+        call_id: NodeId,
+        ci: &ClassInfo,
+        explicit_targs: Option<Vec<Type>>,
+        args: &[CallArg],
+        span: Span,
+    ) -> Type {
+        let name = &ci.name;
+        let mut subst: HashMap<String, Type> = HashMap::new();
+        let class_targs: Vec<Type> = if ci.type_params.is_empty() {
+            Vec::new()
+        } else if let Some(ets) = explicit_targs {
+            for (tp, t) in ci.type_params.iter().zip(ets.iter()) {
+                subst.insert(tp.name.clone(), t.clone());
+            }
+            ets
+        } else {
+            let mut vars = Vec::new();
+            for tp in &ci.type_params {
+                let v = self.store.fresh_var();
+                subst.insert(tp.name.clone(), v.clone());
+                vars.push(v);
+            }
+            vars
+        };
+
+        if ci.has_init {
+            let key = format!("{}::__init__", name);
+            self.ensure_checked(&key, span);
+            let sig = self.typed.func_sigs.get(&key).unwrap().clone();
+            let inst_params: Vec<ParamInfo> = if subst.is_empty() {
+                sig.params.clone()
+            } else {
+                sig.params
+                    .iter()
+                    .map(|p| ParamInfo {
+                        name: p.name.clone(),
+                        ty: subst_type_params(&p.ty, &subst),
+                        default: p.default.clone(),
+                    })
+                    .collect()
+            };
+            let arg_map = self.match_args(name, &inst_params, args, span);
+            self.typed.call_info.insert(
+                call_id,
+                CallInfo {
+                    kind: CallKind::ClassInit(name.clone()),
+                    arg_map,
+                },
+            );
+        } else {
+            let pseudo_params: Vec<ParamInfo> = ci
+                .fields
+                .iter()
+                .map(|f| ParamInfo {
+                    name: f.name.clone(),
+                    ty: if subst.is_empty() {
+                        f.ty.clone()
+                    } else {
+                        subst_type_params(&f.ty, &subst)
+                    },
+                    default: f.default.clone(),
+                })
+                .collect();
+            let arg_map = self.match_args(name, &pseudo_params, args, span);
+            self.typed.call_info.insert(
+                call_id,
+                CallInfo {
+                    kind: CallKind::ClassFieldInit(name.clone()),
+                    arg_map,
+                },
+            );
+        }
+
+        if !ci.type_params.is_empty() {
+            self.check_type_param_bounds(&ci.type_params, &subst, span);
+            let resolved: Vec<Type> = class_targs
+                .iter()
+                .map(|t| self.store.deep_resolve(t))
+                .collect();
+            Type::GenericClass(name.clone(), resolved)
+        } else {
+            Type::Class(name.clone())
+        }
+    }
+
+    fn expr_to_type(&mut self, expr: &Expr) -> Type {
+        match &expr.kind {
+            ExprKind::None => Type::None,
+            ExprKind::Name(n) => self.resolve_type_ann(&TypeAnn {
+                kind: TypeAnnKind::Named(n.clone()),
+                span: expr.span,
+            }),
+            ExprKind::Index { value, index } => {
+                if let ExprKind::Name(n) = &value.kind {
+                    let arg_exprs: Vec<&Expr> = match &index.kind {
+                        ExprKind::Tuple(es) => es.iter().collect(),
+                        _ => vec![index.as_ref()],
+                    };
+                    let mut anns = Vec::new();
+                    for ae in arg_exprs {
+                        let ty = self.expr_to_type(ae);
+                        // Wrap already-resolved type via a synthetic helper if simple.
+                        match ty {
+                            Type::Int => anns.push(TypeAnn {
+                                kind: TypeAnnKind::Named("int".into()),
+                                span: ae.span,
+                            }),
+                            Type::Float => anns.push(TypeAnn {
+                                kind: TypeAnnKind::Named("float".into()),
+                                span: ae.span,
+                            }),
+                            Type::Bool => anns.push(TypeAnn {
+                                kind: TypeAnnKind::Named("bool".into()),
+                                span: ae.span,
+                            }),
+                            Type::Str => anns.push(TypeAnn {
+                                kind: TypeAnnKind::Named("str".into()),
+                                span: ae.span,
+                            }),
+                            Type::None => anns.push(TypeAnn {
+                                kind: TypeAnnKind::None,
+                                span: ae.span,
+                            }),
+                            Type::Class(c) | Type::Protocol(c) | Type::Param(c) => {
+                                anns.push(TypeAnn {
+                                    kind: TypeAnnKind::Named(c),
+                                    span: ae.span,
+                                })
+                            }
+                            _ => {
+                                self.diags.push(Diagnostic::new(
+                                    "unsupported nested type expression in constructor",
+                                    ae.span,
+                                ));
+                                return Type::Unknown;
+                            }
+                        }
+                    }
+                    self.resolve_type_ann(&TypeAnn {
+                        kind: TypeAnnKind::Generic(n.clone(), anns),
+                        span: expr.span,
+                    })
+                } else {
+                    self.diags.push(Diagnostic::new(
+                        "expected type argument",
+                        expr.span,
+                    ));
+                    Type::Unknown
+                }
+            }
+            _ => {
+                self.diags.push(Diagnostic::new(
+                    "expected type argument",
+                    expr.span,
+                ));
+                Type::Unknown
+            }
+        }
+    }
+
+    fn check_protocol_method_call(
+        &mut self,
+        call_id: NodeId,
+        pname: &str,
+        method: &str,
+        args: &[CallArg],
+        span: Span,
+    ) -> Type {
+        let Some(pinfo) = self.typed.protocols.get(pname).cloned() else {
+            return Type::Unknown;
+        };
+        let Some(pm) = pinfo.methods.iter().find(|m| m.name == method) else {
+            let methods: Vec<&str> = pinfo.methods.iter().map(|m| m.name.as_str()).collect();
+            let mut d = Diagnostic::new(
+                format!("protocol `{}` has no method `{}`", pname, method),
+                span,
+            );
+            if let Some(s) = find_similar(method, methods.iter().copied()) {
+                d = d.with_help(format!("did you mean `{}`?", s));
+            } else if !methods.is_empty() {
+                d = d.with_help(format!("methods on `{}`: {}", pname, methods.join(", ")));
+            }
+            self.diags.push(d);
+            return Type::Unknown;
+        };
+        let arg_map = self.match_args(method, &pm.params, args, span);
+        self.typed.call_info.insert(
+            call_id,
+            CallInfo {
+                kind: CallKind::ProtocolMethod {
+                    protocol: pname.to_string(),
+                    method: method.to_string(),
+                },
+                arg_map,
+            },
+        );
+        self.store.deep_resolve(&pm.ret)
+    }
+
     fn check_class_method_call(
         &mut self,
         call_id: NodeId,
         class_name: &str,
+        class_targs: Option<&[Type]>,
         method: &str,
         args: &[CallArg],
         span: Span,
@@ -2697,7 +3325,38 @@ impl<'a> Checker<'a> {
         }
         self.ensure_checked(&key, span);
         let sig = self.typed.func_sigs.get(&key).unwrap().clone();
-        let arg_map = self.match_args(method, &sig.params, args, span);
+        let mut subst: HashMap<String, Type> = HashMap::new();
+        if let Some(targs) = class_targs {
+            if let Some(ci) = self.typed.classes.get(class_name) {
+                for (tp, t) in ci.type_params.iter().zip(targs.iter()) {
+                    subst.insert(tp.name.clone(), t.clone());
+                }
+            }
+        }
+        for tp in &sig.type_params {
+            subst.insert(tp.name.clone(), self.store.fresh_var());
+        }
+        let inst_params: Vec<ParamInfo> = if subst.is_empty() {
+            sig.params.clone()
+        } else {
+            sig.params
+                .iter()
+                .map(|p| ParamInfo {
+                    name: p.name.clone(),
+                    ty: subst_type_params(&p.ty, &subst),
+                    default: p.default.clone(),
+                })
+                .collect()
+        };
+        let inst_ret = if subst.is_empty() {
+            sig.ret.clone()
+        } else {
+            subst_type_params(&sig.ret, &subst)
+        };
+        let arg_map = self.match_args(method, &inst_params, args, span);
+        if !sig.type_params.is_empty() {
+            self.check_type_param_bounds(&sig.type_params, &subst, span);
+        }
         self.typed.call_info.insert(
             call_id,
             CallInfo {
@@ -2708,7 +3367,7 @@ impl<'a> Checker<'a> {
                 arg_map,
             },
         );
-        self.store.deep_resolve(&sig.ret)
+        self.store.deep_resolve(&inst_ret)
     }
 
     fn check_builtin_method_call(
@@ -3099,6 +3758,10 @@ fn subst_type_params(ty: &Type, subst: &HashMap<String, Type>) -> Type {
             Box::new(subst_type_params(v, subst)),
         ),
         Type::Tuple(ts) => Type::Tuple(ts.iter().map(|t| subst_type_params(t, subst)).collect()),
+        Type::GenericClass(n, ts) => Type::GenericClass(
+            n.clone(),
+            ts.iter().map(|t| subst_type_params(t, subst)).collect(),
+        ),
         Type::Optional(t) => Type::Optional(Box::new(subst_type_params(t, subst))),
         other => other.clone(),
     }

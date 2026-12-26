@@ -1,0 +1,12 @@
+class Greeter(Protocol):
+    def greet(self) -> str: ...
+
+class Rock:
+    weight: int
+
+def say_hi(g: Greeter) -> str:
+    return g.greet()
+
+def main():
+    r = Rock(5)
+    print(say_hi(r))

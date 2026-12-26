@@ -11,6 +11,8 @@ pub enum Type {
     Dict(Box<Type>, Box<Type>),
     Tuple(Vec<Type>),
     Class(String),
+    GenericClass(String, Vec<Type>),
+    Protocol(String),
     Optional(Box<Type>),
     Param(String),
     Exception,
@@ -55,6 +57,7 @@ impl Type {
                 k.has_unresolved_var() || v.has_unresolved_var()
             }
             Type::Tuple(ts) => ts.iter().any(|t| t.has_unresolved_var()),
+            Type::GenericClass(_, ts) => ts.iter().any(|t| t.has_unresolved_var()),
             _ => false,
         }
     }
@@ -73,6 +76,11 @@ impl Type {
                 format!("tuple[{}]", inner.join(", "))
             }
             Type::Class(name) => unmangle_display(name),
+            Type::GenericClass(name, args) => {
+                let inner: Vec<String> = args.iter().map(|t| t.display()).collect();
+                format!("{}[{}]", unmangle_display(name), inner.join(", "))
+            }
+            Type::Protocol(name) => unmangle_display(name),
             Type::Optional(inner) => format!("{} | None", inner.display()),
             Type::Param(name) => name.clone(),
             Type::Exception => "Exception".into(),
@@ -121,6 +129,11 @@ impl Type {
                     escape_rust_type_name(name)
                 }
             }
+            Type::GenericClass(name, args) => {
+                let inner: Vec<String> = args.iter().map(|t| t.to_rust_with(dyn_classes)).collect();
+                format!("{}<{}>", escape_rust_type_name(name), inner.join(", "))
+            }
+            Type::Protocol(name) => format!("{}ProtoDyn", escape_rust_type_name(name)),
             Type::Optional(inner) => match inner.as_ref() {
                 Type::Class(cn) => {
                     let cn_r = if dyn_classes.contains(cn) {
@@ -128,7 +141,16 @@ impl Type {
                     } else {
                         escape_rust_type_name(cn)
                     };
-                    format!("Option<Box<{}>>", cn_r)
+                    format!("Option<std::boxed::Box<{}>>", cn_r)
+                }
+                Type::GenericClass(cn, args) => {
+                    let inner_s: Vec<String> =
+                        args.iter().map(|t| t.to_rust_with(dyn_classes)).collect();
+                    format!(
+                        "Option<std::boxed::Box<{}<{}>>>",
+                        escape_rust_type_name(cn),
+                        inner_s.join(", ")
+                    )
                 }
                 other => format!("Option<{}>", other.to_rust_with(dyn_classes)),
             },
@@ -180,6 +202,8 @@ pub fn unmangle_display(name: &str) -> String {
 pub fn escape_rust_type_name(name: &str) -> String {
     match name {
         "Self" | "self" | "super" | "crate" => format!("rat_{}", name),
+        "Box" | "Option" | "Result" | "Vec" | "String" | "Drop" | "Copy" | "Clone"
+        | "Default" | "Send" | "Sync" => format!("Rat_{}", name),
         _ if is_rust_keyword(name) => format!("r#{}", name),
         _ => name.to_string(),
     }
@@ -282,6 +306,9 @@ impl TypeStore {
                 Type::Dict(Box::new(self.deep_resolve(&k)), Box::new(self.deep_resolve(&v)))
             }
             Type::Tuple(ts) => Type::Tuple(ts.iter().map(|t| self.deep_resolve(t)).collect()),
+            Type::GenericClass(n, ts) => {
+                Type::GenericClass(n, ts.iter().map(|t| self.deep_resolve(t)).collect())
+            }
             Type::Enumerate(t) => Type::Enumerate(Box::new(self.deep_resolve(&t))),
             Type::Zip(a, b) => {
                 Type::Zip(Box::new(self.deep_resolve(&a)), Box::new(self.deep_resolve(&b)))
@@ -309,7 +336,7 @@ impl TypeStore {
             Type::Dict(k, v) | Type::Zip(k, v) | Type::DictItems(k, v) => {
                 self.occurs(var, &k) || self.occurs(var, &v)
             }
-            Type::Tuple(ts) => ts.iter().any(|t| self.occurs(var, t)),
+            Type::Tuple(ts) | Type::GenericClass(_, ts) => ts.iter().any(|t| self.occurs(var, t)),
             _ => false,
         }
     }
@@ -349,6 +376,15 @@ impl TypeStore {
                 let k = self.unify(k1, k2)?;
                 let v = self.unify(v1, v2)?;
                 Ok(Type::Dict(Box::new(k), Box::new(v)))
+            }
+            (Type::GenericClass(n1, xs), Type::GenericClass(n2, ys))
+                if n1 == n2 && xs.len() == ys.len() =>
+            {
+                let mut out = Vec::with_capacity(xs.len());
+                for (x, y) in xs.iter().zip(ys.iter()) {
+                    out.push(self.unify(x, y)?);
+                }
+                Ok(Type::GenericClass(n1.clone(), out))
             }
             (Type::Tuple(xs), Type::Tuple(ys)) if xs.len() == ys.len() => {
                 let mut out = Vec::with_capacity(xs.len());

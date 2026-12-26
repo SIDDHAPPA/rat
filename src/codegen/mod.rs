@@ -115,7 +115,7 @@ pub fn generate(program: &Program, typed: &Typed, source_map: Option<&SourceMap>
     cg.line("}");
     cg.out.push('\n');
 
-    // Emit classes first.
+    // Emit classes first (skipping user exception classes and protocols).
     for item in &program.items {
         if let TopItem::Class(c) = item {
             if !typed.classes.contains_key(&c.name) {
@@ -131,6 +131,14 @@ pub fn generate(program: &Program, typed: &Typed, source_map: Option<&SourceMap>
     dyn_names.sort();
     for dn in dyn_names {
         cg.emit_dyn_enum(&dn);
+        cg.out.push('\n');
+    }
+
+    // Emit protocol traits, trait impls, and protocol dynamic-dispatch enums.
+    let mut proto_names: Vec<String> = typed.protocols.keys().cloned().collect();
+    proto_names.sort();
+    for pn in proto_names {
+        cg.emit_protocol(&pn);
         cg.out.push('\n');
     }
 
@@ -448,12 +456,327 @@ impl<'a> Codegen<'a> {
         self.line("}");
     }
 
+    fn format_type_params_decl(&self, tps: &[TypeParam]) -> String {
+        if tps.is_empty() {
+            return String::new();
+        }
+        let bounds: Vec<String> = tps
+            .iter()
+            .map(|tp| {
+                if let Some((b, _)) = &tp.bound {
+                    format!(
+                        "{}: Clone + Default + PartialEq + PartialOrd + RatShow + std::fmt::Debug + {}_Trait",
+                        tp.name,
+                        escape_rust_type_name(b)
+                    )
+                } else {
+                    format!(
+                        "{}: Clone + Default + PartialEq + PartialOrd + RatShow + std::fmt::Debug",
+                        tp.name
+                    )
+                }
+            })
+            .collect();
+        format!("<{}>", bounds.join(", "))
+    }
+
+    fn format_type_params_use(&self, tps: &[TypeParam]) -> String {
+        if tps.is_empty() {
+            return String::new();
+        }
+        let names: Vec<&str> = tps.iter().map(|tp| tp.name.as_str()).collect();
+        format!("<{}>", names.join(", "))
+    }
+
+    fn emit_protocol(&mut self, pname: &str) {
+        let Some(pinfo) = self.typed.protocols.get(pname).cloned() else {
+            return;
+        };
+        let rp = escape_rust_type_name(pname);
+        let trait_name = format!("{}_Trait", rp);
+        let enum_name = format!("{}ProtoDyn", rp);
+        let impls = self
+            .typed
+            .protocol_impls
+            .get(pname)
+            .cloned()
+            .unwrap_or_default();
+
+        // Emit trait definition.
+        self.line(&format!(
+            "trait {}: Clone + RatShow + std::fmt::Debug {{",
+            trait_name
+        ));
+        self.indent += 1;
+        for pm in &pinfo.methods {
+            let mut params = vec![if pm.self_mut {
+                "&mut self".to_string()
+            } else {
+                "&self".to_string()
+            }];
+            for (i, p) in pm.params.iter().enumerate() {
+                let mode = pm.param_modes.get(i).copied().unwrap_or(ParamMode::Owned);
+                let rn = escape_rust_ident(&p.name);
+                let rty = self.rt(&p.ty);
+                match mode {
+                    ParamMode::Owned => params.push(format!("{}: {}", rn, rty)),
+                    ParamMode::Borrow => params.push(format!("{}: &{}", rn, rty)),
+                    ParamMode::BorrowMut => params.push(format!("{}: &mut {}", rn, rty)),
+                }
+            }
+            let ret_str = if pm.ret == Type::None {
+                String::new()
+            } else {
+                format!(" -> {}", self.rt(&pm.ret))
+            };
+            self.line(&format!(
+                "fn {}({}){};",
+                escape_rust_ident(&pm.name),
+                params.join(", "),
+                ret_str
+            ));
+        }
+        self.indent -= 1;
+        self.line("}");
+        self.out.push('\n');
+
+        // Emit impl P_Trait for every conforming concrete class (and CDyn if dyn).
+        for cname in &impls {
+            let rc = escape_rust_type_name(cname);
+            let targets: Vec<String> = if self.typed.dyn_classes.contains(cname) {
+                vec![rc.clone(), format!("{}Dyn", rc)]
+            } else {
+                vec![rc.clone()]
+            };
+            for target in targets {
+                self.line(&format!("impl {} for {} {{", trait_name, target));
+                self.indent += 1;
+                for pm in &pinfo.methods {
+                    let mut params = vec![if pm.self_mut {
+                        "&mut self".to_string()
+                    } else {
+                        "&self".to_string()
+                    }];
+                    let mut arg_names = Vec::new();
+                    for (i, p) in pm.params.iter().enumerate() {
+                        let mode = pm.param_modes.get(i).copied().unwrap_or(ParamMode::Owned);
+                        let rn = escape_rust_ident(&p.name);
+                        let rty = self.rt(&p.ty);
+                        match mode {
+                            ParamMode::Owned => params.push(format!("{}: {}", rn, rty)),
+                            ParamMode::Borrow => params.push(format!("{}: &{}", rn, rty)),
+                            ParamMode::BorrowMut => params.push(format!("{}: &mut {}", rn, rty)),
+                        }
+                        arg_names.push(rn);
+                    }
+                    let ret_str = if pm.ret == Type::None {
+                        String::new()
+                    } else {
+                        format!(" -> {}", self.rt(&pm.ret))
+                    };
+                    self.line(&format!(
+                        "fn {}({}){} {{",
+                        escape_rust_ident(&pm.name),
+                        params.join(", "),
+                        ret_str
+                    ));
+                    self.indent += 1;
+                    self.line(&format!(
+                        "{}::{}({})",
+                        target,
+                        escape_rust_ident(&pm.name),
+                        std::iter::once("self".to_string())
+                            .chain(arg_names)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ));
+                    self.indent -= 1;
+                    self.line("}");
+                }
+                self.indent -= 1;
+                self.line("}");
+            }
+        }
+        self.out.push('\n');
+
+        // Emit flat enum {P}ProtoDyn for dynamic dispatch when stored as a Protocol type.
+        self.line("#[derive(Clone, Debug, PartialEq, PartialOrd)]");
+        self.line(&format!("enum {} {{", enum_name));
+        self.indent += 1;
+        self.line("__RatEmpty,");
+        for cname in &impls {
+            let rc = escape_rust_type_name(cname);
+            self.line(&format!("{}({}),", rc, rc));
+        }
+        self.indent -= 1;
+        self.line("}");
+        self.out.push('\n');
+
+        self.line(&format!("impl Default for {} {{", enum_name));
+        self.indent += 1;
+        self.line("fn default() -> Self { Self::__RatEmpty }");
+        self.indent -= 1;
+        self.line("}");
+        self.out.push('\n');
+
+        self.line(&format!("impl RatShow for {} {{", enum_name));
+        self.indent += 1;
+        self.line("fn rat_repr(&self) -> String {");
+        self.indent += 1;
+        self.line("match self {");
+        self.indent += 1;
+        self.line(&format!(
+            "{}::__RatEmpty => String::from(\"<Protocol>\"),",
+            enum_name
+        ));
+        for cname in &impls {
+            let rc = escape_rust_type_name(cname);
+            self.line(&format!(
+                "{}::{}(__rat_o) => __rat_o.rat_repr(),",
+                enum_name, rc
+            ));
+        }
+        self.indent -= 1;
+        self.line("}");
+        self.indent -= 1;
+        self.line("}");
+        self.line("fn rat_str(&self) -> String {");
+        self.indent += 1;
+        self.line("match self {");
+        self.indent += 1;
+        self.line(&format!(
+            "{}::__RatEmpty => String::from(\"<Protocol>\"),",
+            enum_name
+        ));
+        for cname in &impls {
+            let rc = escape_rust_type_name(cname);
+            self.line(&format!(
+                "{}::{}(__rat_o) => __rat_o.rat_str(),",
+                enum_name, rc
+            ));
+        }
+        self.indent -= 1;
+        self.line("}");
+        self.indent -= 1;
+        self.line("}");
+        self.indent -= 1;
+        self.line("}");
+        self.out.push('\n');
+
+        // From<C> and From<CDyn> impls.
+        for cname in &impls {
+            let rc = escape_rust_type_name(cname);
+            self.line(&format!("impl From<{}> for {} {{", rc, enum_name));
+            self.indent += 1;
+            self.line(&format!(
+                "fn from(__rat_o: {}) -> Self {{ {}::{}(__rat_o) }}",
+                rc, enum_name, rc
+            ));
+            self.indent -= 1;
+            self.line("}");
+            if self.typed.dyn_classes.contains(cname) {
+                let d_enum = format!("{}Dyn", rc);
+                let descs = self
+                    .typed
+                    .class_descendants
+                    .get(cname)
+                    .cloned()
+                    .unwrap_or_default();
+                let mut variants = vec![cname.clone()];
+                variants.extend(descs);
+                self.line(&format!("impl From<{}> for {} {{", d_enum, enum_name));
+                self.indent += 1;
+                self.line(&format!("fn from(__rat_o: {}) -> Self {{", d_enum));
+                self.indent += 1;
+                self.line("match __rat_o {");
+                self.indent += 1;
+                for v in &variants {
+                    let rv = escape_rust_type_name(v);
+                    if impls.contains(v) {
+                        self.line(&format!(
+                            "{}::{}(__rat_x) => {}::{}(__rat_x),",
+                            d_enum, rv, enum_name, rv
+                        ));
+                    } else {
+                        self.line(&format!(
+                            "{}::{}(_) => {}::__RatEmpty,",
+                            d_enum, rv, enum_name
+                        ));
+                    }
+                }
+                self.indent -= 1;
+                self.line("}");
+                self.indent -= 1;
+                self.line("}");
+                self.indent -= 1;
+                self.line("}");
+            }
+        }
+        self.out.push('\n');
+
+        // Implement P_Trait for PProtoDyn.
+        self.line(&format!("impl {} for {} {{", trait_name, enum_name));
+        self.indent += 1;
+        for pm in &pinfo.methods {
+            let mut params = vec![if pm.self_mut {
+                "&mut self".to_string()
+            } else {
+                "&self".to_string()
+            }];
+            let mut arg_names = Vec::new();
+            for (i, p) in pm.params.iter().enumerate() {
+                let mode = pm.param_modes.get(i).copied().unwrap_or(ParamMode::Owned);
+                let rn = escape_rust_ident(&p.name);
+                let rty = self.rt(&p.ty);
+                match mode {
+                    ParamMode::Owned => params.push(format!("{}: {}", rn, rty)),
+                    ParamMode::Borrow => params.push(format!("{}: &{}", rn, rty)),
+                    ParamMode::BorrowMut => params.push(format!("{}: &mut {}", rn, rty)),
+                }
+                arg_names.push(rn);
+            }
+            let ret_str = if pm.ret == Type::None {
+                String::new()
+            } else {
+                format!(" -> {}", self.rt(&pm.ret))
+            };
+            self.line(&format!(
+                "fn {}({}){} {{",
+                escape_rust_ident(&pm.name),
+                params.join(", "),
+                ret_str
+            ));
+            self.indent += 1;
+            self.line("match self {");
+            self.indent += 1;
+            self.line(&format!("{}::__RatEmpty => unreachable!(),", enum_name));
+            for cname in &impls {
+                let rc = escape_rust_type_name(cname);
+                self.line(&format!(
+                    "{}::{}(__rat_o) => __rat_o.{}({}),",
+                    enum_name,
+                    rc,
+                    escape_rust_ident(&pm.name),
+                    arg_names.join(", ")
+                ));
+            }
+            self.indent -= 1;
+            self.line("}");
+            self.indent -= 1;
+            self.line("}");
+        }
+        self.indent -= 1;
+        self.line("}");
+    }
+
     fn emit_class(&mut self, c: &ClassDef) {
         let cname = escape_rust_type_name(&c.name);
-        let cinfo = self.typed.classes.get(&c.name).unwrap();
+        let cinfo = self.typed.classes.get(&c.name).unwrap().clone();
+        let tp_decl = self.format_type_params_decl(&cinfo.type_params);
+        let tp_use = self.format_type_params_use(&cinfo.type_params);
 
         self.line("#[derive(Clone, Debug, PartialEq, PartialOrd)]");
-        self.line(&format!("struct {} {{", cname));
+        self.line(&format!("struct {}{} {{", cname, tp_decl));
         self.indent += 1;
         for f in &cinfo.fields {
             self.line(&format!(
@@ -468,7 +791,7 @@ impl<'a> Codegen<'a> {
 
         // Default impl using optional field default expressions.
         let empty_ctx = FnCtx::empty();
-        self.line(&format!("impl Default for {} {{", cname));
+        self.line(&format!("impl{} Default for {}{} {{", tp_decl, cname, tp_use));
         self.indent += 1;
         self.line("fn default() -> Self {");
         self.indent += 1;
@@ -492,7 +815,7 @@ impl<'a> Codegen<'a> {
 
         // RatShow impl.
         let disp_name = crate::types::unmangle_display(&c.name);
-        self.line(&format!("impl RatShow for {} {{", cname));
+        self.line(&format!("impl{} RatShow for {}{} {{", tp_decl, cname, tp_use));
         self.indent += 1;
         if cinfo.has_str {
             self.line("fn rat_repr(&self) -> String {");
@@ -529,7 +852,7 @@ impl<'a> Codegen<'a> {
 
         // Methods impl block.
         if !c.methods.is_empty() {
-            self.line(&format!("impl {} {{", cname));
+            self.line(&format!("impl{} {}{} {{", tp_decl, cname, tp_use));
             self.indent += 1;
             for m in &c.methods {
                 let key = format!("{}::{}", c.name, m.name);
@@ -602,21 +925,7 @@ impl<'a> Codegen<'a> {
         } else {
             Self::rust_fn_name(&f.name)
         };
-        let generics = if sig.type_params.is_empty() {
-            String::new()
-        } else {
-            let bounds: Vec<String> = sig
-                .type_params
-                .iter()
-                .map(|tp| {
-                    format!(
-                        "{}: Clone + Default + PartialEq + PartialOrd + RatShow + std::fmt::Debug",
-                        tp
-                    )
-                })
-                .collect();
-            format!("<{}>", bounds.join(", "))
-        };
+        let generics = self.format_type_params_decl(&sig.type_params);
         let ret_str = if sig.ret == Type::None {
             String::new()
         } else {

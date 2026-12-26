@@ -1,0 +1,39 @@
+class Drawable(Protocol):
+    def draw(self) -> str: ...
+    def scale(self, factor: float):
+        pass
+
+class Dot(Drawable):
+    label: str
+    size: float = 1.0
+
+    def draw(self) -> str:
+        return f"Dot({self.label}, {self.size:.1f})"
+
+    def scale(self, factor: float):
+        self.size *= factor
+
+class Square:
+    side: float
+
+    def draw(self) -> str:
+        return f"Square({self.side:.1f})"
+
+    def scale(self, factor: float):
+        self.side *= factor
+
+def render_twice[T: Drawable](item: T) -> str:
+    return item.draw() + " / " + item.draw()
+
+def main():
+    d = Dot("A", 2.0)
+    s = Square(3.0)
+    print(render_twice(d))
+    print(render_twice(s))
+    print(isinstance(s, Drawable))
+
+    items: list[Drawable] = [d, s]
+    for i in range(len(items)):
+        items[i].scale(2.0)
+    for it in items:
+        print(it.draw(), isinstance(it, Dot))

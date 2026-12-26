@@ -537,7 +537,7 @@ impl<'a> Codegen<'a> {
                         .get(&expr.id)
                         .cloned()
                         .unwrap_or(Type::Unknown);
-                    if matches!(ty, Type::Class(_)) {
+                    if matches!(ty, Type::Class(_) | Type::GenericClass(_, _)) {
                         format!("(**({}).as_mut().unwrap())", p)
                     } else {
                         format!("(*({}).as_mut().unwrap())", p)
