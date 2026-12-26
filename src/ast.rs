@@ -40,6 +40,7 @@ pub struct TypeAnn {
 pub enum TypeAnnKind {
     Named(String),
     Generic(String, Vec<TypeAnn>),
+    Union(Vec<TypeAnn>),
     None,
 }
 
@@ -171,6 +172,8 @@ pub enum CmpOp {
     GtEq,
     In,
     NotIn,
+    Is,
+    IsNot,
 }
 
 #[derive(Clone, Debug, PartialEq)]

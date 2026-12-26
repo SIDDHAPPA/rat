@@ -27,6 +27,7 @@ struct Checker<'a> {
     cur_local_spans: HashMap<String, Span>,
     cur_params: HashMap<String, Type>,
     cur_for_vars: HashSet<String>,
+    cur_narrowed: HashSet<String>,
     cur_ret_ty: Type,
     cur_ret_annotated: bool,
     cur_saw_return_value: bool,
@@ -43,6 +44,7 @@ pub fn infer_program(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
             locals: HashMap::new(),
             call_info: HashMap::new(),
             attr_info: HashMap::new(),
+            narrowed: HashSet::new(),
             imports: ImportInfo::default(),
             has_toplevel_stmts: false,
             has_user_main: false,
@@ -58,6 +60,7 @@ pub fn infer_program(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
         cur_local_spans: HashMap::new(),
         cur_params: HashMap::new(),
         cur_for_vars: HashSet::new(),
+        cur_narrowed: HashSet::new(),
         cur_ret_ty: Type::None,
         cur_ret_annotated: true,
         cur_saw_return_value: false,
@@ -94,6 +97,7 @@ pub fn infer_program(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
         checker.cur_local_spans = HashMap::new();
         checker.cur_params = HashMap::new();
         checker.cur_for_vars = HashSet::new();
+        checker.cur_narrowed = HashSet::new();
         checker.cur_ret_ty = Type::None;
         checker.cur_ret_annotated = true;
         checker.cur_saw_return_value = false;
@@ -412,6 +416,32 @@ impl<'a> Checker<'a> {
     fn resolve_type_ann(&mut self, ann: &TypeAnn) -> Type {
         match &ann.kind {
             TypeAnnKind::None => Type::None,
+            TypeAnnKind::Union(members) => {
+                let mut non_none = Vec::new();
+                let mut has_none = false;
+                for m in members {
+                    let t = self.resolve_type_ann(m);
+                    if t == Type::None {
+                        has_none = true;
+                    } else {
+                        non_none.push(t);
+                    }
+                }
+                if has_none && non_none.len() == 1 {
+                    let inner = non_none.pop().unwrap();
+                    if matches!(inner, Type::Optional(_)) {
+                        inner
+                    } else {
+                        Type::Optional(Box::new(inner))
+                    }
+                } else {
+                    self.diags.push(Diagnostic::new(
+                        "unions other than `T | None` aren't supported yet",
+                        ann.span,
+                    ));
+                    Type::Unknown
+                }
+            }
             TypeAnnKind::Named(name) => match name.as_str() {
                 "int" => Type::Int,
                 "float" => Type::Float,
@@ -440,7 +470,14 @@ impl<'a> Checker<'a> {
                     Type::Unknown
                 }
                 other if self.typed.classes.contains_key(other) => Type::Class(other.to_string()),
-                "Optional" | "Union" | "Any" | "Callable" => {
+                "Optional" => {
+                    self.diags.push(Diagnostic::new(
+                        "`Optional` needs a type parameter, e.g. `Optional[int]`",
+                        ann.span,
+                    ));
+                    Type::Unknown
+                }
+                "Union" | "Any" | "Callable" => {
                     self.diags.push(Diagnostic::new(
                         format!("`{}` isn't supported in Rat yet", name),
                         ann.span,
@@ -456,6 +493,23 @@ impl<'a> Checker<'a> {
                 }
             },
             TypeAnnKind::Generic(name, args) => match name.as_str() {
+                "Optional" => {
+                    if args.len() != 1 {
+                        self.diags.push(Diagnostic::new(
+                            "`Optional` expects 1 type parameter, e.g. `Optional[int]`",
+                            ann.span,
+                        ));
+                        return Type::Unknown;
+                    }
+                    let inner = self.resolve_type_ann(&args[0]);
+                    if inner == Type::None {
+                        Type::None
+                    } else if matches!(inner, Type::Optional(_)) {
+                        inner
+                    } else {
+                        Type::Optional(Box::new(inner))
+                    }
+                }
                 "list" | "List" => {
                     if args.len() != 1 {
                         self.diags.push(Diagnostic::new(
@@ -541,6 +595,7 @@ impl<'a> Checker<'a> {
         let saved_local_spans = std::mem::take(&mut self.cur_local_spans);
         let saved_params = std::mem::take(&mut self.cur_params);
         let saved_for_vars = std::mem::take(&mut self.cur_for_vars);
+        let saved_narrowed = std::mem::take(&mut self.cur_narrowed);
         let saved_ret_ty = std::mem::replace(&mut self.cur_ret_ty, sig.ret.clone());
         let saved_ret_ann = std::mem::replace(&mut self.cur_ret_annotated, sig.ret_annotated);
         let saved_saw_ret = std::mem::replace(&mut self.cur_saw_return_value, false);
@@ -607,6 +662,7 @@ impl<'a> Checker<'a> {
         self.cur_local_spans = saved_local_spans;
         self.cur_params = saved_params;
         self.cur_for_vars = saved_for_vars;
+        self.cur_narrowed = saved_narrowed;
         self.cur_ret_ty = saved_ret_ty;
         self.cur_ret_annotated = saved_ret_ann;
         self.cur_saw_return_value = saved_saw_ret;
@@ -641,7 +697,7 @@ impl<'a> Checker<'a> {
         self.typed.locals.insert(fn_id, out);
     }
 
-    fn lookup_var(&self, name: &str) -> Option<Type> {
+    fn lookup_declared(&self, name: &str) -> Option<Type> {
         if let Some(t) = self.cur_params.get(name) {
             return Some(self.store.resolve(t));
         }
@@ -649,6 +705,36 @@ impl<'a> Checker<'a> {
             return Some(self.store.resolve(t));
         }
         None
+    }
+
+    fn lookup_var(&self, name: &str) -> Option<Type> {
+        self.lookup_declared(name)
+    }
+
+    fn compat(&mut self, expected: &Type, got: &Type) -> Result<Type, (Type, Type)> {
+        let re = self.store.deep_resolve(expected);
+        let rg = self.store.deep_resolve(got);
+        if re == Type::Unknown || rg == Type::Unknown {
+            return Ok(if re == Type::Unknown { rg } else { re });
+        }
+        if re == Type::Float && rg == Type::Int {
+            return Ok(Type::Float);
+        }
+        if let Type::Optional(inner) = &re {
+            if rg == Type::None {
+                return Ok(re.clone());
+            }
+            if let Type::Optional(got_inner) = &rg {
+                let u = self.store.unify(inner, got_inner)?;
+                return Ok(Type::Optional(Box::new(u)));
+            }
+            if **inner == Type::Float && rg == Type::Int {
+                return Ok(re.clone());
+            }
+            let u = self.store.unify(inner, &rg)?;
+            return Ok(Type::Optional(Box::new(u)));
+        }
+        self.store.unify(expected, got)
     }
 
     fn bind_var(&mut self, name: &str, new_ty: Type, span: Span, is_int_lit: bool) {
@@ -666,13 +752,26 @@ impl<'a> Checker<'a> {
             if re == Type::Unknown || rn == Type::Unknown {
                 return;
             }
-            if let Err((a, b)) = self.store.unify(&existing, &new_ty) {
+            if let Err((a, b)) = self.compat(&existing, &new_ty) {
                 let ad = self.store.deep_resolve(&a).display();
                 let bd = self.store.deep_resolve(&b).display();
-                self.diags.push(Diagnostic::new(
+                let mut d = Diagnostic::new(
                     format!("`{}` was {}, now {}", name, ad, bd),
                     span,
-                ));
+                );
+                if a == Type::None && b != Type::None {
+                    d = d.with_help(format!("declare it as `{}: {} | None = None`", name, bd));
+                }
+                self.diags.push(d);
+            }
+            // Update narrowing on reassignment.
+            if let Type::Optional(inner) = &re {
+                let inner_r = self.store.deep_resolve(inner);
+                if rn != Type::None && !matches!(rn, Type::Optional(_)) && (rn == inner_r || (inner_r == Type::Float && rn == Type::Int)) {
+                    self.cur_narrowed.insert(name.to_string());
+                } else {
+                    self.cur_narrowed.remove(name);
+                }
             }
         } else {
             self.cur_locals.insert(name.to_string(), new_ty);
@@ -687,20 +786,16 @@ impl<'a> Checker<'a> {
         expr: &Expr,
         help: Option<String>,
     ) {
-        let re = self.store.deep_resolve(expected);
-        let rg = self.store.deep_resolve(got);
-        if re == Type::Unknown || rg == Type::Unknown {
-            return;
-        }
-        if re == Type::Float && rg == Type::Int {
-            return;
-        }
-        if let Err((a, b)) = self.store.unify(expected, got) {
+        if let Err((a, b)) = self.compat(expected, got) {
             let ad = self.store.deep_resolve(&a).display();
             let bd = self.store.deep_resolve(&b).display();
             let mut d = Diagnostic::new(format!("expected `{}`, got `{}`", ad, bd), expr.span);
             if let Some(h) = help {
                 d = d.with_help(h);
+            } else if matches!(self.store.deep_resolve(&b), Type::Optional(_)) {
+                if let ExprKind::Name(n) = &expr.kind {
+                    d = d.with_help(format!("`{}` might be None; check `if {} is not None:` first", n, n));
+                }
             }
             self.diags.push(d);
         }
@@ -726,12 +821,7 @@ impl<'a> Checker<'a> {
                         None
                     };
                     let got = self.check_expr(e, hint.as_ref(), false);
-                    let re = self.store.resolve(&self.cur_ret_ty);
-                    let rg = self.store.resolve(&got);
-                    if re == Type::Float && rg == Type::Int {
-                        return;
-                    }
-                    if let Err((a, b)) = self.store.unify(&self.cur_ret_ty, &got) {
+                    if let Err((a, b)) = self.compat(&self.cur_ret_ty.clone(), &got) {
                         let ad = self.store.deep_resolve(&a).display();
                         let bd = self.store.deep_resolve(&b).display();
                         self.diags.push(Diagnostic::new(
@@ -742,7 +832,7 @@ impl<'a> Checker<'a> {
                 } else {
                     if self.cur_ret_annotated {
                         let re = self.store.resolve(&self.cur_ret_ty);
-                        if re != Type::None && re != Type::Unknown {
+                        if re != Type::None && !matches!(re, Type::Optional(_)) && re != Type::Unknown {
                             self.diags.push(Diagnostic::new(
                                 format!("expected return value of type `{}`", re.display()),
                                 stmt.span,
@@ -834,23 +924,54 @@ impl<'a> Checker<'a> {
                     }
                     return;
                 }
-                for (cond, body) in branches {
-                    self.check_condition(cond);
+                let base_narrowed = self.cur_narrowed.clone();
+                let mut false_acc = base_narrowed.clone();
+                let mut single_early_exit_narrow: Option<HashSet<String>> = None;
+
+                for (bi, (cond, body)) in branches.iter().enumerate() {
+                    self.cur_narrowed = false_acc.clone();
+                    let (t_facts, f_facts) = self.check_condition_facts(cond);
+                    let mut branch_narrow = false_acc.clone();
+                    branch_narrow.extend(t_facts);
+                    self.cur_narrowed = branch_narrow;
                     for s in body {
                         self.check_stmt(s);
                     }
+                    let mut next_false = false_acc.clone();
+                    next_false.extend(f_facts);
+                    if bi == 0 && branches.len() == 1 && else_body.is_none() && body_always_exits(body) {
+                        single_early_exit_narrow = Some(next_false.clone());
+                    }
+                    false_acc = next_false;
                 }
                 if let Some(eb) = else_body {
+                    self.cur_narrowed = false_acc;
                     for s in eb {
                         self.check_stmt(s);
                     }
                 }
+                if let Some(narrowed_after) = single_early_exit_narrow {
+                    self.cur_narrowed = narrowed_after;
+                } else {
+                    self.cur_narrowed = base_narrowed;
+                }
             }
             StmtKind::While { cond, body } => {
-                self.check_condition(cond);
+                // Pre-scan: drop narrowing for any variable assigned Optional/None in the loop body.
+                let mut assigned_in_loop = HashSet::new();
+                collect_loop_assigned_vars(body, &mut assigned_in_loop);
+                for v in &assigned_in_loop {
+                    self.cur_narrowed.remove(v);
+                }
+                let base_narrowed = self.cur_narrowed.clone();
+                let (t_facts, _f_facts) = self.check_condition_facts(cond);
+                let mut body_narrow = base_narrowed.clone();
+                body_narrow.extend(t_facts);
+                self.cur_narrowed = body_narrow;
                 for s in body {
                     self.check_stmt(s);
                 }
+                self.cur_narrowed = base_narrowed;
             }
             StmtKind::For { target, iter, body } => {
                 let iter_ty = self.check_expr(iter, None, false);
@@ -927,7 +1048,7 @@ impl<'a> Checker<'a> {
             ExprKind::Name(name) => {
                 self.bind_var(name, val_ty.clone(), target.span, is_int_lit);
                 let final_ty = self
-                    .lookup_var(name)
+                    .lookup_declared(name)
                     .unwrap_or_else(|| val_ty.clone());
                 self.typed.node_types.insert(target.id, final_ty);
             }
@@ -1074,6 +1195,97 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn check_condition_facts(&mut self, expr: &Expr) -> (HashSet<String>, HashSet<String>) {
+        match &expr.kind {
+            ExprKind::Unary {
+                op: UnaryOp::Not,
+                expr: inner,
+            } => {
+                let (t, f) = self.check_condition_facts(inner);
+                self.typed.node_types.insert(expr.id, Type::Bool);
+                (f, t)
+            }
+            ExprKind::Binary {
+                op: BinOp::And,
+                left,
+                right,
+            } => {
+                let (lt, _lf) = self.check_condition_facts(left);
+                let saved = self.cur_narrowed.clone();
+                self.cur_narrowed.extend(lt.iter().cloned());
+                let (rt, _rf) = self.check_condition_facts(right);
+                self.cur_narrowed = saved;
+                self.typed.node_types.insert(expr.id, Type::Bool);
+                let mut t = lt;
+                t.extend(rt);
+                (t, HashSet::new())
+            }
+            ExprKind::Binary {
+                op: BinOp::Or,
+                left,
+                right,
+            } => {
+                let (_lt, lf) = self.check_condition_facts(left);
+                let saved = self.cur_narrowed.clone();
+                self.cur_narrowed.extend(lf.iter().cloned());
+                let (_rt, rf) = self.check_condition_facts(right);
+                self.cur_narrowed = saved;
+                self.typed.node_types.insert(expr.id, Type::Bool);
+                let mut f = lf;
+                f.extend(rf);
+                (HashSet::new(), f)
+            }
+            ExprKind::Compare { left, ops } if ops.len() == 1 && matches!(ops[0].0, CmpOp::Is | CmpOp::IsNot) => {
+                let op = ops[0].0;
+                let mut t = HashSet::new();
+                let mut f = HashSet::new();
+                // Check against declared type (don't narrow just to test `is None`).
+                if let ExprKind::Name(n) = &left.kind {
+                    let decl = self.lookup_declared(n).map(|ty| self.store.deep_resolve(&ty));
+                    match decl {
+                        Some(ty @ Type::Optional(_)) => {
+                            self.typed.node_types.insert(left.id, ty);
+                            if op == CmpOp::IsNot {
+                                t.insert(n.clone());
+                            } else {
+                                f.insert(n.clone());
+                            }
+                        }
+                        Some(Type::None) => {
+                            self.typed.node_types.insert(left.id, Type::None);
+                        }
+                        Some(other) if other != Type::Unknown => {
+                            self.typed.node_types.insert(left.id, other.clone());
+                            self.diags.push(Diagnostic::new(
+                                format!("`{}` can never be None (its type is `{}`)", n, other.display()),
+                                left.span,
+                            ));
+                        }
+                        _ => {
+                            let _ = self.check_expr(left, None, false);
+                        }
+                    }
+                } else {
+                    let lt = self.check_expr(left, None, false);
+                    let rlt = self.store.deep_resolve(&lt);
+                    if !matches!(rlt, Type::Optional(_) | Type::None | Type::Unknown) {
+                        self.diags.push(Diagnostic::new(
+                            format!("expression of type `{}` can never be None", rlt.display()),
+                            left.span,
+                        ));
+                    }
+                }
+                self.typed.node_types.insert(ops[0].1.id, Type::None);
+                self.typed.node_types.insert(expr.id, Type::Bool);
+                (t, f)
+            }
+            _ => {
+                self.check_condition(expr);
+                (HashSet::new(), HashSet::new())
+            }
+        }
+    }
+
     fn check_condition(&mut self, expr: &Expr) {
         let ty = self.check_expr(expr, None, true);
         let rt = self.store.deep_resolve(&ty);
@@ -1085,6 +1297,8 @@ impl<'a> Checker<'a> {
                 | Type::Str
                 | Type::List(_)
                 | Type::Dict(_, _)
+                | Type::Optional(_)
+                | Type::None
                 | Type::Unknown
         ) {
             self.diags.push(Diagnostic::new(
@@ -1107,7 +1321,7 @@ impl<'a> Checker<'a> {
             ExprKind::Str(_) => Type::Str,
             ExprKind::Bool(_) => Type::Bool,
             ExprKind::None => Type::None,
-            ExprKind::Name(name) => self.check_name(name, expr.span),
+            ExprKind::Name(name) => self.check_name(name, expr.id, expr.span),
             ExprKind::FString(parts) => {
                 for p in parts {
                     if let FStringPart::Expr {
@@ -1210,6 +1424,16 @@ impl<'a> Checker<'a> {
                     let lp = self.store.deep_resolve(&prev_ty);
                     let rr = self.store.deep_resolve(&rhs_ty);
                     match op {
+                        CmpOp::Is | CmpOp::IsNot => {
+                            if !matches!(lp, Type::Optional(_) | Type::None | Type::Unknown) {
+                                let name_hint = if let ExprKind::Name(n) = &left.kind {
+                                    format!("`{}` can never be None", n)
+                                } else {
+                                    format!("expression of type `{}` can never be None", lp.display())
+                                };
+                                self.diags.push(Diagnostic::new(name_hint, left.span));
+                            }
+                        }
                         CmpOp::In | CmpOp::NotIn => match &rr {
                             Type::List(elem) => {
                                 if self.store.unify(elem, &lp).is_err() && lp != Type::Unknown {
@@ -1421,6 +1645,8 @@ impl<'a> Checker<'a> {
                         Type::Str
                     }
                     Type::Dict(k, v) => {
+                        let mut stmts = String::new();
+                        let _ = &mut stmts;
                         let kt = self.check_expr(index, Some(&k), false);
                         if let Err((a, b)) = self.store.unify(&k, &kt) {
                             self.diags.push(Diagnostic::new(
@@ -1541,6 +1767,24 @@ impl<'a> Checker<'a> {
                         }
                     }
                     Type::Unknown => Type::Unknown,
+                    Type::Optional(inner) => {
+                        let mut d = Diagnostic::new(
+                            format!(
+                                "`{}` has no attribute `{}`",
+                                Type::Optional(inner).display(),
+                                name
+                            ),
+                            expr.span,
+                        );
+                        if let ExprKind::Name(n) = &value.kind {
+                            d = d.with_help(format!(
+                                "`{}` might be None; check `if {} is not None:` first",
+                                n, n
+                            ));
+                        }
+                        self.diags.push(d);
+                        Type::Unknown
+                    }
                     other => {
                         self.diags.push(Diagnostic::new(
                             format!("`{}` has no attribute `{}`", other.display(), name),
@@ -1560,9 +1804,16 @@ impl<'a> Checker<'a> {
         ty
     }
 
-    fn check_name(&mut self, name: &str, span: Span) -> Type {
-        if let Some(t) = self.lookup_var(name) {
-            return t;
+    fn check_name(&mut self, name: &str, node_id: NodeId, span: Span) -> Type {
+        if let Some(t) = self.lookup_declared(name) {
+            let resolved = self.store.deep_resolve(&t);
+            if self.cur_narrowed.contains(name) {
+                if let Type::Optional(inner) = resolved {
+                    self.typed.narrowed.insert(node_id);
+                    return *inner;
+                }
+            }
+            return resolved;
         }
         if let Some(math_item) = self.typed.imports.math_from.get(name) {
             if MATH_CONSTANTS.contains(&math_item.as_str()) {
@@ -1652,6 +1903,8 @@ impl<'a> Checker<'a> {
                     if (rl == Type::Int && rr == Type::Str) || (rl == Type::Str && rr == Type::Int)
                     {
                         d = d.with_help("convert with str(...)");
+                    } else if let Some(h) = optional_operand_help(left, &rl, right, &rr) {
+                        d = d.with_help(h);
                     }
                     self.diags.push(d);
                     Type::Unknown
@@ -1663,10 +1916,14 @@ impl<'a> Checker<'a> {
                 | (Type::Int, Type::Float)
                 | (Type::Float, Type::Int) => Type::Float,
                 _ => {
-                    self.diags.push(Diagnostic::new(
+                    let mut d = Diagnostic::new(
                         format!("can't subtract `{}` and `{}`", rl.display(), rr.display()),
                         span,
-                    ));
+                    );
+                    if let Some(h) = optional_operand_help(left, &rl, right, &rr) {
+                        d = d.with_help(h);
+                    }
+                    self.diags.push(d);
                     Type::Unknown
                 }
             },
@@ -1680,10 +1937,14 @@ impl<'a> Checker<'a> {
                     Type::List(a.clone())
                 }
                 _ => {
-                    self.diags.push(Diagnostic::new(
+                    let mut d = Diagnostic::new(
                         format!("can't multiply `{}` and `{}`", rl.display(), rr.display()),
                         span,
-                    ));
+                    );
+                    if let Some(h) = optional_operand_help(left, &rl, right, &rr) {
+                        d = d.with_help(h);
+                    }
+                    self.diags.push(d);
                     Type::Unknown
                 }
             },
@@ -1767,6 +2028,20 @@ impl<'a> Checker<'a> {
                     return Type::Unknown;
                 }
                 Type::Unknown => return Type::Unknown,
+                Type::Optional(inner) => {
+                    let mut d = Diagnostic::new(
+                        format!("`{}` has no method `{}`", Type::Optional(inner).display(), name),
+                        callee.span,
+                    );
+                    if let ExprKind::Name(n) = &value.kind {
+                        d = d.with_help(format!(
+                            "`{}` might be None; check `if {} is not None:` first",
+                            n, n
+                        ));
+                    }
+                    self.diags.push(d);
+                    return Type::Unknown;
+                }
                 other => {
                     self.diags.push(Diagnostic::new(
                         format!("`{}` has no method `{}`", other.display(), name),
@@ -2159,15 +2434,23 @@ impl<'a> Checker<'a> {
                             "`get` expects 1 or 2 arguments (key[, default])",
                             span,
                         ));
+                        Type::Unknown
                     } else {
                         let kt = self.typed.node_types.get(&args[0].value.id).cloned().unwrap_or(Type::Unknown);
                         let _ = self.store.unify(k, &kt);
                         if args.len() == 2 {
                             let dt = self.typed.node_types.get(&args[1].value.id).cloned().unwrap_or(Type::Unknown);
                             let _ = self.store.unify(v, &dt);
+                            self.store.resolve(v)
+                        } else {
+                            let inner = self.store.resolve(v);
+                            if matches!(inner, Type::Optional(_)) {
+                                inner
+                            } else {
+                                Type::Optional(Box::new(inner))
+                            }
                         }
                     }
-                    self.store.resolve(v)
                 }
                 "keys" => Type::DictKeys(k.clone()),
                 "values" => Type::DictValues(v.clone()),
@@ -2397,6 +2680,39 @@ fn target_root_name(expr: &Expr) -> Option<&str> {
         ExprKind::Attr { value, .. } | ExprKind::Index { value, .. } => target_root_name(value),
         _ => None,
     }
+}
+
+fn body_always_exits(stmts: &[Stmt]) -> bool {
+    matches!(
+        stmts.last().map(|s| &s.kind),
+        Some(StmtKind::Return(_) | StmtKind::Break | StmtKind::Continue)
+    )
+}
+
+fn collect_loop_assigned_vars(stmts: &[Stmt], out: &mut HashSet<String>) {
+    for s in stmts {
+        collect_stmt_assigned_vars(s, out);
+    }
+}
+
+fn optional_operand_help(left: &Expr, lt: &Type, right: &Expr, rt: &Type) -> Option<String> {
+    if matches!(lt, Type::Optional(_)) {
+        if let ExprKind::Name(n) = &left.kind {
+            return Some(format!(
+                "`{}` might be None; check `if {} is not None:` first",
+                n, n
+            ));
+        }
+    }
+    if matches!(rt, Type::Optional(_)) {
+        if let ExprKind::Name(n) = &right.kind {
+            return Some(format!(
+                "`{}` might be None; check `if {} is not None:` first",
+                n, n
+            ));
+        }
+    }
+    None
 }
 
 fn const_int_expr(expr: &Expr) -> Option<i64> {

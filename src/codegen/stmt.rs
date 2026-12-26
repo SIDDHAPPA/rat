@@ -273,7 +273,24 @@ impl<'a> Codegen<'a> {
         temps: &mut Vec<(String, String)>,
     ) -> String {
         match &expr.kind {
-            ExprKind::Name(n) => self.emit_place_name(n, ctx),
+            ExprKind::Name(n) => {
+                let p = self.emit_place_name(n, ctx);
+                if self.typed.narrowed.contains(&expr.id) {
+                    let ty = self
+                        .typed
+                        .node_types
+                        .get(&expr.id)
+                        .cloned()
+                        .unwrap_or(Type::Unknown);
+                    if matches!(ty, Type::Class(_)) {
+                        format!("(**({}).as_mut().unwrap())", p)
+                    } else {
+                        format!("(*({}).as_mut().unwrap())", p)
+                    }
+                } else {
+                    p
+                }
+            }
             ExprKind::Attr { value, name } => {
                 let base = self.emit_mut_place_with_temps(value, ctx, temps);
                 format!("{}.{}", base, escape_rust_ident(name))

@@ -4,7 +4,7 @@
 
 ## Phases
 - [x] Phase 0 — Design spec and plan docs
-- [ ] Phase A — Optional types and `None` narrowing
+- [x] Phase A — Optional types and `None` narrowing
 - [ ] Phase B — Exceptions (`try`/`except`/`else`/`finally`, `raise`, `assert`)
 - [ ] Phase C — Class inheritance and dynamic dispatch
 - [ ] Phase D — Generic functions

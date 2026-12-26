@@ -99,6 +99,30 @@ impl RatShow for () {
     }
 }
 
+impl<T: RatShow> RatShow for Box<T> {
+    fn rat_repr(&self) -> String {
+        (**self).rat_repr()
+    }
+    fn rat_str(&self) -> String {
+        (**self).rat_str()
+    }
+}
+
+impl<T: RatShow> RatShow for Option<T> {
+    fn rat_repr(&self) -> String {
+        match self {
+            None => "None".to_string(),
+            Some(v) => v.rat_repr(),
+        }
+    }
+    fn rat_str(&self) -> String {
+        match self {
+            None => "None".to_string(),
+            Some(v) => v.rat_str(),
+        }
+    }
+}
+
 impl<T: RatShow> RatShow for Vec<T> {
     fn rat_repr(&self) -> String {
         let items: Vec<String> = self.iter().map(|x| x.rat_repr()).collect();

@@ -92,6 +92,7 @@ pub struct Typed {
     pub locals: HashMap<NodeId, HashMap<String, Type>>,
     pub call_info: HashMap<NodeId, CallInfo>,
     pub attr_info: HashMap<NodeId, AttrKind>,
+    pub narrowed: HashSet<NodeId>,
     pub imports: ImportInfo,
     pub has_toplevel_stmts: bool,
     pub has_user_main: bool,

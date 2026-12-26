@@ -97,7 +97,6 @@ impl Parser {
             TokenKind::Await => "await",
             TokenKind::Global => "global",
             TokenKind::Nonlocal => "nonlocal",
-            TokenKind::Is => "is",
             TokenKind::Del => "del",
             TokenKind::Assert => "assert",
             _ => return None,
@@ -345,6 +344,28 @@ impl Parser {
     }
 
     fn parse_type_ann(&mut self) -> Result<TypeAnn, Diagnostic> {
+        let first = self.parse_single_type_ann()?;
+        if matches!(self.peek_kind(), TokenKind::Pipe) {
+            let mut members = vec![first];
+            while matches!(self.peek_kind(), TokenKind::Pipe) {
+                self.advance();
+                members.push(self.parse_single_type_ann()?);
+            }
+            let span = members
+                .first()
+                .unwrap()
+                .span
+                .merge(members.last().unwrap().span);
+            Ok(TypeAnn {
+                kind: TypeAnnKind::Union(members),
+                span,
+            })
+        } else {
+            Ok(first)
+        }
+    }
+
+    fn parse_single_type_ann(&mut self) -> Result<TypeAnn, Diagnostic> {
         let tok = self.peek().clone();
         match tok.kind {
             TokenKind::None => {
@@ -772,15 +793,24 @@ impl Parser {
                     Some(CmpOp::NotIn)
                 }
                 TokenKind::Is => {
-                    return Err(Diagnostic::new(
-                        "`is` isn't supported in Rat yet",
-                        self.peek().span,
-                    ));
+                    self.advance();
+                    if matches!(self.peek_kind(), TokenKind::Not) {
+                        self.advance();
+                        Some(CmpOp::IsNot)
+                    } else {
+                        Some(CmpOp::Is)
+                    }
                 }
                 _ => None,
             };
             if let Some(op) = cmp {
                 let rhs = self.parse_bitor()?;
+                if matches!(op, CmpOp::Is | CmpOp::IsNot) && !matches!(rhs.kind, ExprKind::None) {
+                    return Err(Diagnostic::new(
+                        "`is` only works with `None` in Rat; use `==`",
+                        rhs.span,
+                    ));
+                }
                 ops.push((op, rhs));
             } else {
                 break;

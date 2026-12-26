@@ -11,6 +11,7 @@ pub enum Type {
     Dict(Box<Type>, Box<Type>),
     Tuple(Vec<Type>),
     Class(String),
+    Optional(Box<Type>),
     Range,
     Enumerate(Box<Type>),
     Zip(Box<Type>, Box<Type>),
@@ -24,7 +25,11 @@ pub enum Type {
 
 impl Type {
     pub fn is_copy(&self) -> bool {
-        matches!(self, Type::Int | Type::Float | Type::Bool | Type::None)
+        match self {
+            Type::Int | Type::Float | Type::Bool | Type::None => true,
+            Type::Optional(inner) => inner.is_copy(),
+            _ => false,
+        }
     }
 
     pub fn is_numeric(&self) -> bool {
@@ -39,6 +44,7 @@ impl Type {
         match self {
             Type::Var(_) | Type::Unknown => true,
             Type::List(t)
+            | Type::Optional(t)
             | Type::Enumerate(t)
             | Type::Reversed(t)
             | Type::DictKeys(t)
@@ -65,6 +71,7 @@ impl Type {
                 format!("tuple[{}]", inner.join(", "))
             }
             Type::Class(name) => name.clone(),
+            Type::Optional(inner) => format!("{} | None", inner.display()),
             Type::Range => "range".into(),
             Type::Enumerate(t) => format!("enumerate[{}]", t.display()),
             Type::Zip(a, b) => format!("zip[{}, {}]", a.display(), b.display()),
@@ -96,6 +103,10 @@ impl Type {
                 }
             }
             Type::Class(name) => escape_rust_type_name(name),
+            Type::Optional(inner) => match inner.as_ref() {
+                Type::Class(cn) => format!("Option<Box<{}>>", escape_rust_type_name(cn)),
+                other => format!("Option<{}>", other.to_rust()),
+            },
             Type::Range => "RatRange".into(),
             Type::Enumerate(t) => format!("Vec<(i64, {})>", t.to_rust()),
             Type::Zip(a, b) => format!("Vec<({}, {})>", a.to_rust(), b.to_rust()),
@@ -223,6 +234,7 @@ impl TypeStore {
     pub fn deep_resolve(&self, ty: &Type) -> Type {
         match self.resolve(ty) {
             Type::List(t) => Type::List(Box::new(self.deep_resolve(&t))),
+            Type::Optional(t) => Type::Optional(Box::new(self.deep_resolve(&t))),
             Type::Dict(k, v) => {
                 Type::Dict(Box::new(self.deep_resolve(&k)), Box::new(self.deep_resolve(&v)))
             }
@@ -246,6 +258,7 @@ impl TypeStore {
         match self.resolve(ty) {
             Type::Var(id) => id == var,
             Type::List(t)
+            | Type::Optional(t)
             | Type::Enumerate(t)
             | Type::Reversed(t)
             | Type::DictKeys(t)
@@ -284,6 +297,10 @@ impl TypeStore {
             (Type::List(x), Type::List(y)) => {
                 let inner = self.unify(x, y)?;
                 Ok(Type::List(Box::new(inner)))
+            }
+            (Type::Optional(x), Type::Optional(y)) => {
+                let inner = self.unify(x, y)?;
+                Ok(Type::Optional(Box::new(inner)))
             }
             (Type::Dict(k1, v1), Type::Dict(k2, v2)) => {
                 let k = self.unify(k1, k2)?;

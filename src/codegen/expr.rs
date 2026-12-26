@@ -17,9 +17,34 @@ impl<'a> Codegen<'a> {
         }
     }
 
+    pub fn wrap_some(val: String, inner: &Type) -> String {
+        if matches!(inner, Type::Class(_)) {
+            format!("Some(Box::new({}))", val)
+        } else {
+            format!("Some({})", val)
+        }
+    }
+
     pub fn emit_place(&mut self, expr: &Expr, ctx: &FnCtx) -> String {
         match &expr.kind {
-            ExprKind::Name(n) => self.emit_place_name(n, ctx),
+            ExprKind::Name(n) => {
+                let p = self.emit_place_name(n, ctx);
+                if self.typed.narrowed.contains(&expr.id) {
+                    let ty = self
+                        .typed
+                        .node_types
+                        .get(&expr.id)
+                        .cloned()
+                        .unwrap_or(Type::Unknown);
+                    if matches!(ty, Type::Class(_)) {
+                        format!("(**({}).as_ref().unwrap())", p)
+                    } else {
+                        format!("(*({}).as_ref().unwrap())", p)
+                    }
+                } else {
+                    p
+                }
+            }
             ExprKind::Attr { value, name } => {
                 if let Some(AttrKind::MathConst(mc)) = self.typed.attr_info.get(&expr.id) {
                     return math_const_rust(mc).to_string();
@@ -92,7 +117,20 @@ impl<'a> Codegen<'a> {
         match &expr.kind {
             ExprKind::Name(n) => {
                 let rname = escape_rust_ident(n);
-                if n == "self" && ctx.has_self {
+                let base_place = self.emit_place_name(n, ctx);
+                if self.typed.narrowed.contains(&expr.id) {
+                    let ty = self
+                        .typed
+                        .node_types
+                        .get(&expr.id)
+                        .cloned()
+                        .unwrap_or(Type::Unknown);
+                    if matches!(ty, Type::Class(_)) {
+                        format!("&mut **({}).as_mut().unwrap()", base_place)
+                    } else {
+                        format!("&mut *({}).as_mut().unwrap()", base_place)
+                    }
+                } else if n == "self" && ctx.has_self {
                     "self".to_string()
                 } else if ctx.param_modes.get(n) == Some(&ParamMode::BorrowMut) {
                     rname
@@ -137,6 +175,15 @@ impl<'a> Codegen<'a> {
             .get(&expr.id)
             .cloned()
             .unwrap_or(Type::Unknown);
+        if let Some(Type::Optional(inner)) = expected {
+            if got == Type::None || matches!(expr.kind, ExprKind::None) {
+                return "None".to_string();
+            }
+            if !matches!(got, Type::Optional(_)) {
+                let v = self.emit_value_coerced(expr, Some(inner), ctx);
+                return Self::wrap_some(v, inner);
+            }
+        }
         if matches!(expected, Some(Type::Float)) {
             if let ExprKind::Int(v) = expr.kind {
                 return format!("({}f64)", v as f64);
@@ -191,6 +238,11 @@ impl<'a> Codegen<'a> {
                 let r = self.emit_ref(expr, ctx);
                 format!("(!({}).is_empty())", r)
             }
+            Type::Optional(_) => {
+                let r = self.emit_ref(expr, ctx);
+                format!("({}).is_some()", r)
+            }
+            Type::None => "false".to_string(),
             _ => self.emit_expr_val(expr, ctx),
         }
     }
@@ -255,7 +307,15 @@ impl<'a> Codegen<'a> {
                     }
                 }
                 let p = self.emit_place_name(n, ctx);
-                if !ty.is_copy() {
+                if self.typed.narrowed.contains(&expr.id) {
+                    if matches!(ty, Type::Class(_)) {
+                        format!("(*({}).clone().unwrap())", p)
+                    } else if ty.is_copy() {
+                        format!("({}).unwrap()", p)
+                    } else {
+                        format!("({}).clone().unwrap()", p)
+                    }
+                } else if !ty.is_copy() {
                     format!("({}).clone()", p)
                 } else {
                     p
@@ -374,10 +434,14 @@ impl<'a> Codegen<'a> {
                 if entries.is_empty() {
                     "std::collections::BTreeMap::new()".to_string()
                 } else {
+                    let (k_ty, v_ty) = match &ty {
+                        Type::Dict(k, v) => (Some((**k).clone()), Some((**v).clone())),
+                        _ => (None, None),
+                    };
                     let mut stmts = String::from("{ let mut __rat_m = std::collections::BTreeMap::new(); ");
                     for (k, v) in entries {
-                        let ks = self.emit_expr_val(k, ctx);
-                        let vs = self.emit_expr_val(v, ctx);
+                        let ks = self.emit_value_coerced(k, k_ty.as_ref(), ctx);
+                        let vs = self.emit_value_coerced(v, v_ty.as_ref(), ctx);
                         stmts.push_str(&format!("__rat_m.insert({}, {}); ", ks, vs));
                     }
                     stmts.push_str("__rat_m }");
@@ -590,6 +654,22 @@ impl<'a> Codegen<'a> {
                 .cloned()
                 .unwrap_or(Type::Unknown);
             let s = match op {
+                CmpOp::Is => {
+                    if lt == Type::None {
+                        "true".to_string()
+                    } else {
+                        let r = self.emit_ref(prev_expr, ctx);
+                        format!("({}).is_none()", r)
+                    }
+                }
+                CmpOp::IsNot => {
+                    if lt == Type::None {
+                        "false".to_string()
+                    } else {
+                        let r = self.emit_ref(prev_expr, ctx);
+                        format!("({}).is_some()", r)
+                    }
+                }
                 CmpOp::In | CmpOp::NotIn => {
                     let neg = if *op == CmpOp::NotIn { "!" } else { "" };
                     match rt {
@@ -790,17 +870,37 @@ impl<'a> Codegen<'a> {
                     }
                 }
                 ParamMode::Borrow => {
-                    let aliases_mut = root_var_name(expr_ref)
-                        .map(|r| mut_roots.contains(r))
-                        .unwrap_or(false);
-                    if aliases_mut {
-                        let tmp = self.fresh_tmp();
-                        let v = self.emit_expr_val(expr_ref, ctx);
-                        preamble.push_str(&format!("let {} = {}; ", tmp, v));
-                        out_args.push(format!("&{}", tmp));
-                        need_block = true;
+                    let got_ty = self
+                        .typed
+                        .node_types
+                        .get(&expr_ref.id)
+                        .cloned()
+                        .unwrap_or(Type::Unknown);
+                    let needs_opt_wrap = matches!(&p.ty, Type::Optional(_))
+                        && !matches!(&got_ty, Type::Optional(_));
+                    if needs_opt_wrap {
+                        let v = self.emit_value_coerced(expr_ref, Some(&p.ty), ctx);
+                        if has_any_mut {
+                            let tmp = self.fresh_tmp();
+                            preamble.push_str(&format!("let {} = {}; ", tmp, v));
+                            out_args.push(format!("&{}", tmp));
+                            need_block = true;
+                        } else {
+                            out_args.push(format!("&({})", v));
+                        }
                     } else {
-                        out_args.push(self.emit_ref(expr_ref, ctx));
+                        let aliases_mut = root_var_name(expr_ref)
+                            .map(|r| mut_roots.contains(r))
+                            .unwrap_or(false);
+                        if aliases_mut {
+                            let tmp = self.fresh_tmp();
+                            let v = self.emit_expr_val(expr_ref, ctx);
+                            preamble.push_str(&format!("let {} = {}; ", tmp, v));
+                            out_args.push(format!("&{}", tmp));
+                            need_block = true;
+                        } else {
+                            out_args.push(self.emit_ref(expr_ref, ctx));
+                        }
                     }
                 }
                 ParamMode::BorrowMut => {
@@ -927,15 +1027,17 @@ impl<'a> Codegen<'a> {
                 ),
                 _ => "()".to_string(),
             },
-            Type::Dict(_, _) => match method {
+            Type::Dict(_, v_ty) => match method {
                 "get" => {
                     let r = self.emit_ref(recv, ctx);
                     let k = self.emit_ref(&args[0].value, ctx);
                     if args.len() == 2 {
                         let d = self.emit_expr_val(&args[1].value, ctx);
                         format!("({}).get({}).cloned().unwrap_or({})", r, k, d)
+                    } else if matches!(v_ty.as_ref(), Type::Class(_)) {
+                        format!("({}).get({}).cloned().map(Box::new)", r, k)
                     } else {
-                        format!("({}).get({}).cloned().unwrap_or_default()", r, k)
+                        format!("({}).get({}).cloned()", r, k)
                     }
                 }
                 "keys" => format!(
