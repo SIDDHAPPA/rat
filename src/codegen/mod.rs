@@ -485,6 +485,7 @@ impl<'a> Codegen<'a> {
         self.out.push('\n');
 
         // RatShow impl.
+        let disp_name = crate::types::unmangle_display(&c.name);
         self.line(&format!("impl RatShow for {} {{", cname));
         self.indent += 1;
         if cinfo.has_str {
@@ -497,7 +498,7 @@ impl<'a> Codegen<'a> {
             self.line("fn rat_repr(&self) -> String {");
             self.indent += 1;
             if cinfo.fields.is_empty() {
-                self.line(&format!("format!(\"{}()\")", c.name));
+                self.line(&format!("format!(\"{}()\")", disp_name));
             } else {
                 let mut parts = Vec::new();
                 for f in &cinfo.fields {
@@ -509,7 +510,7 @@ impl<'a> Codegen<'a> {
                 }
                 self.line(&format!(
                     "format!(\"{}({{}})\", [{}].join(\", \"))",
-                    c.name,
+                    disp_name,
                     parts.join(", ")
                 ));
             }

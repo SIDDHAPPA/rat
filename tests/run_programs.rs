@@ -1,5 +1,5 @@
-use rat_lang::compile_to_rust;
-use rat_lang::diagnostics::render;
+use rat_lang::compile_project;
+use rat_lang::diagnostics::render_with;
 use rat_lang::driver::compile_rust_to_binary;
 use std::fs;
 use std::path::Path;
@@ -22,8 +22,8 @@ fn run_all_programs() {
         let src = fs::read_to_string(&path).unwrap();
         let expected = fs::read_to_string(path.with_extension("out")).unwrap();
 
-        let rust_src = compile_to_rust(&src, &name).unwrap_or_else(|diags| {
-            let rendered: String = diags.iter().map(|d| render(d, &src, &name)).collect();
+        let rust_src = compile_project(&src, &name).unwrap_or_else(|(diags, map)| {
+            let rendered: String = diags.iter().map(|d| render_with(d, &map)).collect();
             panic!("compile failed for {}:\n{}", name, rendered);
         });
         let bin = compile_rust_to_binary(&rust_src, None)

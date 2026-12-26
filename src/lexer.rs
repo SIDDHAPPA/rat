@@ -967,6 +967,19 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diagnostic> {
     Lexer::new(src, 0, 1, 1).lex_all()
 }
 
+pub fn set_file(tokens: &mut [Token], file: u32) {
+    for tok in tokens {
+        tok.span.file = file;
+        if let TokenKind::FString(parts) = &mut tok.kind {
+            for p in parts {
+                if let FStringRawPart::Expr { spec_span: Some(sp), .. } = p {
+                    sp.file = file;
+                }
+            }
+        }
+    }
+}
+
 pub fn lex_fragment(
     src: &str,
     base_offset: usize,

@@ -1,0 +1,4 @@
+import nonexistent_mod
+
+def main():
+    print(1)

@@ -1,0 +1,9 @@
+class Rect:
+    w: float
+    h: float
+
+    def perimeter(self) -> float:
+        return 2.0 * (self.w + self.h)
+
+def area(r: Rect) -> float:
+    return r.w * r.h

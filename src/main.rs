@@ -1,5 +1,5 @@
-use rat_lang::compile_to_rust;
-use rat_lang::diagnostics::render;
+use rat_lang::compile_project;
+use rat_lang::diagnostics::render_with;
 use rat_lang::driver::{compile_rust_to_binary, run_binary};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -26,11 +26,11 @@ fn read_source(path: &str) -> Result<String, ExitCode> {
 
 fn compile_file(path: &str) -> Result<String, ExitCode> {
     let src = read_source(path)?;
-    match compile_to_rust(&src, path) {
+    match compile_project(&src, path) {
         Ok(rs) => Ok(rs),
-        Err(diags) => {
+        Err((diags, map)) => {
             for d in &diags {
-                eprint!("{}", render(d, &src, path));
+                eprint!("{}", render_with(d, &map));
             }
             Err(ExitCode::FAILURE)
         }

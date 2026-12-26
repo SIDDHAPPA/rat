@@ -1,5 +1,5 @@
-use rat_lang::compile_to_rust;
-use rat_lang::diagnostics::render;
+use rat_lang::compile_project;
+use rat_lang::diagnostics::render_with;
 use std::fs;
 use std::path::Path;
 
@@ -17,15 +17,16 @@ fn check_all_compile_errors() {
 
     for path in entries {
         let name = path.file_name().unwrap().to_string_lossy().to_string();
+        let full_path = path.display().to_string();
         let src = fs::read_to_string(&path).unwrap();
         let err_spec = fs::read_to_string(path.with_extension("err")).unwrap();
         let mut lines = err_spec.lines();
         let expected_msg = lines.next().expect("missing message line in .err").trim();
         let expected_loc = lines.next().expect("missing line:col line in .err").trim();
 
-        let diags = compile_to_rust(&src, &name)
+        let (diags, map) = compile_project(&src, &full_path)
             .expect_err(&format!("expected compile error for {}, but it compiled", name));
-        let rendered: String = diags.iter().map(|d| render(d, &src, &name)).collect();
+        let rendered: String = diags.iter().map(|d| render_with(d, &map)).collect();
 
         assert!(
             rendered.contains(expected_msg),

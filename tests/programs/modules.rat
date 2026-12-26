@@ -1,0 +1,8 @@
+import lib.shapes as shapes
+from lib.shapes import area
+
+def main():
+    r = shapes.Rect(3.0, 4.0)
+    print(r)
+    print(r.perimeter())
+    print(area(r))

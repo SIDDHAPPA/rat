@@ -4,6 +4,7 @@ pub struct Span {
     pub end: usize,
     pub line: usize,
     pub col: usize,
+    pub file: u32,
 }
 
 impl Span {
@@ -13,7 +14,13 @@ impl Span {
             end,
             line,
             col,
+            file: 0,
         }
+    }
+
+    pub fn with_file(mut self, file: u32) -> Self {
+        self.file = file;
+        self
     }
 
     pub fn dummy() -> Self {
@@ -22,6 +29,7 @@ impl Span {
             end: 0,
             line: 1,
             col: 1,
+            file: 0,
         }
     }
 
@@ -32,11 +40,43 @@ impl Span {
                 end: self.end.max(other.end),
                 line: self.line,
                 col: self.col,
+                file: self.file,
             }
         } else {
-            other.merge(self)
+            Self {
+                start: other.start,
+                end: self.end.max(other.end),
+                line: other.line,
+                col: other.col,
+                file: self.file,
+            }
         }
     }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SourceMap {
+    pub files: Vec<(String, String)>,
+}
+
+impl SourceMap {
+    pub fn add(&mut self, name: impl Into<String>, src: impl Into<String>) -> u32 {
+        let id = self.files.len() as u32;
+        self.files.push((name.into(), src.into()));
+        id
+    }
+
+    pub fn get(&self, file: u32) -> (&str, &str) {
+        self.files
+            .get(file as usize)
+            .map(|(n, s)| (n.as_str(), s.as_str()))
+            .unwrap_or(("<unknown>", ""))
+    }
+}
+
+pub fn render_with(diag: &Diagnostic, map: &SourceMap) -> String {
+    let (filename, src) = map.get(diag.span.file);
+    render(diag, src, filename)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

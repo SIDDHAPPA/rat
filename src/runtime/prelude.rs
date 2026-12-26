@@ -96,12 +96,21 @@ fn rat_exc_from_payload(payload: RatPayload) -> RatException {
     }
 }
 
+fn rat_unmangle(s: &str) -> String {
+    if !s.starts_with("__") && s.contains("__") {
+        s.replace("__", ".")
+    } else {
+        s.to_string()
+    }
+}
+
 fn rat_report_uncaught(payload: RatPayload) -> ! {
     let exc = rat_exc_from_payload(payload);
+    let kind = rat_unmangle(&exc.kind);
     if exc.msg.is_empty() {
-        eprintln!("RatError: {}", exc.kind);
+        eprintln!("RatError: {}", kind);
     } else {
-        eprintln!("RatError: {}: {}", exc.kind, exc.msg);
+        eprintln!("RatError: {}: {}", kind, exc.msg);
     }
     std::process::exit(1);
 }

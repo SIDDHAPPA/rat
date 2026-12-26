@@ -6,14 +6,16 @@ struct Parser {
     tokens: Vec<Token>,
     pos: usize,
     next_id: u32,
+    file: u32,
 }
 
 impl Parser {
-    fn new(tokens: Vec<Token>, next_id: u32) -> Self {
+    fn new(tokens: Vec<Token>, next_id: u32, file: u32) -> Self {
         Self {
             tokens,
             pos: 0,
             next_id,
+            file,
         }
     }
 
@@ -137,8 +139,7 @@ impl Parser {
         let start_tok = self.advance();
         match start_tok.kind {
             TokenKind::Import => {
-                let (module, m_span) = self.expect_ident("module name")?;
-                let mut end = m_span;
+                let (module, mut end) = self.parse_dotted_name("module name")?;
                 let alias = if matches!(self.peek_kind(), TokenKind::As) {
                     self.advance();
                     let (a, a_span) = self.expect_ident("alias name")?;
@@ -404,8 +405,17 @@ impl Parser {
                     span: tok.span,
                 })
             }
-            TokenKind::Ident(name) => {
+            TokenKind::Ident(first_name) => {
                 self.advance();
+                let mut name = first_name;
+                let mut span = tok.span;
+                while matches!(self.peek_kind(), TokenKind::Dot) {
+                    self.advance();
+                    let (seg, sspan) = self.expect_ident("type name")?;
+                    name.push('.');
+                    name.push_str(&seg);
+                    span = span.merge(sspan);
+                }
                 if matches!(self.peek_kind(), TokenKind::LBracket) {
                     self.advance();
                     let mut args = Vec::new();
@@ -420,12 +430,12 @@ impl Parser {
                     let rb = self.expect(&TokenKind::RBracket, "`]`")?;
                     Ok(TypeAnn {
                         kind: TypeAnnKind::Generic(name, args),
-                        span: tok.span.merge(rb.span),
+                        span: span.merge(rb.span),
                     })
                 } else {
                     Ok(TypeAnn {
                         kind: TypeAnnKind::Named(name),
-                        span: tok.span,
+                        span,
                     })
                 }
             }
@@ -1312,8 +1322,9 @@ impl Parser {
                             format_spec,
                             spec_span,
                         } => {
-                            let sub_tokens = lex_fragment(&raw, start, line, col)?;
-                            let mut sub_parser = Parser::new(sub_tokens, self.next_id);
+                            let mut sub_tokens = lex_fragment(&raw, start, line, col)?;
+                            crate::lexer::set_file(&mut sub_tokens, self.file);
+                            let mut sub_parser = Parser::new(sub_tokens, self.next_id, self.file);
                             let sub_expr = sub_parser.parse_expr()?;
                             if !matches!(
                                 sub_parser.peek_kind(),
@@ -1449,7 +1460,11 @@ impl Parser {
 }
 
 pub fn parse(tokens: Vec<Token>) -> Result<Program, Diagnostic> {
-    Parser::new(tokens, 0).parse_program()
+    Parser::new(tokens, 0, 0).parse_program()
+}
+
+pub fn parse_with(tokens: Vec<Token>, file: u32, start_id: u32) -> Result<Program, Diagnostic> {
+    Parser::new(tokens, start_id, file).parse_program()
 }
 
 #[cfg(test)]

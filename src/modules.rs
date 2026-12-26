@@ -1,0 +1,721 @@
+use crate::ast::*;
+use crate::diagnostics::{Diagnostic, SourceMap};
+use crate::lexer::{lex, set_file};
+use crate::parser::parse_with;
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub fn load_project(
+    main_src: &str,
+    main_path: &str,
+) -> Result<(Program, SourceMap), (Vec<Diagnostic>, SourceMap)> {
+    let mut map = SourceMap::default();
+    let main_file = map.add(main_path, main_src);
+    let base_dir = Path::new(main_path)
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .to_path_buf();
+
+    let mut next_id = 0u32;
+    let mut loaded: HashSet<String> = HashSet::new();
+    let mut loading: HashSet<String> = HashSet::new();
+    let mut merged_items: Vec<TopItem> = Vec::new();
+    let mut diags: Vec<Diagnostic> = Vec::new();
+
+    let mut main_tokens = match lex(main_src) {
+        Ok(t) => t,
+        Err(d) => return Err((vec![d.with_span_file(main_file)], map)),
+    };
+    set_file(&mut main_tokens, main_file);
+    let mut main_prog = match parse_with(main_tokens, main_file, next_id) {
+        Ok(p) => p,
+        Err(d) => return Err((vec![d], map)),
+    };
+    next_id = main_prog.next_id;
+
+    let mut main_aliases: HashMap<String, String> = HashMap::new(); // alias -> mod_prefix
+    let mut main_from: HashMap<String, String> = HashMap::new(); // local_name -> mod_prefix__orig
+    let mut kept_main_items: Vec<TopItem> = Vec::new();
+
+    for item in main_prog.items.drain(..) {
+        match item {
+            TopItem::Import(imp) => match &imp {
+                ImportStmt::Import {
+                    module,
+                    alias,
+                    span,
+                } => {
+                    if module == "math" || module == "typing" {
+                        kept_main_items.push(TopItem::Import(imp));
+                    } else {
+                        let prefix = module.replace('.', "__");
+                        let local = alias.clone().unwrap_or_else(|| module.clone());
+                        main_aliases.insert(local, prefix);
+                        load_module(
+                            module,
+                            *span,
+                            &base_dir,
+                            &mut map,
+                            &mut next_id,
+                            &mut loaded,
+                            &mut loading,
+                            &mut merged_items,
+                            &mut diags,
+                        );
+                    }
+                }
+                ImportStmt::FromImport {
+                    module,
+                    names,
+                    span,
+                } => {
+                    if module == "math" || module == "typing" {
+                        kept_main_items.push(TopItem::Import(imp));
+                    } else {
+                        let prefix = module.replace('.', "__");
+                        for (orig, alias) in names {
+                            let local = alias.clone().unwrap_or_else(|| orig.clone());
+                            main_from.insert(local, format!("{}__{}", prefix, orig));
+                        }
+                        load_module(
+                            module,
+                            *span,
+                            &base_dir,
+                            &mut map,
+                            &mut next_id,
+                            &mut loaded,
+                            &mut loading,
+                            &mut merged_items,
+                            &mut diags,
+                        );
+                    }
+                }
+            },
+            other => kept_main_items.push(other),
+        }
+    }
+
+    if !diags.is_empty() {
+        return Err((diags, map));
+    }
+
+    rewrite_items(
+        &mut kept_main_items,
+        &HashMap::new(),
+        &main_from,
+        &main_aliases,
+    );
+    merged_items.extend(kept_main_items);
+
+    Ok((
+        Program {
+            items: merged_items,
+            next_id,
+        },
+        map,
+    ))
+}
+
+trait DiagFileExt {
+    fn with_span_file(self, file: u32) -> Self;
+}
+
+impl DiagFileExt for Diagnostic {
+    fn with_span_file(mut self, file: u32) -> Self {
+        self.span.file = file;
+        self
+    }
+}
+
+fn module_to_path(base_dir: &Path, module: &str) -> PathBuf {
+    let mut p = base_dir.to_path_buf();
+    for seg in module.split('.') {
+        p.push(seg);
+    }
+    p.set_extension("rat");
+    p
+}
+
+#[allow(clippy::too_many_arguments)]
+fn load_module(
+    module: &str,
+    imp_span: crate::diagnostics::Span,
+    base_dir: &Path,
+    map: &mut SourceMap,
+    next_id: &mut u32,
+    loaded: &mut HashSet<String>,
+    loading: &mut HashSet<String>,
+    merged_items: &mut Vec<TopItem>,
+    diags: &mut Vec<Diagnostic>,
+) {
+    if loaded.contains(module) {
+        return;
+    }
+    if loading.contains(module) {
+        diags.push(Diagnostic::new(
+            format!("circular import involving `{}`", module),
+            imp_span,
+        ));
+        return;
+    }
+    let path = module_to_path(base_dir, module);
+    let src = match fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(_) => {
+            diags.push(Diagnostic::new(
+                format!(
+                    "module `{}` not found (looked for `{}`)",
+                    module,
+                    path.display()
+                ),
+                imp_span,
+            ));
+            return;
+        }
+    };
+
+    loading.insert(module.to_string());
+    let file_id = map.add(path.display().to_string(), &src);
+    let mut tokens = match lex(&src) {
+        Ok(t) => t,
+        Err(d) => {
+            diags.push(d.with_span_file(file_id));
+            loading.remove(module);
+            return;
+        }
+    };
+    set_file(&mut tokens, file_id);
+    let mut prog = match parse_with(tokens, file_id, *next_id) {
+        Ok(p) => p,
+        Err(d) => {
+            diags.push(d);
+            loading.remove(module);
+            return;
+        }
+    };
+    *next_id = prog.next_id;
+
+    let prefix = module.replace('.', "__");
+    let mut mod_aliases: HashMap<String, String> = HashMap::new();
+    let mut mod_from: HashMap<String, String> = HashMap::new();
+    let mut own_items: Vec<TopItem> = Vec::new();
+    let mut own_names: HashMap<String, String> = HashMap::new();
+
+    for item in prog.items.drain(..) {
+        match item {
+            TopItem::Import(imp) => match &imp {
+                ImportStmt::Import {
+                    module: sub,
+                    alias,
+                    span,
+                } => {
+                    if sub == "math" || sub == "typing" {
+                        own_items.push(TopItem::Import(imp));
+                    } else {
+                        let sprefix = sub.replace('.', "__");
+                        let local = alias.clone().unwrap_or_else(|| sub.clone());
+                        mod_aliases.insert(local, sprefix);
+                        load_module(
+                            sub,
+                            *span,
+                            base_dir,
+                            map,
+                            next_id,
+                            loaded,
+                            loading,
+                            merged_items,
+                            diags,
+                        );
+                    }
+                }
+                ImportStmt::FromImport {
+                    module: sub,
+                    names,
+                    span,
+                } => {
+                    if sub == "math" || sub == "typing" {
+                        own_items.push(TopItem::Import(imp));
+                    } else {
+                        let sprefix = sub.replace('.', "__");
+                        for (orig, alias) in names {
+                            let local = alias.clone().unwrap_or_else(|| orig.clone());
+                            mod_from.insert(local, format!("{}__{}", sprefix, orig));
+                        }
+                        load_module(
+                            sub,
+                            *span,
+                            base_dir,
+                            map,
+                            next_id,
+                            loaded,
+                            loading,
+                            merged_items,
+                            diags,
+                        );
+                    }
+                }
+            },
+            TopItem::Func(f) => {
+                own_names.insert(f.name.clone(), format!("{}__{}", prefix, f.name));
+                own_items.push(TopItem::Func(f));
+            }
+            TopItem::Class(c) => {
+                own_names.insert(c.name.clone(), format!("{}__{}", prefix, c.name));
+                own_items.push(TopItem::Class(c));
+            }
+            TopItem::Stmt(s) => {
+                diags.push(Diagnostic::new(
+                    "modules can only contain `def`, `class` and `import` for now",
+                    s.span,
+                ));
+            }
+        }
+    }
+
+    // Rename top-level definitions and internal references inside the module.
+    for item in &mut own_items {
+        match item {
+            TopItem::Func(f) => {
+                if let Some(mangled) = own_names.get(&f.name) {
+                    f.name = mangled.clone();
+                }
+            }
+            TopItem::Class(c) => {
+                if let Some(mangled) = own_names.get(&c.name) {
+                    c.name = mangled.clone();
+                }
+            }
+            _ => {}
+        }
+    }
+    rewrite_items(&mut own_items, &own_names, &mod_from, &mod_aliases);
+    merged_items.extend(own_items);
+
+    loading.remove(module);
+    loaded.insert(module.to_string());
+}
+
+fn rewrite_type_name(
+    name: &str,
+    own: &HashMap<String, String>,
+    from: &HashMap<String, String>,
+    aliases: &HashMap<String, String>,
+) -> String {
+    if let Some((alias, rest)) = name.split_once('.') {
+        if let Some(prefix) = aliases.get(alias) {
+            return format!("{}__{}", prefix, rest.replace('.', "__"));
+        }
+    }
+    if let Some(m) = from.get(name) {
+        return m.clone();
+    }
+    if let Some(m) = own.get(name) {
+        return m.clone();
+    }
+    name.to_string()
+}
+
+fn rewrite_type_ann(
+    ann: &mut TypeAnn,
+    own: &HashMap<String, String>,
+    from: &HashMap<String, String>,
+    aliases: &HashMap<String, String>,
+) {
+    match &mut ann.kind {
+        TypeAnnKind::Named(n) => {
+            *n = rewrite_type_name(n, own, from, aliases);
+        }
+        TypeAnnKind::Generic(n, args) => {
+            *n = rewrite_type_name(n, own, from, aliases);
+            for a in args {
+                rewrite_type_ann(a, own, from, aliases);
+            }
+        }
+        TypeAnnKind::Union(ms) => {
+            for m in ms {
+                rewrite_type_ann(m, own, from, aliases);
+            }
+        }
+        TypeAnnKind::None => {}
+    }
+}
+
+fn rewrite_items(
+    items: &mut [TopItem],
+    own: &HashMap<String, String>,
+    from: &HashMap<String, String>,
+    aliases: &HashMap<String, String>,
+) {
+    for item in items {
+        match item {
+            TopItem::Func(f) => rewrite_fn(f, own, from, aliases),
+            TopItem::Class(c) => {
+                if let Some((bname, _)) = &mut c.base {
+                    *bname = rewrite_type_name(bname, own, from, aliases);
+                }
+                for f in &mut c.fields {
+                    rewrite_type_ann(&mut f.ann, own, from, aliases);
+                    if let Some(d) = &mut f.default {
+                        rewrite_expr(d, &HashSet::new(), own, from, aliases);
+                    }
+                }
+                for m in &mut c.methods {
+                    rewrite_fn(m, own, from, aliases);
+                }
+            }
+            TopItem::Stmt(s) => rewrite_stmt(s, &HashSet::new(), own, from, aliases),
+            TopItem::Import(_) => {}
+        }
+    }
+}
+
+fn rewrite_fn(
+    f: &mut FnDef,
+    own: &HashMap<String, String>,
+    from: &HashMap<String, String>,
+    aliases: &HashMap<String, String>,
+) {
+    let mut shadowed: HashSet<String> = HashSet::new();
+    for p in &mut f.params {
+        shadowed.insert(p.name.clone());
+        if let Some(a) = &mut p.ann {
+            rewrite_type_ann(a, own, from, aliases);
+        }
+        if let Some(d) = &mut p.default {
+            rewrite_expr(d, &HashSet::new(), own, from, aliases);
+        }
+    }
+    if let Some(r) = &mut f.ret_ann {
+        rewrite_type_ann(r, own, from, aliases);
+    }
+    for s in &f.body {
+        collect_assigned_names_stmt(s, &mut shadowed);
+    }
+    for s in &mut f.body {
+        rewrite_stmt(s, &shadowed, own, from, aliases);
+    }
+}
+
+fn collect_assigned_names_stmt(s: &Stmt, out: &mut HashSet<String>) {
+    match &s.kind {
+        StmtKind::Assign { target, .. } => collect_target_names(target, out),
+        StmtKind::If {
+            branches,
+            else_body,
+        } => {
+            for (_, b) in branches {
+                for st in b {
+                    collect_assigned_names_stmt(st, out);
+                }
+            }
+            if let Some(eb) = else_body {
+                for st in eb {
+                    collect_assigned_names_stmt(st, out);
+                }
+            }
+        }
+        StmtKind::While { body, .. } => {
+            for st in body {
+                collect_assigned_names_stmt(st, out);
+            }
+        }
+        StmtKind::For { target, body, .. } => {
+            match target {
+                ForTarget::Name(n, _, _) => {
+                    out.insert(n.clone());
+                }
+                ForTarget::Tuple(items) => {
+                    for (n, _, _) in items {
+                        out.insert(n.clone());
+                    }
+                }
+            }
+            for st in body {
+                collect_assigned_names_stmt(st, out);
+            }
+        }
+        StmtKind::Try {
+            body,
+            handlers,
+            else_body,
+            finally_body,
+        } => {
+            for st in body {
+                collect_assigned_names_stmt(st, out);
+            }
+            for h in handlers {
+                if let Some((n, _, _)) = &h.name {
+                    out.insert(n.clone());
+                }
+                for st in &h.body {
+                    collect_assigned_names_stmt(st, out);
+                }
+            }
+            if let Some(eb) = else_body {
+                for st in eb {
+                    collect_assigned_names_stmt(st, out);
+                }
+            }
+            if let Some(fb) = finally_body {
+                for st in fb {
+                    collect_assigned_names_stmt(st, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_target_names(e: &Expr, out: &mut HashSet<String>) {
+    match &e.kind {
+        ExprKind::Name(n) => {
+            out.insert(n.clone());
+        }
+        ExprKind::Tuple(elts) => {
+            for x in elts {
+                collect_target_names(x, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn rewrite_stmt(
+    s: &mut Stmt,
+    shadowed: &HashSet<String>,
+    own: &HashMap<String, String>,
+    from: &HashMap<String, String>,
+    aliases: &HashMap<String, String>,
+) {
+    match &mut s.kind {
+        StmtKind::Assign { target, ann, value } => {
+            if let Some(a) = ann {
+                rewrite_type_ann(a, own, from, aliases);
+            }
+            rewrite_expr(value, shadowed, own, from, aliases);
+            if !matches!(target.kind, ExprKind::Name(_) | ExprKind::Tuple(_)) {
+                rewrite_expr(target, shadowed, own, from, aliases);
+            }
+        }
+        StmtKind::AugAssign { target, value, .. } => {
+            rewrite_expr(target, shadowed, own, from, aliases);
+            rewrite_expr(value, shadowed, own, from, aliases);
+        }
+        StmtKind::Expr(e) | StmtKind::Return(Some(e)) => {
+            rewrite_expr(e, shadowed, own, from, aliases);
+        }
+        StmtKind::Raise(Some(e)) => {
+            match &mut e.kind {
+                ExprKind::Name(n) => {
+                    *n = rewrite_type_name(n, own, from, aliases);
+                }
+                ExprKind::Call { callee, args } => {
+                    if let ExprKind::Name(n) = &mut callee.kind {
+                        *n = rewrite_type_name(n, own, from, aliases);
+                    } else if let ExprKind::Attr { value, name } = &callee.kind {
+                        if let ExprKind::Name(an) = &value.kind {
+                            if let Some(prefix) = aliases.get(an) {
+                                let new_name = format!("{}__{}", prefix, name);
+                                callee.kind = ExprKind::Name(new_name);
+                            }
+                        }
+                    }
+                    for a in args {
+                        rewrite_expr(&mut a.value, shadowed, own, from, aliases);
+                    }
+                }
+                _ => rewrite_expr(e, shadowed, own, from, aliases),
+            }
+        }
+        StmtKind::Assert { cond, msg } => {
+            rewrite_expr(cond, shadowed, own, from, aliases);
+            if let Some(m) = msg {
+                rewrite_expr(m, shadowed, own, from, aliases);
+            }
+        }
+        StmtKind::If {
+            branches,
+            else_body,
+        } => {
+            for (c, b) in branches {
+                rewrite_expr(c, shadowed, own, from, aliases);
+                for st in b {
+                    rewrite_stmt(st, shadowed, own, from, aliases);
+                }
+            }
+            if let Some(eb) = else_body {
+                for st in eb {
+                    rewrite_stmt(st, shadowed, own, from, aliases);
+                }
+            }
+        }
+        StmtKind::While { cond, body } => {
+            rewrite_expr(cond, shadowed, own, from, aliases);
+            for st in body {
+                rewrite_stmt(st, shadowed, own, from, aliases);
+            }
+        }
+        StmtKind::For { iter, body, .. } => {
+            rewrite_expr(iter, shadowed, own, from, aliases);
+            for st in body {
+                rewrite_stmt(st, shadowed, own, from, aliases);
+            }
+        }
+        StmtKind::Try {
+            body,
+            handlers,
+            else_body,
+            finally_body,
+        } => {
+            for st in body {
+                rewrite_stmt(st, shadowed, own, from, aliases);
+            }
+            for h in handlers {
+                for (tname, _) in &mut h.types {
+                    *tname = rewrite_type_name(tname, own, from, aliases);
+                }
+                for st in &mut h.body {
+                    rewrite_stmt(st, shadowed, own, from, aliases);
+                }
+            }
+            if let Some(eb) = else_body {
+                for st in eb {
+                    rewrite_stmt(st, shadowed, own, from, aliases);
+                }
+            }
+            if let Some(fb) = finally_body {
+                for st in fb {
+                    rewrite_stmt(st, shadowed, own, from, aliases);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn rewrite_expr(
+    e: &mut Expr,
+    shadowed: &HashSet<String>,
+    own: &HashMap<String, String>,
+    from: &HashMap<String, String>,
+    aliases: &HashMap<String, String>,
+) {
+    // Collapse `alias.Name` (and `a.b.Name`) into `prefix__Name`.
+    if let ExprKind::Attr { .. } = &e.kind {
+        if let Some(dotted) = extract_dotted_attr(e) {
+            if let Some((alias, rest)) = dotted.split_once('.') {
+                if !shadowed.contains(alias) {
+                    if let Some(prefix) = aliases.get(alias) {
+                        e.kind = ExprKind::Name(format!("{}__{}", prefix, rest.replace('.', "__")));
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    match &mut e.kind {
+        ExprKind::Name(n) => {
+            if !shadowed.contains(n.as_str()) {
+                if let Some(m) = from.get(n.as_str()) {
+                    *n = m.clone();
+                } else if let Some(m) = own.get(n.as_str()) {
+                    *n = m.clone();
+                }
+            }
+        }
+        ExprKind::Unary { expr, .. } | ExprKind::Attr { value: expr, .. } => {
+            rewrite_expr(expr, shadowed, own, from, aliases);
+        }
+        ExprKind::Binary { left, right, .. } | ExprKind::Index { value: left, index: right } => {
+            rewrite_expr(left, shadowed, own, from, aliases);
+            rewrite_expr(right, shadowed, own, from, aliases);
+        }
+        ExprKind::Compare { left, ops } => {
+            rewrite_expr(left, shadowed, own, from, aliases);
+            for (_, r) in ops {
+                rewrite_expr(r, shadowed, own, from, aliases);
+            }
+        }
+        ExprKind::Call { callee, args } => {
+            rewrite_expr(callee, shadowed, own, from, aliases);
+            for a in args {
+                rewrite_expr(&mut a.value, shadowed, own, from, aliases);
+            }
+        }
+        ExprKind::Slice {
+            value,
+            start,
+            stop,
+            step,
+        } => {
+            rewrite_expr(value, shadowed, own, from, aliases);
+            if let Some(s) = start {
+                rewrite_expr(s, shadowed, own, from, aliases);
+            }
+            if let Some(s) = stop {
+                rewrite_expr(s, shadowed, own, from, aliases);
+            }
+            if let Some(s) = step {
+                rewrite_expr(s, shadowed, own, from, aliases);
+            }
+        }
+        ExprKind::List(es) | ExprKind::Tuple(es) => {
+            for x in es {
+                rewrite_expr(x, shadowed, own, from, aliases);
+            }
+        }
+        ExprKind::Dict(entries) => {
+            for (k, v) in entries {
+                rewrite_expr(k, shadowed, own, from, aliases);
+                rewrite_expr(v, shadowed, own, from, aliases);
+            }
+        }
+        ExprKind::FString(parts) => {
+            for p in parts {
+                if let FStringPart::Expr { expr, .. } = p {
+                    rewrite_expr(expr, shadowed, own, from, aliases);
+                }
+            }
+        }
+        ExprKind::ListComp {
+            elt,
+            target,
+            iter,
+            cond,
+        } => {
+            rewrite_expr(iter, shadowed, own, from, aliases);
+            let mut inner = shadowed.clone();
+            match target {
+                ForTarget::Name(n, _, _) => {
+                    inner.insert(n.clone());
+                }
+                ForTarget::Tuple(items) => {
+                    for (n, _, _) in items {
+                        inner.insert(n.clone());
+                    }
+                }
+            }
+            if let Some(c) = cond {
+                rewrite_expr(c, &inner, own, from, aliases);
+            }
+            rewrite_expr(elt, &inner, own, from, aliases);
+        }
+        _ => {}
+    }
+}
+
+fn extract_dotted_attr(e: &Expr) -> Option<String> {
+    match &e.kind {
+        ExprKind::Name(n) => Some(n.clone()),
+        ExprKind::Attr { value, name } => {
+            let mut base = extract_dotted_attr(value)?;
+            base.push('.');
+            base.push_str(name);
+            Some(base)
+        }
+        _ => None,
+    }
+}

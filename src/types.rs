@@ -72,7 +72,7 @@ impl Type {
                 let inner: Vec<String> = ts.iter().map(|t| t.display()).collect();
                 format!("tuple[{}]", inner.join(", "))
             }
-            Type::Class(name) => name.clone(),
+            Type::Class(name) => unmangle_display(name),
             Type::Optional(inner) => format!("{} | None", inner.display()),
             Type::Param(name) => name.clone(),
             Type::Exception => "Exception".into(),
@@ -166,6 +166,14 @@ impl Type {
             Type::DictItems(k, v) => Some(Type::Tuple(vec![(**k).clone(), (**v).clone()])),
             _ => None,
         }
+    }
+}
+
+pub fn unmangle_display(name: &str) -> String {
+    if !name.starts_with("__") && name.contains("__") {
+        name.replace("__", ".")
+    } else {
+        name.to_string()
     }
 }
 
