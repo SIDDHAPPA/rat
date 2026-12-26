@@ -1,0 +1,18 @@
+class Node:
+    val: int
+    next: Node | None = None
+
+    def add(self, v: int) -> int:
+        self.val += v
+        return self.val
+
+    def cut(self) -> int:
+        self.next = None
+        return 1
+
+
+n = Node(1, Node(2))
+if n.next is not None:
+    print(n.next.add(n.cut()))
+if n.next is not None and n.cut() == 1 and n.next.val == 2:
+    print("no")

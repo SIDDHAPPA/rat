@@ -247,6 +247,18 @@ fn rat_init() {
     );
 }
 
+/// Runs the program with room to copy and drop long linked lists, which Rust does one node
+/// inside the other. The system only sets aside the memory that is used.
+fn rat_on_big_stack(run: fn()) {
+    const SIZE: usize = if cfg!(target_pointer_width = "64") { 1 << 30 } else { 64 << 20 };
+    match std::thread::Builder::new().stack_size(SIZE).spawn(run) {
+        Ok(program) => {
+            let _ = program.join();
+        }
+        Err(_) => run(),
+    }
+}
+
 // Usable stack per thread. The rest of the thread's stack is headroom for the runtime.
 const RAT_THREAD_STACK: usize = 8 * 1024 * 1024;
 const RAT_STACK_BUDGET: usize = if cfg!(windows) { 700 * 1024 } else { 7 * 1024 * 1024 };
@@ -652,6 +664,14 @@ fn rat_list_del_or<T>(v: &mut Vec<T>, idx: i64) -> Result<(), RatPayload> {
     }
     v.remove(i as usize);
     Ok(())
+}
+
+/// The value of a field that a check found not to be None.
+fn rat_not_none<T>(value: Option<T>) -> T {
+    match value {
+        Some(v) => v,
+        None => rat_raise("RuntimeError", "a field became None after it was checked".to_string()),
+    }
 }
 
 fn rat_dict_del<K: Ord + RatShow, V>(m: &mut std::collections::BTreeMap<K, V>, k: &K) {

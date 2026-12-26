@@ -30,6 +30,8 @@ pub struct Codegen<'a> {
     /// Parameters of the current function that are a `RatParam`: changed in place for the
     /// caller, and also given new values, which the caller doesn't see.
     pub rebound_params: HashSet<String>,
+    /// The field being replaced by the current assignment that can be moved out of it.
+    pub taken: Option<crate::ast::NodeId>,
     /// Classes that enums hold in a `Box`, because objects of them contain that enum again.
     pub boxed_classes: HashSet<String>,
     pub raising: Raising,
@@ -132,6 +134,7 @@ pub fn generate_with_mode(
         frames: Vec::new(),
         exc_var_stack: Vec::new(),
         rebound_params: HashSet::new(),
+        taken: None,
         boxed_classes: find_boxed_classes(typed),
         raising: find_raising(program, typed),
         returns_err: false,
@@ -250,6 +253,10 @@ pub fn generate_with_mode(
 
     // Emit entry point.
     cg.line("fn main() {");
+    cg.line("    rat_on_big_stack(rat_start);");
+    cg.line("}");
+    cg.line("");
+    cg.line("fn rat_start() {");
     cg.indent += 1;
     cg.line("rat_init();");
     match mode {

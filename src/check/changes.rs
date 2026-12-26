@@ -1,0 +1,158 @@
+//! Which functions may change their arguments, judged by their code alone.
+//!
+//! Parameter modes say this exactly, but they are computed from the inferred types. While types
+//! are being inferred, this decides whether `self.left` can still be known not to be None after
+//! a call. Methods with the same name count as one, so the answer may be "yes" too often.
+
+use crate::ast::*;
+use crate::check::builtins::{
+    BUILTIN_NAMES, DICT_MUTATING_METHODS, LIST_MUTATING_METHODS, SET_MUTATING_METHODS,
+};
+use std::collections::HashSet;
+
+#[derive(Clone, Debug, Default)]
+pub struct Changes {
+    /// Names of methods that may change `self`.
+    pub changes_self: HashSet<String>,
+    /// Names of functions, methods and classes that may change an argument.
+    pub changes_args: HashSet<String>,
+    /// Names of all functions and classes that can be called by name.
+    functions: HashSet<String>,
+}
+
+/// The name of a variable or of a field reached through fields only: `x` or `self.left.next`.
+pub fn field_path(expr: &Expr) -> Option<String> {
+    match &expr.kind {
+        ExprKind::Name(n) => Some(n.clone()),
+        ExprKind::Attr { value, name } => Some(format!("{}.{}", field_path(value)?, name)),
+        _ => None,
+    }
+}
+
+/// Is `path` a field inside of `outer`?
+pub fn is_inside(path: &str, outer: &str) -> bool {
+    path.strip_prefix(outer).is_some_and(|rest| rest.starts_with('.'))
+}
+
+/// The variable at the start of `x.a[i].b`. A method may return the object it is called on.
+fn root(expr: &Expr) -> Option<&str> {
+    match &expr.kind {
+        ExprKind::Name(n) => Some(n),
+        ExprKind::Attr { value, .. } | ExprKind::Index { value, .. } => root(value),
+        ExprKind::Call { callee, .. } => match &callee.kind {
+            ExprKind::Attr { value, .. } => root(value),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn is_mutating_method(name: &str) -> bool {
+    [LIST_MUTATING_METHODS, DICT_MUTATING_METHODS, SET_MUTATING_METHODS]
+        .iter()
+        .any(|names| names.contains(&name))
+}
+
+/// Everything that `stmts` assign to in place, such as `x.a` and `x[i]`.
+fn stored_places<'a>(stmts: &'a [Stmt], out: &mut Vec<&'a Expr>) {
+    fn target<'a>(t: &'a Expr, out: &mut Vec<&'a Expr>) {
+        match &t.kind {
+            ExprKind::Tuple(items) => items.iter().for_each(|t| target(t, out)),
+            ExprKind::Name(_) => {}
+            _ => out.push(t),
+        }
+    }
+    for s in stmts {
+        match &s.kind {
+            StmtKind::Assign { target: t, .. } => target(t, out),
+            // `x += y` can be a call of `x.__iadd__(y)`.
+            StmtKind::AugAssign { target: t, .. } => out.push(t),
+            StmtKind::Delete(targets) => out.extend(targets),
+            // `__enter__` and `__exit__` may change the object.
+            StmtKind::With { ctx_expr, .. } => out.push(ctx_expr),
+            _ => {}
+        }
+        for b in s.blocks() {
+            stored_places(b, out);
+        }
+    }
+}
+
+impl Changes {
+    pub fn find(program: &Program) -> Changes {
+        let mut out = Changes::default();
+        let mut fns: Vec<(&str, &FnDef)> = Vec::new();
+        for item in &program.items {
+            match item {
+                TopItem::Func(f) => {
+                    out.functions.insert(f.name.clone());
+                    fns.push((&f.name, f));
+                }
+                TopItem::ExternFunc(f) => {
+                    out.functions.insert(f.name.clone());
+                }
+                TopItem::Class(c) => {
+                    out.functions.insert(c.name.clone());
+                    for m in &c.methods {
+                        fns.push((&m.name, m));
+                        if m.name == "__init__" {
+                            fns.push((&c.name, m));
+                        }
+                    }
+                }
+                TopItem::Enum(e) => fns.extend(e.methods.iter().map(|m| (m.name.as_str(), m))),
+                _ => {}
+            }
+        }
+        // A function changes what the functions it calls change.
+        loop {
+            let before = out.changes_self.len() + out.changes_args.len();
+            for (name, f) in &fns {
+                let changed = out.changed_roots(&f.body);
+                if changed.contains("self") {
+                    out.changes_self.insert(name.to_string());
+                }
+                if f.params.iter().any(|p| p.name != "self" && changed.contains(p.name.as_str())) {
+                    out.changes_args.insert(name.to_string());
+                }
+            }
+            if out.changes_self.len() + out.changes_args.len() == before {
+                return out;
+            }
+        }
+    }
+
+    /// The variables that `stmts` may change in place.
+    pub fn changed_roots<'a>(&self, stmts: &'a [Stmt]) -> HashSet<&'a str> {
+        let mut places = Vec::new();
+        stored_places(stmts, &mut places);
+        let mut changed: HashSet<&str> = places.into_iter().filter_map(root).collect();
+        walk_stmts(stmts, &mut |e| {
+            let ExprKind::Call { callee, args } = &e.kind else {
+                return;
+            };
+            if let ExprKind::Attr { value, name } = &callee.kind {
+                if is_mutating_method(name) || self.changes_self.contains(name) {
+                    changed.extend(root(value));
+                }
+            }
+            if self.call_changes_args(callee) {
+                changed.extend(args.iter().filter_map(|a| root(&a.value)));
+            }
+        });
+        changed
+    }
+
+    /// May a call of `callee` change its arguments?
+    pub fn call_changes_args(&self, callee: &Expr) -> bool {
+        match &callee.kind {
+            ExprKind::Name(n) if self.functions.contains(n) => self.changes_args.contains(n),
+            ExprKind::Name(n) => n == "spawn" || !BUILTIN_NAMES.contains(&n.as_str()),
+            // A `list` method stores a copy.
+            ExprKind::Attr { name, .. } => self.changes_args.contains(name),
+            // `Box[int](x)`
+            ExprKind::Index { value, .. } => self.call_changes_args(value),
+            _ => true,
+        }
+    }
+}

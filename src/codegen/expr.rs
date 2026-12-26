@@ -36,17 +36,23 @@ impl<'a> Codegen<'a> {
         }
     }
 
-    /// The place `p` of a variable, seen as what `is not None` and `isinstance` say it is.
+    /// The place `p` of a variable or field, seen as what `is not None` and `isinstance` say it is.
     pub fn narrowed_place(&self, expr: &Expr, p: String, mutable: bool) -> String {
         let class = self.typed.narrowed_class.get(&expr.id);
         let mut p = p;
         if self.typed.narrowed.contains(&expr.id) {
             let node_ty = self.typed.node_types.get(&expr.id);
             let ty = class.map(|(t, _)| t).or(node_ty).unwrap_or(&Type::Unknown);
-            let is_boxed = matches!(ty, Type::Class(_) | Type::GenericClass(_, _));
+            // Generic code holds a `T | None` field without a box.
+            let is_boxed = matches!(ty, Type::Class(_) | Type::GenericClass(_, _))
+                && !matches!(self.declared_field(expr), Some(Type::Optional(t)) if matches!(**t, Type::Param(_)));
             let deref = if is_boxed { "**" } else { "*" };
             let get = if mutable { "as_mut" } else { "as_ref" };
-            p = format!("({}({}).{}().unwrap())", deref, p, get);
+            p = if matches!(expr.kind, ExprKind::Attr { .. }) {
+                format!("({}rat_not_none(({}).{}()))", deref, p, get)
+            } else {
+                format!("({}({}).{}().unwrap())", deref, p, get)
+            };
         }
         if let Some((_, c)) = class {
             let suffix = if mutable { "_mut" } else { "" };
@@ -96,11 +102,12 @@ impl<'a> Codegen<'a> {
                 let is_dyn = !is_self_base
                     && matches!(&vt, Type::Class(cn) if self.typed.dyn_classes.contains(cn));
                 let base = self.emit_place(value, ctx);
-                if is_dyn {
+                let p = if is_dyn {
                     format!("(*({}).__rat_get_{}())", base, name)
                 } else {
                     format!("{}.{}", base, escape_rust_ident(name))
-                }
+                };
+                self.narrowed_place(expr, p, false)
             }
             ExprKind::Index { value, index } => {
                 let vt = self
@@ -221,10 +228,15 @@ impl<'a> Codegen<'a> {
                     }
                     _ => format!("(*({}))", self.emit_mut_ref(value, ctx)),
                 };
-                if is_dyn {
+                let field = if is_dyn {
                     format!("({}).__rat_get_{}_mut()", base, name)
                 } else {
                     format!("&mut {}.{}", base, escape_rust_ident(name))
+                };
+                if self.is_narrowed(expr) {
+                    format!("&mut {}", self.narrowed_place(expr, format!("(*{})", field), true))
+                } else {
+                    field
                 }
             }
             ExprKind::Index { value, index } => {
@@ -459,16 +471,21 @@ impl<'a> Codegen<'a> {
         matches!(**d, Type::Param(_)) && matches!(**a, Type::Class(_) | Type::GenericClass(_, _))
     }
 
+    /// The type of the field `expr` as its generic class declares it.
+    fn declared_field(&self, expr: &Expr) -> Option<&Type> {
+        let ExprKind::Attr { value, name } = &expr.kind else {
+            return None;
+        };
+        let Some(Type::GenericClass(c, _)) = self.typed.node_types.get(&value.id) else {
+            return None;
+        };
+        self.typed.classes.get(c)?.fields.iter().find(|f| f.name == *name).map(|f| &f.ty)
+    }
+
     /// Does `expr` get an unboxed option out of generic code?
-    fn gives_unboxed(&self, expr: &Expr) -> bool {
+    pub fn gives_unboxed(&self, expr: &Expr) -> bool {
         let declared = match &expr.kind {
-            ExprKind::Attr { value, name } => {
-                let Type::GenericClass(c, _) = self.node_type(value) else {
-                    return false;
-                };
-                let fields = self.typed.classes.get(&c).map(|c| c.fields.iter());
-                fields.and_then(|mut fs| fs.find(|f| f.name == *name)).map(|f| &f.ty)
-            }
+            ExprKind::Attr { .. } => self.declared_field(expr),
             ExprKind::Await(call) if matches!(call.kind, ExprKind::Call { .. }) => {
                 self.declared_return(call)
             }
@@ -647,6 +664,17 @@ impl<'a> Codegen<'a> {
                         escape_rust_type_name(enum_name),
                         escape_rust_ident(variant)
                     );
+                }
+                if self.taken == Some(expr.id) {
+                    let place = self.emit_mut_place_with_temps(expr, ctx, &mut Vec::new());
+                    let v = format!("std::mem::take(&mut {})", place);
+                    return match (self.typed.narrowed.contains(&expr.id), &ty) {
+                        (false, _) => v,
+                        (true, Type::Class(_) | Type::GenericClass(_, _)) => {
+                            format!("(*rat_not_none({}))", v)
+                        }
+                        (true, _) => format!("rat_not_none({})", v),
+                    };
                 }
                 let p = self.emit_place(expr, ctx);
                 if !ty.is_copy() {
@@ -2436,6 +2464,15 @@ impl<'a> Codegen<'a> {
             format!("{{ {}{} }}", pre, body)
         } else {
             body
+        }
+    }
+
+    /// The type of a variable or field, as if nothing was known about whether it is None.
+    pub fn declared_type(&self, expr: &Expr) -> Type {
+        let ty = self.node_type(expr);
+        match self.typed.narrowed.contains(&expr.id) {
+            true => Type::Optional(Box::new(ty)),
+            false => ty,
         }
     }
 

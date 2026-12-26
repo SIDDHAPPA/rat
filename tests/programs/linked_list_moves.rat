@@ -1,0 +1,76 @@
+# Replacing `head` with a list that contains it must keep every node.
+class Node:
+    val: int
+    next: Node | None = None
+
+
+class Queue:
+    head: Node | None = None
+    spare: Node | None = None
+    size: int = 0
+
+    def push(self, v: int):
+        self.head = Node(v, self.head)
+        self.size += 1
+
+    def push_size(self):
+        self.head = Node(self.size, next=self.head)
+
+    def drop_first(self):
+        if self.head is not None:
+            self.head = self.head.next
+
+    def drop_two(self):
+        if self.head is not None and self.head.next is not None:
+            self.head = self.head.next.next
+
+    def push_failing(self, v: int, by: int):
+        self.head = Node(v // by, self.head)
+
+    def reverse(self):
+        done: Node | None = None
+        cur = self.head
+        while cur is not None:
+            rest = cur.next
+            cur.next = done
+            done = cur
+            cur = rest
+        self.head = done
+
+    def values(self) -> list[int]:
+        out: list[int] = []
+        cur = self.head
+        while cur is not None:
+            out.append(cur.val)
+            cur = cur.next
+        return out
+
+
+q = Queue()
+for i in range(6):
+    q.push(i)
+q.push_size()
+print(q.values())
+q.drop_first()
+print(q.values())
+q.drop_two()
+print(q.values())
+q.reverse()
+print(q.values())
+try:
+    q.push_failing(1, 0)
+except ZeroDivisionError as e:
+    print(e, q.values())
+q.spare = q.head
+q.drop_first()
+print(q.values(), q.spare is not None and q.spare.val == 0)
+
+head: Node | None = None
+for i in range(3):
+    head = Node(i, head)
+print(head)
+
+big = Queue()
+for i in range(200000):
+    big.push(i)
+print(len(big.values()), big.values()[0])

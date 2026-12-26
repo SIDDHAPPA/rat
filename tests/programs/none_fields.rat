@@ -1,0 +1,201 @@
+# Checks on fields such as `self.left` work like checks on variables.
+class Tree:
+    val: int
+    left: Tree | None = None
+    right: Tree | None = None
+
+    def insert(self, v: int):
+        if v < self.val:
+            if self.left is None:
+                self.left = Tree(v)
+            else:
+                self.left.insert(v)
+        elif self.right is not None:
+            self.right.insert(v)
+        else:
+            self.right = Tree(v)
+
+    def total(self) -> int:
+        t = self.val
+        if self.left is not None:
+            t += self.left.total()
+        if self.right is not None:
+            t += self.right.total()
+        return t
+
+    def depth(self) -> int:
+        a = self.left.depth() if self.left is not None else 0
+        b = 0 if self.right is None else self.right.depth()
+        return max(a, b) + 1
+
+    def items(self, out: list[int]):
+        if self.left is not None:
+            self.left.items(out)
+        out.append(self.val)
+        if self.right is not None:
+            self.right.items(out)
+
+
+class Node:
+    val: int
+    next: Node | None = None
+
+    def push(self, v: int):
+        if self.next is None:
+            self.next = Node(v)
+            return
+        self.next.push(v)
+
+
+class Stack:
+    head: Node | None = None
+    size: int = 0
+    note: str | None = None
+    best: int | None = None
+    log: list[str] | None = None
+
+    def push(self, v: int):
+        self.head = Node(v, self.head)
+        self.size += 1
+        if self.best is None or v > self.best:
+            self.best = v
+
+    def pop(self) -> int:
+        if self.head is None:
+            raise IndexError("empty stack")
+        v = self.head.val
+        self.head = self.head.next
+        self.size -= 1
+        return v
+
+    def count(self) -> int:
+        return self.size
+
+    def second(self) -> int | None:
+        if self.head is not None and self.head.next is not None:
+            self.count()
+            return self.head.next.val
+        return None
+
+    def describe(self) -> str:
+        if self.note is None:
+            self.note = "stack"
+        self.note += "!"
+        if self.log is None:
+            self.log = []
+        self.log.append(self.note)
+        if self.best is not None:
+            self.best += 100
+            self.best = self.best * 2
+        return f"{self.note.upper()} {len(self.log)} {self.best}"
+
+    def sum(self) -> int:
+        total = 0
+        cur = self.head
+        while cur is not None:
+            total += cur.val
+            cur = cur.next
+        return total
+
+    def tail_values(self) -> list[int]:
+        out: list[int] = []
+        if self.head is not None:
+            # `cur` starts as a node, but may become None.
+            cur = self.head
+            while cur is not None:
+                out.append(cur.val)
+                cur = cur.next
+        return out
+
+
+t = Tree(50)
+for v in [30, 70, 20, 40, 60, 80, 10]:
+    t.insert(v)
+out: list[int] = []
+t.items(out)
+print(t.total(), t.depth(), out)
+if t.left is not None and t.left.left is not None:
+    t.left.left.val = 21
+    print(t.left.left.val, t.left.val)
+if t.right is not None:
+    t.right.left = None
+    print(t.right.depth(), t.right.left is None)
+
+n = Node(1)
+for i in range(2, 6):
+    n.push(i)
+print(n)
+
+s = Stack()
+for v in [3, 9, 4]:
+    s.push(v)
+print(s.second(), s.count(), s.sum(), s.tail_values())
+print(s.describe())
+print(s.describe())
+print(s.pop(), s.pop(), s.pop(), s.second())
+try:
+    s.pop()
+except IndexError as e:
+    print("error:", e)
+
+
+# Walking a list doesn't change it.
+def last(node: Node | None) -> int:
+    v = 0
+    while node is not None:
+        v = node.val
+        node = node.next
+    return v
+
+
+print(last(n), last(n), n.next is not None and n.next.val == 2)
+
+
+# The same with subclasses and generic classes.
+class Shape:
+    name: str
+    inner: Shape | None = None
+
+    def rename(self, s: str):
+        self.name = s
+        if self.inner is not None:
+            self.inner.rename(s + "'")
+
+
+class Round(Shape):
+    r: float = 1.0
+
+
+big: Shape = Round("a", Round("b", Shape("c")))
+big.rename("x")
+if big.inner is not None:
+    big.inner.name += "!"
+    print(big.name, big.inner.name, big.inner.inner is not None)
+
+
+class Cell[T]:
+    value: T | None = None
+    more: Cell[T] | None = None
+
+    def put(self, v: T):
+        if self.value is None:
+            self.value = v
+        elif self.more is None:
+            self.more = Cell(v)
+        else:
+            self.more.put(v)
+
+    def first(self, other: T) -> T:
+        if self.value is not None:
+            return self.value
+        return other
+
+
+c: Cell[int] = Cell()
+for i in range(3):
+    c.put(i)
+print(c.first(9), c.more is not None and c.more.first(9) == 1)
+d: Cell[Node] = Cell(Node(7))
+if d.value is not None:
+    d.value.val += 1
+    print(d.value.val, d.first(n).val)

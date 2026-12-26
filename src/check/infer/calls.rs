@@ -1,0 +1,1148 @@
+//! Checking calls of functions, constructors and methods.
+
+use super::*;
+
+impl<'a> Checker<'a> {
+    pub(super) fn check_call(
+        &mut self,
+        call_id: NodeId,
+        callee: &Expr,
+        args: &[CallArg],
+        span: Span,
+    ) -> Type {
+        let errors_before = self.diags.len();
+        let needed = self.needed_fields(callee);
+        let ty = self.check_call_kind(call_id, callee, args, span);
+        if let Some((path, _)) = needed.iter().find(|f| !self.cur_narrowed.contains(f)) {
+            self.diags.push(
+                Diagnostic::new(
+                    format!("an argument of this call may change `{}` to None", path),
+                    span,
+                )
+                .with_help("store the argument in a variable before the `is not None` check"),
+            );
+        }
+        self.lose_facts_in_call(callee, args);
+        if let [CallArg { value, .. }] = args {
+            if matches!(value.kind, ExprKind::Generator { .. }) {
+                let reads_items = match self.typed.call_info.get(&call_id).map(|c| &c.kind) {
+                    Some(CallKind::Builtin(f)) => matches!(
+                        f.as_str(),
+                        "sum" | "min" | "max" | "sorted" | "list" | "set" | "any" | "all"
+                    ),
+                    Some(CallKind::BuiltinMethod { method }) => {
+                        matches!(method.as_str(), "join" | "extend")
+                    }
+                    _ => false,
+                };
+                if !reads_items && self.diags.len() == errors_before {
+                    self.diags.push(
+                        Diagnostic::new("a generator isn't supported here", value.span)
+                            .with_help("make it a list: put `[` and `]` around it"),
+                    );
+                }
+            }
+        }
+        let positional_only = match self.typed.call_info.get(&call_id).map(|c| &c.kind) {
+            Some(CallKind::Builtin(f)) => {
+                matches!(f.as_str(), "map" | "filter" | "gather" | "sleep_ms")
+            }
+            Some(
+                CallKind::IsInstance { .. }
+                | CallKind::MutexNew
+                | CallKind::MutexSet
+                | CallKind::MathFn(_)
+                | CallKind::FileMethod(_)
+                | CallKind::OsFn(_)
+                | CallKind::SysFn(_),
+            ) => true,
+            _ => false,
+        };
+        if positional_only && self.diags.len() == errors_before {
+            let name = match &callee.kind {
+                ExprKind::Name(n) | ExprKind::Attr { name: n, .. } => n.clone(),
+                _ => "this function".to_string(),
+            };
+            if let Some((kw, a)) = args.iter().find_map(|a| Some((a.name.clone()?, a))) {
+                self.push_no_keyword(&name, &kw, a.span);
+            }
+        }
+        ty
+    }
+
+    pub(super) fn check_call_kind(
+        &mut self,
+        call_id: NodeId,
+        callee: &Expr,
+        args: &[CallArg],
+        span: Span,
+    ) -> Type {
+        // Method call, math.fn call, or Enum.Variant(...) constructor call
+        if let ExprKind::Attr { value, name } = &callee.kind {
+            if let ExprKind::Name(obj_name) = &value.kind {
+                if self.typed.imports.math_alias.as_deref() == Some(obj_name.as_str()) {
+                    return self.check_math_call(call_id, name, args, span);
+                }
+                if self.is_os(obj_name) {
+                    return self.check_os_call(call_id, name, args, span);
+                }
+                if self.typed.imports.sys_alias.as_deref() == Some(obj_name.as_str()) {
+                    return self.check_sys_call(call_id, name, args, span);
+                }
+                if self.lookup_declared(obj_name).is_none() {
+                    if let Some(ei) = self.typed.enums.get(obj_name).cloned() {
+                        return self.check_enum_variant_call(call_id, &ei, None, name, args, span);
+                    }
+                }
+            } else if matches!(&value.kind, ExprKind::Attr { value: v, name: n }
+                if n == "path" && matches!(&v.kind, ExprKind::Name(os) if self.is_os(os)))
+            {
+                if name == "exists" {
+                    return self.check_os_call(call_id, name, args, span);
+                }
+                self.diags.push(
+                    Diagnostic::new(format!("`os.path` has no function `{}`", name), span)
+                        .with_help("supported os.path functions: exists"),
+                );
+                return Type::Unknown;
+            } else if let ExprKind::Index { value: ev, index } = &value.kind {
+                if let ExprKind::Name(ename) = &ev.kind {
+                    if self.lookup_declared(ename).is_none() {
+                        if let Some(ei) = self.typed.enums.get(ename).cloned() {
+                            let raw: Vec<&Expr> = match &index.kind {
+                                ExprKind::Tuple(elts) => elts.iter().collect(),
+                                _ => vec![index.as_ref()],
+                            };
+                            let targs: Vec<Type> =
+                                raw.iter().map(|a| self.expr_to_type(a)).collect();
+                            return self.check_enum_variant_call(
+                                call_id,
+                                &ei,
+                                Some(targs),
+                                name,
+                                args,
+                                span,
+                            );
+                        }
+                    }
+                }
+            }
+            if let (ExprKind::Str(template), "format") = (&value.kind, name.as_str()) {
+                self.check_expr(value, None, false);
+                return self.check_format_call(call_id, template, value.span, args);
+            }
+            let recv_ty = self.check_expr(value, None, false);
+            let rr = self.store.deep_resolve(&recv_ty);
+            match rr {
+                Type::Class(cn) | Type::GenericClass(cn, _)
+                    if self.is_callable_field(&cn, name) =>
+                {
+                    let ct = self.check_expr(callee, None, false);
+                    let rc = self.store.deep_resolve(&ct);
+                    return self.check_callable_value_call(call_id, callee, rc, args, span);
+                }
+                Type::Class(cn) => {
+                    return self.check_class_method_call(call_id, &cn, None, name, args, span);
+                }
+                Type::GenericClass(cn, targs) => {
+                    return self.check_class_method_call(
+                        call_id,
+                        &cn,
+                        Some(&targs),
+                        name,
+                        args,
+                        span,
+                    );
+                }
+                Type::Enum(en, targs) => {
+                    return self.check_enum_method_call(call_id, &en, &targs, name, args, span);
+                }
+                Type::Protocol(pname) => {
+                    return self.check_protocol_method_call(call_id, &pname, name, args, span);
+                }
+                Type::Param(tp) => {
+                    if let Some(pname) = self.cur_type_param_bounds.get(&tp).cloned() {
+                        return self.check_protocol_method_call(call_id, &pname, name, args, span);
+                    }
+                    self.diags.push(Diagnostic::new(
+                        format!("`{}` has no method `{}`", tp, name),
+                        callee.span,
+                    ));
+                    return Type::Unknown;
+                }
+                Type::List(_) | Type::Set(_) | Type::Str | Type::Dict(_, _) => {
+                    return self.check_builtin_method_call(call_id, &rr, name, args, span);
+                }
+                Type::File => {
+                    return self.check_file_method_call(call_id, name, args, span);
+                }
+                Type::Task(inner) => {
+                    if name == "join" {
+                        if !args.is_empty() {
+                            self.diags.push(Diagnostic::new("`join` takes no arguments", span));
+                        }
+                        self.typed.call_info.insert(
+                            call_id,
+                            CallInfo {
+                                kind: CallKind::TaskJoin,
+                                arg_map: Vec::new(),
+                            },
+                        );
+                        return *inner;
+                    }
+                    self.diags.push(Diagnostic::new(
+                        format!("`Task` has no method `{}` (use `join` or `await`)", name),
+                        callee.span,
+                    ));
+                    return Type::Unknown;
+                }
+                Type::Mutex(inner) => {
+                    if name == "get" {
+                        if !args.is_empty() {
+                            self.diags.push(Diagnostic::new("`get` takes no arguments", span));
+                        }
+                        self.typed.call_info.insert(
+                            call_id,
+                            CallInfo {
+                                kind: CallKind::MutexGet,
+                                arg_map: Vec::new(),
+                            },
+                        );
+                        return *inner;
+                    }
+                    if name == "set" {
+                        if args.len() != 1 {
+                            self.diags.push(Diagnostic::new("`set` expects 1 argument", span));
+                        } else {
+                            let vt = self.check_expr(&args[0].value, Some(&inner), false);
+                            self.check_assign_compat(&inner, &vt, &args[0].value, None);
+                        }
+                        self.typed.call_info.insert(
+                            call_id,
+                            CallInfo {
+                                kind: CallKind::MutexSet,
+                                arg_map: (0..args.len()).map(Some).collect(),
+                            },
+                        );
+                        return Type::None;
+                    }
+                    self.diags.push(Diagnostic::new(
+                        format!("`Mutex` has no method `{}` (supported: get, set)", name),
+                        callee.span,
+                    ));
+                    return Type::Unknown;
+                }
+                Type::Float | Type::Int => {
+                    // Convenience: support `.sqrt()`? Keep strict unless in math.
+                    self.diags.push(Diagnostic::new(
+                        format!("`{}` has no method `{}`", rr.display(), name),
+                        callee.span,
+                    ));
+                    return Type::Unknown;
+                }
+                Type::Unknown => return Type::Unknown,
+                Type::Optional(inner) => {
+                    let mut d = Diagnostic::new(
+                        format!("`{}` has no method `{}`", Type::Optional(inner).display(), name),
+                        callee.span,
+                    );
+                    if let Some(n) = field_path(value) {
+                        d = d.with_help(format!(
+                            "`{}` might be None; check `if {} is not None:` first",
+                            n, n
+                        ));
+                    }
+                    self.diags.push(d);
+                    return Type::Unknown;
+                }
+                other => {
+                    self.diags.push(Diagnostic::new(
+                        format!("`{}` has no method `{}`", other.display(), name),
+                        callee.span,
+                    ));
+                    return Type::Unknown;
+                }
+            }
+        }
+
+        // Explicit generic class instantiation: `Box[int](42)` or `Pair[int, str](1, "a")`.
+        if let ExprKind::Index { value, index } = &callee.kind {
+            if let ExprKind::Name(cname) = &value.kind {
+                if let Some(ci) = self.typed.classes.get(cname).cloned() {
+                    if !ci.type_params.is_empty() {
+                        let raw_args: Vec<&Expr> = match &index.kind {
+                            ExprKind::Tuple(elts) => elts.iter().collect(),
+                            _ => vec![index.as_ref()],
+                        };
+                        if raw_args.len() != ci.type_params.len() {
+                            self.diags.push(Diagnostic::new(
+                                format!(
+                                    "`{}` expects {} type argument(s), got {}",
+                                    cname,
+                                    ci.type_params.len(),
+                                    raw_args.len()
+                                ),
+                                callee.span,
+                            ));
+                            return Type::Unknown;
+                        }
+                        let mut explicit_tys = Vec::new();
+                        for ra in raw_args {
+                            explicit_tys.push(self.expr_to_type(ra));
+                        }
+                        return self.check_class_constructor(
+                            call_id,
+                            &ci,
+                            Some(explicit_tys),
+                            args,
+                            span,
+                        );
+                    }
+                }
+            }
+        }
+
+        // Direct call by name (or calling a local/param Callable value or arbitrary Fn expression)
+        let name = match &callee.kind {
+            ExprKind::Name(n) => {
+                if self.lookup_declared(n).is_some() {
+                    let ct = self.check_expr(callee, None, false);
+                    let rd = self.store.deep_resolve(&ct);
+                    return self.check_callable_value_call(call_id, callee, rd, args, span);
+                }
+                n.clone()
+            }
+            _ => {
+                let ct = self.check_expr(callee, None, false);
+                let rc = self.store.deep_resolve(&ct);
+                return self.check_callable_value_call(call_id, callee, rc, args, span);
+            }
+        };
+        let name = &name;
+
+        // 1. `from math|os|sys import fn`
+        if let Some(math_name) = self.typed.imports.math_from.get(name).cloned() {
+            return self.check_math_call(call_id, &math_name, args, span);
+        }
+        if let Some(os_name) = self.typed.imports.os_from.get(name).cloned() {
+            return self.check_os_call(call_id, &os_name, args, span);
+        }
+        if let Some(sys_name) = self.typed.imports.sys_from.get(name).cloned() {
+            return self.check_sys_call(call_id, &sys_name, args, span);
+        }
+
+        // 2. User function
+        if self.typed.func_sigs.contains_key(name) {
+            self.ensure_checked(name, span);
+            let sig = self.typed.func_sigs.get(name).unwrap().clone();
+            if sig.type_params.is_empty() {
+                let arg_map = self.match_args(&sig.name, &sig.params, args, span);
+                let kind = if let Some(rp) = &sig.extern_rust_path {
+                    CallKind::ExternFn {
+                        rust_path: rp.clone(),
+                    }
+                } else {
+                    CallKind::UserFn(name.clone())
+                };
+                self.typed.call_info.insert(
+                    call_id,
+                    CallInfo { kind, arg_map },
+                );
+                let ret_ty = self.store.deep_resolve(&sig.ret);
+                return if sig.is_async {
+                    Type::Task(Box::new(ret_ty))
+                } else {
+                    ret_ty
+                };
+            } else {
+                let mut subst: HashMap<String, Type> = HashMap::new();
+                for tp in &sig.type_params {
+                    subst.insert(tp.name.clone(), self.store.fresh_var());
+                }
+                let inst_params: Vec<ParamInfo> = sig
+                    .params
+                    .iter()
+                    .map(|p| ParamInfo {
+                        name: p.name.clone(),
+                        ty: subst_type_params(&p.ty, &subst),
+                        default: p.default.clone(),
+                    })
+                    .collect();
+                let inst_ret = subst_type_params(&sig.ret, &subst);
+                let arg_map = self.match_args(&sig.name, &inst_params, args, span);
+                self.check_type_param_bounds(&sig.type_params, &subst, span);
+                self.typed.call_info.insert(
+                    call_id,
+                    CallInfo {
+                        kind: CallKind::UserFn(name.clone()),
+                        arg_map,
+                    },
+                );
+                let ret_ty = self.store.deep_resolve(&inst_ret);
+                return if sig.is_async {
+                    Type::Task(Box::new(ret_ty))
+                } else {
+                    ret_ty
+                };
+            }
+        }
+
+        // 3. Class constructor
+        if let Some(ci) = self.typed.classes.get(name).cloned() {
+            return self.check_class_constructor(call_id, &ci, None, args, span);
+        }
+
+        // 4. Builtin function
+        if name == "isinstance" {
+            if args.len() != 2 {
+                self.diags.push(Diagnostic::new(
+                    "`isinstance` expects 2 arguments (value, ClassName)",
+                    span,
+                ));
+                return Type::Bool;
+            }
+            let _ = self.check_expr(&args[0].value, None, false);
+            let cls_name = match &args[1].value.kind {
+                ExprKind::Name(n) => Some(n.clone()),
+                _ => None,
+            };
+            match cls_name {
+                Some(cn)
+                    if self.typed.classes.contains_key(&cn)
+                        || self.typed.enums.contains_key(&cn)
+                        || self.typed.protocols.contains_key(&cn) =>
+                {
+                    self.typed.call_info.insert(
+                        call_id,
+                        CallInfo {
+                            kind: CallKind::IsInstance { target_class: cn },
+                            arg_map: vec![Some(0)],
+                        },
+                    );
+                }
+                Some(cn) => {
+                    self.diags.push(Diagnostic::new(
+                        format!("unknown class or protocol `{}`", cn),
+                        args[1].span,
+                    ));
+                }
+                None => {
+                    self.diags.push(Diagnostic::new(
+                        "`isinstance` second argument must be a class or protocol name",
+                        args[1].span,
+                    ));
+                }
+            }
+            return Type::Bool;
+        }
+        if name == "spawn" {
+            if args.is_empty() {
+                self.diags.push(Diagnostic::new(
+                    "`spawn` expects a function name followed by its arguments",
+                    span,
+                ));
+                return Type::Unknown;
+            }
+            let ExprKind::Name(target_fn) = &args[0].value.kind else {
+                self.diags.push(Diagnostic::new(
+                    "`spawn` first argument must be a function name",
+                    args[0].span,
+                ));
+                return Type::Unknown;
+            };
+            let target_fn = target_fn.clone();
+            if !self.typed.func_sigs.contains_key(&target_fn) {
+                self.diags.push(Diagnostic::new(
+                    format!("unknown function `{}`", target_fn),
+                    args[0].span,
+                ));
+                return Type::Unknown;
+            }
+            self.ensure_checked(&target_fn, args[0].span);
+            let sig = self.typed.func_sigs.get(&target_fn).unwrap().clone();
+            if sig.is_async {
+                self.diags.push(Diagnostic::new(
+                    format!("`{}` is `async def`; call it directly or `await` it instead of `spawn`", target_fn),
+                    args[0].span,
+                ));
+                return Type::Task(Box::new(self.store.deep_resolve(&sig.ret)));
+            }
+            let rest = &args[1..];
+            let arg_map = self.match_args(&target_fn, &sig.params, rest, span);
+            let shifted: Vec<Option<usize>> = arg_map.into_iter().map(|o| o.map(|i| i + 1)).collect();
+            self.typed.call_info.insert(
+                call_id,
+                CallInfo {
+                    kind: CallKind::Spawn(target_fn),
+                    arg_map: shifted,
+                },
+            );
+            return Type::Task(Box::new(self.store.deep_resolve(&sig.ret)));
+        }
+        if name == "Mutex" {
+            if args.len() != 1 {
+                self.diags.push(Diagnostic::new(
+                    "`Mutex` expects 1 initial value argument",
+                    span,
+                ));
+                return Type::Unknown;
+            }
+            let vt = self.check_expr(&args[0].value, None, false);
+            self.typed.call_info.insert(
+                call_id,
+                CallInfo {
+                    kind: CallKind::MutexNew,
+                    arg_map: vec![Some(0)],
+                },
+            );
+            return Type::Mutex(Box::new(self.store.deep_resolve(&vt)));
+        }
+        if name == "gather" {
+            if args.len() != 1 {
+                self.diags.push(Diagnostic::new(
+                    "`gather` expects 1 argument (a list of Tasks)",
+                    span,
+                ));
+                return Type::Unknown;
+            }
+            let lt = self.check_expr(&args[0].value, None, false);
+            let rlt = self.store.deep_resolve(&lt);
+            self.typed.call_info.insert(
+                call_id,
+                CallInfo {
+                    kind: CallKind::Builtin("gather".into()),
+                    arg_map: vec![Some(0)],
+                },
+            );
+            return match rlt {
+                Type::List(inner) => match *inner {
+                    Type::Task(t) => Type::List(t),
+                    other => {
+                        self.diags.push(Diagnostic::new(
+                            format!("`gather` expects `list[Task[T]]`, got `list[{}]`", other.display()),
+                            args[0].span,
+                        ));
+                        Type::Unknown
+                    }
+                },
+                Type::Unknown => Type::Unknown,
+                other => {
+                    self.diags.push(Diagnostic::new(
+                        format!("`gather` expects `list[Task[T]]`, got `{}`", other.display()),
+                        args[0].span,
+                    ));
+                    Type::Unknown
+                }
+            };
+        }
+        if name == "sleep_ms" {
+            if args.len() != 1 {
+                self.diags.push(Diagnostic::new("`sleep_ms` expects 1 argument", span));
+            } else {
+                let t = self.check_expr(&args[0].value, Some(&Type::Int), false);
+                self.check_assign_compat(&Type::Int, &t, &args[0].value, None);
+            }
+            self.typed.call_info.insert(
+                call_id,
+                CallInfo {
+                    kind: CallKind::Builtin("sleep_ms".into()),
+                    arg_map: (0..args.len()).map(Some).collect(),
+                },
+            );
+            return Type::None;
+        }
+        if name == "map" {
+            if args.len() != 2 {
+                self.diags.push(Diagnostic::new(
+                    "`map` expects 2 arguments: `map(fn, iterable)`",
+                    span,
+                ));
+                return Type::Unknown;
+            }
+            let iter_ty = self.check_expr(&args[1].value, None, false);
+            let ri = self.store.deep_resolve(&iter_ty);
+            let Some(item_ty) = ri.iter_item_type() else {
+                if ri != Type::Unknown {
+                    self.diags.push(Diagnostic::new(
+                        format!("`{}` is not iterable", ri.display()),
+                        args[1].span,
+                    ));
+                }
+                return Type::Unknown;
+            };
+            let ret_var = self.store.fresh_var();
+            let hint = Type::Fn(vec![item_ty], Box::new(ret_var.clone()));
+            let ft = self.check_expr(&args[0].value, Some(&hint), false);
+            if let Err((a, b)) = self.compat(&hint, &ft) {
+                self.diags.push(Diagnostic::new(
+                    format!(
+                        "`map` expected `{}`, got `{}`",
+                        self.store.deep_resolve(&a).display(),
+                        self.store.deep_resolve(&b).display()
+                    ),
+                    args[0].span,
+                ));
+            }
+            self.typed.call_info.insert(
+                call_id,
+                CallInfo {
+                    kind: CallKind::Builtin("map".into()),
+                    arg_map: vec![Some(0), Some(1)],
+                },
+            );
+            return Type::List(Box::new(self.store.deep_resolve(&ret_var)));
+        }
+        if name == "filter" {
+            if args.len() != 2 {
+                self.diags.push(Diagnostic::new(
+                    "`filter` expects 2 arguments: `filter(pred, iterable)`",
+                    span,
+                ));
+                return Type::Unknown;
+            }
+            let iter_ty = self.check_expr(&args[1].value, None, false);
+            let ri = self.store.deep_resolve(&iter_ty);
+            let Some(item_ty) = ri.iter_item_type() else {
+                if ri != Type::Unknown {
+                    self.diags.push(Diagnostic::new(
+                        format!("`{}` is not iterable", ri.display()),
+                        args[1].span,
+                    ));
+                }
+                return Type::Unknown;
+            };
+            let hint = Type::Fn(vec![item_ty.clone()], Box::new(Type::Bool));
+            let ft = self.check_expr(&args[0].value, Some(&hint), false);
+            if let Err((a, b)) = self.compat(&hint, &ft) {
+                self.diags.push(Diagnostic::new(
+                    format!(
+                        "`filter` expected `{}`, got `{}`",
+                        self.store.deep_resolve(&a).display(),
+                        self.store.deep_resolve(&b).display()
+                    ),
+                    args[0].span,
+                ));
+            }
+            self.typed.call_info.insert(
+                call_id,
+                CallInfo {
+                    kind: CallKind::Builtin("filter".into()),
+                    arg_map: vec![Some(0), Some(1)],
+                },
+            );
+            return Type::List(Box::new(item_ty));
+        }
+        if BUILTIN_NAMES.contains(&name.as_str()) {
+            return self.check_builtin_call(call_id, name, args, span);
+        }
+
+        let mut cands: Vec<&str> = Vec::new();
+        cands.extend(BUILTIN_NAMES.iter().copied());
+        cands.extend(self.typed.func_sigs.keys().map(|s| s.as_str()).filter(|k| !k.contains("::")));
+        cands.extend(self.typed.classes.keys().map(|s| s.as_str()));
+        let mut d = Diagnostic::new(
+            format!("unknown function `{}`", unmangle_display(name)),
+            callee.span,
+        );
+        if let Some(s) = find_similar(name, cands) {
+            d = d.with_help(format!("did you mean `{}`?", s));
+        } else {
+            d = d.with_help(format!("supported builtins: {}", BUILTIN_NAMES.join(", ")));
+        }
+        self.diags.push(d);
+        Type::Unknown
+    }
+
+    pub(super) fn match_args(
+        &mut self,
+        fn_name: &str,
+        params: &[ParamInfo],
+        args: &[CallArg],
+        span: Span,
+    ) -> Vec<Option<usize>> {
+        let mut map: Vec<Option<usize>> = vec![None; params.len()];
+        let mut pos_idx = 0usize;
+        let mut saw_kw = false;
+
+        for (ai, arg) in args.iter().enumerate() {
+            if let Some(kw) = &arg.name {
+                saw_kw = true;
+                if let Some(pi) = params.iter().position(|p| p.name == *kw) {
+                    if map[pi].is_some() {
+                        self.diags.push(Diagnostic::new(
+                            format!("duplicate argument `{}` for `{}`", kw, fn_name),
+                            arg.span,
+                        ));
+                    } else {
+                        map[pi] = Some(ai);
+                    }
+                } else {
+                    self.diags.push(Diagnostic::new(
+                        format!("`{}` has no parameter named `{}`", fn_name, kw),
+                        arg.span,
+                    ));
+                }
+            } else {
+                if saw_kw {
+                    self.diags.push(Diagnostic::new(
+                        "positional argument cannot follow keyword argument",
+                        arg.span,
+                    ));
+                    continue;
+                }
+                if pos_idx >= params.len() {
+                    self.diags.push(Diagnostic::new(
+                        format!(
+                            "`{}` expects at most {} argument(s), got {}",
+                            fn_name,
+                            params.len(),
+                            args.len()
+                        ),
+                        arg.span,
+                    ));
+                    continue;
+                }
+                map[pos_idx] = Some(ai);
+                pos_idx += 1;
+            }
+        }
+
+        for (pi, p) in params.iter().enumerate() {
+            if map[pi].is_none() && p.default.is_none() {
+                self.diags.push(Diagnostic::new(
+                    format!("missing required argument `{}` for `{}`", p.name, fn_name),
+                    span,
+                ));
+            }
+        }
+
+        let given: Vec<(&Type, &Expr)> = params
+            .iter()
+            .zip(&map)
+            .filter_map(|(p, ai)| Some((&p.ty, &args[(*ai)?].value)))
+            .collect();
+        // In `put(B(), xs)` with a `list[A]`, `T` has to come from `xs`. So if the arguments
+        // don't fit in the order of the parameters, try plain `T` values last.
+        let is_open = |t: &Type| matches!(self.store.deep_resolve(t), Type::Var(_));
+        let (plain, mut last): (Vec<_>, Vec<_>) =
+            given.iter().copied().partition(|(t, _)| !is_open(t));
+        let start = (!plain.is_empty() && !last.is_empty()).then(|| self.clone());
+        let errors = self.diags.len();
+        self.check_args(&given);
+        if let Some(start) = start.filter(|_| self.diags.len() > errors) {
+            let mut reordered = plain;
+            reordered.append(&mut last);
+            let first_try = std::mem::replace(self, start);
+            self.check_args(&reordered);
+            if self.diags.len() > errors {
+                *self = first_try;
+            }
+        }
+
+        map
+    }
+
+    pub(super) fn check_args(&mut self, given: &[(&Type, &Expr)]) {
+        for (want, arg) in given {
+            let got = self.check_expr(arg, Some(want), false);
+            self.check_assign_compat(want, &got, arg, None);
+            self.typed.arg_types.insert(arg.id, (*want).clone());
+        }
+    }
+
+    pub(super) fn check_math_call(
+        &mut self,
+        call_id: NodeId,
+        name: &str,
+        args: &[CallArg],
+        span: Span,
+    ) -> Type {
+        let expected_arity = if name == "pow" { 2 } else { 1 };
+        if !MATH_FUNCTIONS.contains(&name) {
+            self.diags.push(Diagnostic::new(
+                format!(
+                    "unknown math function `{}` (supported: {})",
+                    name,
+                    MATH_FUNCTIONS.join(", ")
+                ),
+                span,
+            ));
+            return Type::Unknown;
+        }
+        if args.len() != expected_arity {
+            self.diags.push(Diagnostic::new(
+                format!(
+                    "`math.{}` expects {} argument(s), got {}",
+                    name,
+                    expected_arity,
+                    args.len()
+                ),
+                span,
+            ));
+        }
+        for a in args {
+            let t = self.check_expr(&a.value, Some(&Type::Float), false);
+            let rt = self.store.deep_resolve(&t);
+            if !rt.is_numeric() && rt != Type::Unknown {
+                self.diags.push(Diagnostic::new(
+                    format!("`math.{}` expects a number, got `{}`", name, rt.display()),
+                    a.span,
+                ));
+            }
+        }
+        self.typed.call_info.insert(
+            call_id,
+            CallInfo {
+                kind: CallKind::MathFn(name.to_string()),
+                arg_map: (0..args.len()).map(Some).collect(),
+            },
+        );
+        if matches!(name, "floor" | "ceil") {
+            Type::Int
+        } else {
+            Type::Float
+        }
+    }
+
+    pub(super) fn check_class_constructor(
+        &mut self,
+        call_id: NodeId,
+        ci: &ClassInfo,
+        explicit_targs: Option<Vec<Type>>,
+        args: &[CallArg],
+        span: Span,
+    ) -> Type {
+        let name = &ci.name;
+        let mut subst: HashMap<String, Type> = HashMap::new();
+        let class_targs: Vec<Type> = if ci.type_params.is_empty() {
+            Vec::new()
+        } else if let Some(ets) = explicit_targs {
+            for (tp, t) in ci.type_params.iter().zip(ets.iter()) {
+                subst.insert(tp.name.clone(), t.clone());
+            }
+            ets
+        } else {
+            let mut vars = Vec::new();
+            for tp in &ci.type_params {
+                let v = self.store.fresh_var();
+                subst.insert(tp.name.clone(), v.clone());
+                vars.push(v);
+            }
+            vars
+        };
+
+        if ci.has_init {
+            let key = format!("{}::__init__", name);
+            self.ensure_checked(&key, span);
+            let sig = self.typed.func_sigs.get(&key).unwrap().clone();
+            let inst_params: Vec<ParamInfo> = if subst.is_empty() {
+                sig.params.clone()
+            } else {
+                sig.params
+                    .iter()
+                    .map(|p| ParamInfo {
+                        name: p.name.clone(),
+                        ty: subst_type_params(&p.ty, &subst),
+                        default: p.default.clone(),
+                    })
+                    .collect()
+            };
+            let arg_map = self.match_args(name, &inst_params, args, span);
+            self.typed.call_info.insert(
+                call_id,
+                CallInfo {
+                    kind: CallKind::ClassInit(name.clone()),
+                    arg_map,
+                },
+            );
+        } else {
+            let pseudo_params: Vec<ParamInfo> = ci
+                .fields
+                .iter()
+                .map(|f| ParamInfo {
+                    name: f.name.clone(),
+                    ty: if subst.is_empty() {
+                        f.ty.clone()
+                    } else {
+                        subst_type_params(&f.ty, &subst)
+                    },
+                    default: f.default.clone(),
+                })
+                .collect();
+            let arg_map = self.match_args(name, &pseudo_params, args, span);
+            self.typed.call_info.insert(
+                call_id,
+                CallInfo {
+                    kind: CallKind::ClassFieldInit(name.clone()),
+                    arg_map,
+                },
+            );
+        }
+
+        if !ci.type_params.is_empty() {
+            self.check_type_param_bounds(&ci.type_params, &subst, span);
+            let resolved: Vec<Type> = class_targs
+                .iter()
+                .map(|t| self.store.deep_resolve(t))
+                .collect();
+            Type::GenericClass(name.clone(), resolved)
+        } else {
+            Type::Class(name.clone())
+        }
+    }
+
+    /// Does the class have a field `name` holding a function (and no method of that name)?
+    pub(super) fn is_callable_field(&self, class_name: &str, name: &str) -> bool {
+        !self
+            .typed
+            .func_sigs
+            .contains_key(&format!("{}::{}", class_name, name))
+            && self.typed.classes.get(class_name).is_some_and(|c| {
+                c.fields
+                    .iter()
+                    .any(|f| f.name == name && matches!(f.ty, Type::Fn(_, _)))
+            })
+    }
+
+    pub(super) fn check_callable_value_call(
+        &mut self,
+        call_id: NodeId,
+        callee: &Expr,
+        callee_ty: Type,
+        args: &[CallArg],
+        span: Span,
+    ) -> Type {
+        let Type::Fn(ptys, rty) = callee_ty else {
+            if callee_ty != Type::Unknown {
+                self.diags.push(Diagnostic::new(
+                    format!("`{}` is not callable", callee_ty.display()),
+                    callee.span,
+                ));
+            }
+            return Type::Unknown;
+        };
+        if args.len() != ptys.len() {
+            self.diags.push(Diagnostic::new(
+                format!("expected {} argument(s), got {}", ptys.len(), args.len()),
+                span,
+            ));
+        }
+        let mut arg_map = Vec::with_capacity(ptys.len());
+        for (i, a) in args.iter().enumerate() {
+            if a.name.is_some() {
+                self.diags.push(Diagnostic::new(
+                    "keyword arguments aren't supported when calling a `Callable` value",
+                    a.span,
+                ));
+            }
+            let expected = ptys.get(i).cloned();
+            let got = self.check_expr(&a.value, expected.as_ref(), false);
+            if let Some(exp) = &expected {
+                self.check_assign_compat(exp, &got, &a.value, None);
+            }
+            arg_map.push(Some(i));
+        }
+        self.typed.call_info.insert(
+            call_id,
+            CallInfo {
+                kind: CallKind::CallableValue,
+                arg_map,
+            },
+        );
+        self.store.deep_resolve(&rty)
+    }
+
+    pub(super) fn expr_to_type(&mut self, expr: &Expr) -> Type {
+        match &expr.kind {
+            ExprKind::None => Type::None,
+            ExprKind::Name(n) => self.resolve_type_ann(&TypeAnn {
+                kind: TypeAnnKind::Named(n.clone()),
+                span: expr.span,
+            }),
+            ExprKind::Index { value, index } => {
+                if let ExprKind::Name(n) = &value.kind {
+                    let arg_exprs: Vec<&Expr> = match &index.kind {
+                        ExprKind::Tuple(es) => es.iter().collect(),
+                        _ => vec![index.as_ref()],
+                    };
+                    let mut anns = Vec::new();
+                    for ae in arg_exprs {
+                        let ty = self.expr_to_type(ae);
+                        // Wrap already-resolved type via a synthetic helper if simple.
+                        match ty {
+                            Type::Int => anns.push(TypeAnn {
+                                kind: TypeAnnKind::Named("int".into()),
+                                span: ae.span,
+                            }),
+                            Type::Float => anns.push(TypeAnn {
+                                kind: TypeAnnKind::Named("float".into()),
+                                span: ae.span,
+                            }),
+                            Type::Bool => anns.push(TypeAnn {
+                                kind: TypeAnnKind::Named("bool".into()),
+                                span: ae.span,
+                            }),
+                            Type::Str => anns.push(TypeAnn {
+                                kind: TypeAnnKind::Named("str".into()),
+                                span: ae.span,
+                            }),
+                            Type::None => anns.push(TypeAnn {
+                                kind: TypeAnnKind::None,
+                                span: ae.span,
+                            }),
+                            Type::Class(c) | Type::Protocol(c) | Type::Param(c) => {
+                                anns.push(TypeAnn {
+                                    kind: TypeAnnKind::Named(c),
+                                    span: ae.span,
+                                })
+                            }
+                            Type::Enum(e, args) if args.is_empty() => anns.push(TypeAnn {
+                                kind: TypeAnnKind::Named(e),
+                                span: ae.span,
+                            }),
+                            _ => {
+                                self.diags.push(Diagnostic::new(
+                                    "unsupported nested type expression in constructor",
+                                    ae.span,
+                                ));
+                                return Type::Unknown;
+                            }
+                        }
+                    }
+                    self.resolve_type_ann(&TypeAnn {
+                        kind: TypeAnnKind::Generic(n.clone(), anns),
+                        span: expr.span,
+                    })
+                } else {
+                    self.diags.push(Diagnostic::new(
+                        "expected type argument",
+                        expr.span,
+                    ));
+                    Type::Unknown
+                }
+            }
+            _ => {
+                self.diags.push(Diagnostic::new(
+                    "expected type argument",
+                    expr.span,
+                ));
+                Type::Unknown
+            }
+        }
+    }
+
+    pub(super) fn check_protocol_method_call(
+        &mut self,
+        call_id: NodeId,
+        pname: &str,
+        method: &str,
+        args: &[CallArg],
+        span: Span,
+    ) -> Type {
+        let Some(pinfo) = self.typed.protocols.get(pname).cloned() else {
+            return Type::Unknown;
+        };
+        let Some(pm) = pinfo.methods.iter().find(|m| m.name == method) else {
+            let methods: Vec<&str> = pinfo.methods.iter().map(|m| m.name.as_str()).collect();
+            let mut d = Diagnostic::new(
+                format!("protocol `{}` has no method `{}`", pname, method),
+                span,
+            );
+            if let Some(s) = find_similar(method, methods.iter().copied()) {
+                d = d.with_help(format!("did you mean `{}`?", s));
+            } else if !methods.is_empty() {
+                d = d.with_help(format!("methods on `{}`: {}", pname, methods.join(", ")));
+            }
+            self.diags.push(d);
+            return Type::Unknown;
+        };
+        let arg_map = self.match_args(method, &pm.params, args, span);
+        self.typed.call_info.insert(
+            call_id,
+            CallInfo {
+                kind: CallKind::ProtocolMethod {
+                    protocol: pname.to_string(),
+                    method: method.to_string(),
+                },
+                arg_map,
+            },
+        );
+        self.store.deep_resolve(&pm.ret)
+    }
+
+    pub(super) fn check_class_method_call(
+        &mut self,
+        call_id: NodeId,
+        class_name: &str,
+        class_targs: Option<&[Type]>,
+        method: &str,
+        args: &[CallArg],
+        span: Span,
+    ) -> Type {
+        let key = format!("{}::{}", class_name, method);
+        if !self.typed.func_sigs.contains_key(&key) {
+            let methods: Vec<String> = self
+                .typed
+                .classes
+                .get(class_name)
+                .map(|c| c.methods.clone())
+                .unwrap_or_default();
+            let mut d = Diagnostic::new(
+                format!("`{}` has no method `{}`", class_name, method),
+                span,
+            );
+            if let Some(s) = find_similar(method, methods.iter().map(|s| s.as_str())) {
+                d = d.with_help(format!("did you mean `{}`?", s));
+            } else if !methods.is_empty() {
+                d = d.with_help(format!("methods on `{}`: {}", class_name, methods.join(", ")));
+            }
+            self.diags.push(d);
+            return Type::Unknown;
+        }
+        self.ensure_checked(&key, span);
+        let sig = self.typed.func_sigs.get(&key).unwrap().clone();
+        let mut subst: HashMap<String, Type> = HashMap::new();
+        if let Some(targs) = class_targs {
+            if let Some(ci) = self.typed.classes.get(class_name) {
+                for (tp, t) in ci.type_params.iter().zip(targs.iter()) {
+                    subst.insert(tp.name.clone(), t.clone());
+                }
+            }
+        }
+        for tp in &sig.type_params {
+            subst.insert(tp.name.clone(), self.store.fresh_var());
+        }
+        let inst_params: Vec<ParamInfo> = if subst.is_empty() {
+            sig.params.clone()
+        } else {
+            sig.params
+                .iter()
+                .map(|p| ParamInfo {
+                    name: p.name.clone(),
+                    ty: subst_type_params(&p.ty, &subst),
+                    default: p.default.clone(),
+                })
+                .collect()
+        };
+        let inst_ret = if subst.is_empty() {
+            sig.ret.clone()
+        } else {
+            subst_type_params(&sig.ret, &subst)
+        };
+        let arg_map = self.match_args(method, &inst_params, args, span);
+        if !sig.type_params.is_empty() {
+            self.check_type_param_bounds(&sig.type_params, &subst, span);
+        }
+        self.typed.call_info.insert(
+            call_id,
+            CallInfo {
+                kind: CallKind::ClassMethod {
+                    class_name: class_name.to_string(),
+                    method: method.to_string(),
+                },
+                arg_map,
+            },
+        );
+        self.store.deep_resolve(&inst_ret)
+    }
+}

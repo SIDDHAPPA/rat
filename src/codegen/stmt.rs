@@ -1,4 +1,6 @@
 use crate::ast::*;
+use crate::check::changes::{field_path, is_inside};
+use crate::check::{AttrKind, CallKind, ParamMode};
 use crate::codegen::expr::{literal_index, tuple_position};
 use crate::codegen::{Codegen, FnCtx, Frame};
 use crate::types::{escape_rust_ident, escape_rust_type_name, Type};
@@ -424,7 +426,54 @@ impl<'a> Codegen<'a> {
         true
     }
 
+    /// In `cur = cur.next` and `self.head = Node(v, self.head)`, the old value of the target
+    /// isn't needed any more, so it can be taken instead of copied. Copying would make building
+    /// or walking a list take quadratic time. Gives the part of `value` to take.
+    fn part_to_take<'e>(&self, target: &Expr, value: &'e Expr, ctx: &FnCtx) -> Option<&'e Expr> {
+        let path = field_path(target)?;
+        let can_change = match &target.kind {
+            ExprKind::Name(n) => {
+                matches!(ctx.param_modes.get(n), None | Some(ParamMode::Owned))
+                    && !self.rebound_params.contains(n)
+            }
+            _ => !self.gives_unboxed(target),
+        };
+        if !can_change || !matches!(self.declared_type(target), Type::Optional(_)) {
+            return None;
+        }
+        let part = match &value.kind {
+            ExprKind::Attr { .. } => {
+                field_path(value).filter(|p| is_inside(p, &path))?;
+                (self.declared_type(value) == self.declared_type(target)).then_some(value)?
+            }
+            // Nothing else here can read the target or raise an exception once it is taken.
+            ExprKind::Call { args, .. } => {
+                let kind = &self.typed.call_info.get(&value.id)?.kind;
+                if !matches!(kind, CallKind::ClassFieldInit(_)) {
+                    return None;
+                }
+                let (same, others): (Vec<&Expr>, Vec<&Expr>) = args
+                    .iter()
+                    .map(|a| &a.value)
+                    .partition(|a| field_path(a).as_ref() == Some(&path));
+                let is_apart = |e: &&Expr| match field_path(e) {
+                    Some(p) => !is_inside(&p, &path) && !is_inside(&path, &p),
+                    None => is_literal(e),
+                };
+                if same.len() != 1 || !others.iter().all(is_apart) {
+                    return None;
+                }
+                same[0]
+            }
+            _ => return None,
+        };
+        let is_field = matches!(part.kind, ExprKind::Attr { .. })
+            && matches!(self.typed.attr_info.get(&part.id), Some(AttrKind::Field));
+        (is_field && !self.gives_unboxed(part)).then_some(part)
+    }
+
     fn emit_assign(&mut self, target: &Expr, value: &Expr, ctx: &FnCtx) {
+        self.taken = self.part_to_take(target, value, ctx).map(|e| e.id);
         match &target.kind {
             ExprKind::Name(n) => {
                 let expected = self.typed.node_types.get(&target.id);
@@ -617,10 +666,15 @@ impl<'a> Codegen<'a> {
                 let is_dyn = !is_self_base
                     && matches!(&vt, Type::Class(cn) if self.typed.dyn_classes.contains(cn));
                 let base = self.emit_mut_place_with_temps(value, ctx, temps);
-                if is_dyn {
+                let p = if is_dyn {
                     format!("(*({}).__rat_get_{}_mut())", base, name)
                 } else {
                     format!("{}.{}", base, escape_rust_ident(name))
+                };
+                if self.taken == Some(expr.id) {
+                    p
+                } else {
+                    self.narrowed_place(expr, p, true)
                 }
             }
             ExprKind::Index { value, index } => {
@@ -1040,5 +1094,17 @@ impl<'a> Codegen<'a> {
                 }
             }
         }
+    }
+}
+
+fn is_literal(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Str(_)
+        | ExprKind::Bool(_)
+        | ExprKind::None => true,
+        ExprKind::Unary { op: UnaryOp::Neg, expr } => is_literal(expr),
+        _ => false,
     }
 }

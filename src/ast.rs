@@ -428,6 +428,29 @@ pub fn is_name_main_guard(expr: &Expr) -> bool {
     false
 }
 
+impl Stmt {
+    /// The blocks nested directly in this statement.
+    pub fn blocks(&self) -> Vec<&[Stmt]> {
+        match &self.kind {
+            StmtKind::If { branches, else_body } => {
+                branches.iter().map(|(_, b)| b.as_slice()).chain(else_body.as_deref()).collect()
+            }
+            StmtKind::While { body, .. }
+            | StmtKind::For { body, .. }
+            | StmtKind::With { body, .. } => vec![body],
+            StmtKind::Try { body, handlers, else_body, finally_body } => {
+                std::iter::once(body.as_slice())
+                    .chain(handlers.iter().map(|h| h.body.as_slice()))
+                    .chain(else_body.as_deref())
+                    .chain(finally_body.as_deref())
+                    .collect()
+            }
+            StmtKind::Match { arms, .. } => arms.iter().map(|a| a.body.as_slice()).collect(),
+            _ => Vec::new(),
+        }
+    }
+}
+
 impl Expr {
     /// Direct sub-expressions, in evaluation order.
     pub fn children(&self) -> Vec<&Expr> {

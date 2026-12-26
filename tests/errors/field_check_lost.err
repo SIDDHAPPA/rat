@@ -1,0 +1,2 @@
+`self.next` might be None; check `if self.next is not None:` first
+19:19

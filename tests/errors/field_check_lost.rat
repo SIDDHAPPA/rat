@@ -1,0 +1,36 @@
+class Node:
+    val: int
+    next: Node | None = None
+
+    def clear(self):
+        self.next = None
+
+    def clear_twice(self):
+        self.clear()
+
+    def size(self) -> int:
+        return 1
+
+    def go(self):
+        if self.next is not None:
+            self.size()
+            print(self.next.val)
+            self.clear_twice()
+            print(self.next.val)
+
+
+def wipe(n: Node):
+    n.clear()
+
+
+n = Node(1, Node(2))
+if n.next is not None:
+    wipe(n)
+    print(n.next.val)
+if n.next is not None:
+    n = Node(3)
+    print(n.next.val)
+if n.next is not None:
+    for i in range(2):
+        print(n.next.val)
+        n.next = None

@@ -1,0 +1,333 @@
+mod builtin_calls;
+mod calls;
+mod decls;
+mod enums;
+mod exprs;
+mod facts;
+mod functions;
+mod helpers;
+mod operators;
+mod stmts;
+mod system;
+
+use crate::ast::*;
+use crate::check::builtins::*;
+use crate::check::changes::{field_path, is_inside, Changes};
+use crate::check::*;
+use crate::diagnostics::{find_similar, Diagnostic, Span};
+use helpers::*;
+use crate::types::{unmangle_display, Type, TypeStore};
+use std::collections::{HashMap, HashSet};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VisitState {
+    Unvisited,
+    Visiting,
+    Done,
+}
+
+/// How a loop starts: `while cond` or `for target in items`.
+#[derive(Clone, Copy)]
+enum LoopHead<'e> {
+    While(&'e Expr),
+    For(&'e ForTarget, &'e Type, Span),
+}
+
+/// What a condition says about a variable, or about a field such as `self.left`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Fact {
+    NotNone,
+    IsClass(String),
+}
+
+type Facts = HashSet<(String, Fact)>;
+
+/// What is known at each `break` and `continue` of a loop.
+#[derive(Clone, Default)]
+struct LoopEnds {
+    breaks: Vec<Facts>,
+    continues: Vec<Facts>,
+}
+
+/// What holds after any one of `ends`, or `None` if there are none.
+fn common_facts(ends: Vec<Facts>) -> Option<Facts> {
+    ends.into_iter().reduce(|a, b| a.intersection(&b).cloned().collect())
+}
+
+#[derive(Clone)]
+struct Checker<'a> {
+    program: &'a Program,
+    store: TypeStore,
+    typed: Typed,
+    fn_defs: HashMap<String, &'a FnDef>,
+    fn_state: HashMap<String, VisitState>,
+    lambda_spans: HashMap<NodeId, Span>,
+    diags: Vec<Diagnostic>,
+    // Current function context
+    cur_fn_id: NodeId,
+    cur_fn_key: Option<String>,
+    cur_class: Option<String>,
+    cur_locals: HashMap<String, Type>,
+    cur_local_spans: HashMap<String, Span>,
+    cur_params: HashMap<String, Type>,
+    cur_narrowed: Facts,
+    /// The loops around the current statement.
+    cur_loops: Vec<LoopEnds>,
+    /// The facts that stopped being true since each enclosing `try` or `finally` started.
+    lost_facts: Vec<Facts>,
+    /// Types of operands that are part of an operator being checked.
+    known_types: HashMap<NodeId, Type>,
+    /// The last id given to an expression that isn't in the source.
+    next_synthetic: u32,
+    cur_except_depth: usize,
+    cur_finally_depth: usize,
+    cur_type_params: HashSet<String>,
+    cur_type_param_bounds: HashMap<String, String>,
+    cur_is_async: bool,
+    cur_ret_ty: Type,
+    cur_ret_annotated: bool,
+    cur_saw_return_value: bool,
+    /// Item types that `sum` was used on before they were known.
+    pending_numbers: Vec<(NodeId, Type, Span)>,
+    changes: Changes,
+    /// Was any field, such as `self.left`, known not to be None where it was used?
+    narrowed_field: bool,
+    /// Item types that may stay unknown (the list is always empty).
+    pending_defaults: Vec<(NodeId, Type)>,
+    /// Functions where storing a variable forgets what `isinstance` said about it.
+    widened_fns: HashSet<NodeId>,
+    /// Functions with errors of their own, and the errors of the functions checked meanwhile.
+    failed_fns: HashSet<NodeId>,
+    nested_errors: usize,
+}
+
+/// After `isinstance(x, B)`, `ys = [x]` could mean a list of `B` or of the declared type of `x`.
+/// `B` is tried first. Functions where that is an error are checked again with the declared type.
+pub fn infer_program(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
+    let mut widened = HashSet::new();
+    let mut first_errors = None;
+    loop {
+        let (result, failed) = infer_with(program, &widened);
+        let diags = match result {
+            Ok(typed) => return Ok(typed),
+            Err(diags) => first_errors.get_or_insert(diags),
+        };
+        let count = widened.len();
+        widened.extend(failed);
+        if widened.len() == count {
+            return Err(std::mem::take(diags));
+        }
+    }
+}
+
+/// The result, and the functions with errors that use `isinstance`.
+fn infer_with(
+    program: &Program,
+    widened: &HashSet<NodeId>,
+) -> (Result<Typed, Vec<Diagnostic>>, HashSet<NodeId>) {
+    let mut checker = Checker {
+        program,
+        store: TypeStore::new(),
+        typed: Typed {
+            returns_self: HashSet::new(),
+            node_types: HashMap::new(),
+            func_sigs: HashMap::new(),
+            classes: HashMap::new(),
+            enums: HashMap::new(),
+            locals: HashMap::new(),
+            call_info: HashMap::new(),
+            arg_types: HashMap::new(),
+            attr_info: HashMap::new(),
+            narrowed: HashSet::new(),
+            narrowed_class: HashMap::new(),
+            moved_nodes: HashSet::new(),
+            fn_values: HashMap::new(),
+            lambda_captures: HashMap::new(),
+            recursive_fns: HashSet::new(),
+            rebound_params: HashMap::new(),
+            user_exceptions: Vec::new(),
+            dyn_classes: HashSet::new(),
+            class_descendants: HashMap::new(),
+            class_bases: HashMap::new(),
+            protocols: HashMap::new(),
+            protocol_impls: HashMap::new(),
+            imports: ImportInfo::default(),
+            crate_deps: Vec::new(),
+            has_toplevel_stmts: false,
+            toplevel_vars: HashSet::new(),
+            operator_calls: HashMap::new(),
+            operator_stmts: HashMap::new(),
+            in_place_calls: Vec::new(),
+            formats: HashMap::new(),
+        },
+        fn_defs: HashMap::new(),
+        fn_state: HashMap::new(),
+        lambda_spans: HashMap::new(),
+        diags: Vec::new(),
+        cur_fn_id: TOPLEVEL_ID,
+        cur_fn_key: None,
+        cur_class: None,
+        cur_locals: HashMap::new(),
+        cur_local_spans: HashMap::new(),
+        cur_params: HashMap::new(),
+        cur_narrowed: HashSet::new(),
+        cur_loops: Vec::new(),
+        lost_facts: Vec::new(),
+        known_types: HashMap::new(),
+        next_synthetic: 1 << 31,
+        cur_except_depth: 0,
+        cur_finally_depth: 0,
+        cur_type_params: HashSet::new(),
+        cur_type_param_bounds: HashMap::new(),
+        cur_is_async: false,
+        cur_ret_ty: Type::None,
+        cur_ret_annotated: true,
+        cur_saw_return_value: false,
+        pending_numbers: Vec::new(),
+        changes: Changes::find(program),
+        narrowed_field: false,
+        pending_defaults: Vec::new(),
+        widened_fns: widened.clone(),
+        failed_fns: HashSet::new(),
+        nested_errors: 0,
+    };
+
+    checker.collect_imports();
+    checker.register_enums();
+    checker.collect_classes();
+    checker.collect_enums();
+    checker.check_class_cycles();
+    checker.collect_functions();
+    checker.compute_protocol_impls();
+    checker.box_recursive_enums();
+    checker.check_method_overrides();
+    checker.collect_toplevel_vars();
+    checker.check_class_field_defaults();
+
+    // Check functions & methods in DFS callee-before-caller order.
+    let keys: Vec<String> = checker.fn_defs.keys().cloned().collect();
+    for k in keys {
+        checker.ensure_checked(&k, Span::dummy());
+    }
+
+    // Check top-level statements.
+    let top_stmts: Vec<&Stmt> = program
+        .items
+        .iter()
+        .filter_map(|it| match it {
+            TopItem::Stmt(s) => Some(s),
+            _ => None,
+        })
+        .collect();
+    if !top_stmts.is_empty() {
+        checker.typed.has_toplevel_stmts = true;
+        checker.cur_fn_id = TOPLEVEL_ID;
+        checker.cur_fn_key = None;
+        checker.cur_class = None;
+        checker.cur_locals = HashMap::new();
+        checker.cur_local_spans = HashMap::new();
+        checker.cur_params = HashMap::new();
+        checker.cur_narrowed = HashSet::new();
+        checker.cur_ret_ty = Type::None;
+        checker.cur_ret_annotated = true;
+        checker.cur_saw_return_value = false;
+
+        let (errors, _) = checker.start_fn_errors();
+        for s in top_stmts {
+            checker.check_stmt(s);
+        }
+        checker.finalize_locals(TOPLEVEL_ID);
+        checker.end_fn_errors(TOPLEVEL_ID, (errors, 0));
+    }
+
+    // Deep-resolve every node type and signature type.
+    let resolved_nodes: HashMap<NodeId, Type> = checker
+        .typed
+        .node_types
+        .iter()
+        .map(|(k, v)| (*k, checker.store.deep_resolve(v)))
+        .collect();
+    checker.typed.node_types = resolved_nodes;
+    for ty in checker.typed.arg_types.values_mut() {
+        *ty = checker.store.deep_resolve(ty);
+    }
+
+    for sig in checker.typed.func_sigs.values_mut() {
+        sig.ret = checker.store.deep_resolve(&sig.ret);
+        for p in &mut sig.params {
+            p.ty = checker.store.deep_resolve(&p.ty);
+        }
+    }
+
+    for locals in checker.typed.locals.values_mut() {
+        for v in locals.values_mut() {
+            *v = checker.store.deep_resolve(v);
+        }
+    }
+
+    for caps in checker.typed.lambda_captures.values_mut() {
+        for (_, ty) in caps.iter_mut() {
+            *ty = checker.store.deep_resolve(ty);
+        }
+    }
+
+    // Every lambda needs known parameter & return types. Skip this if something else already
+    // failed, since that is usually the cause.
+    if checker.diags.is_empty() {
+        for (nid, span) in &checker.lambda_spans {
+            if let Some(ty) = checker.typed.node_types.get(nid) {
+                if ty.has_unresolved_var() {
+                    checker.diags.push(Diagnostic::new(
+                        "cannot infer parameter types for `lambda`; add a type annotation or pass to a typed `Callable`",
+                        *span,
+                    ));
+                }
+            }
+        }
+    }
+
+    if checker.diags.is_empty() {
+        (Ok(checker.typed), HashSet::new())
+    } else {
+        // Without an `isinstance` or a known field, checking again changes nothing.
+        let failed = if checker.typed.narrowed_class.is_empty() && !checker.narrowed_field {
+            HashSet::new()
+        } else {
+            checker.failed_fns
+        };
+        (Err(checker.diags), failed)
+    }
+}
+
+impl<'a> Checker<'a> {
+    pub(super) fn start_fn_errors(&mut self) -> (usize, usize) {
+        (self.diags.len(), std::mem::take(&mut self.nested_errors))
+    }
+
+    /// Notes whether the function `id` itself had errors since `start_fn_errors`.
+    pub(super) fn end_fn_errors(&mut self, id: NodeId, (start, nested): (usize, usize)) {
+        let errors = self.diags.len() - start;
+        if errors > self.nested_errors {
+            self.failed_fns.insert(id);
+        }
+        self.nested_errors = nested + errors;
+    }
+
+    /// Checks an expression whose value is stored somewhere, such as in a variable or a list.
+    pub(super) fn check_stored(&mut self, expr: &Expr, expected: Option<&Type>) -> Type {
+        let ty = self.check_expr(expr, expected, false);
+        let is_open = expected
+            .map(|t| self.store.deep_resolve(t))
+            .is_none_or(|t| matches!(t, Type::Var(_) | Type::Unknown));
+        if is_open && self.widened_fns.contains(&self.cur_fn_id) {
+            if let Some((declared, _)) = self.typed.narrowed_class.remove(&expr.id) {
+                return self.record_type(expr.id, declared);
+            }
+            // `cur = self.head` can be meant to become None later, even if it isn't now.
+            if matches!(expr.kind, ExprKind::Attr { .. }) && self.typed.narrowed.remove(&expr.id) {
+                return self.record_type(expr.id, Type::Optional(Box::new(ty)));
+            }
+        }
+        ty
+    }
+}

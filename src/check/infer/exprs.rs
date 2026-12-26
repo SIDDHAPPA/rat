@@ -1,0 +1,1081 @@
+//! Checking expressions.
+
+use super::*;
+
+impl<'a> Checker<'a> {
+    /// The type of the items a comprehension makes.
+    /// The type of a value that is `a` or `b`, such as `x if ok else y`.
+    pub(super) fn either_type(&mut self, expected: Option<&Type>, a: &Type, b: &Type, span: Span) -> Type {
+        let (ra, rb) = (self.store.deep_resolve(a), self.store.deep_resolve(b));
+        if ra == Type::Unknown || rb == Type::Unknown {
+            return if ra == Type::Unknown { rb } else { ra };
+        }
+        if let Some(mut want) = expected.map(|t| self.store.deep_resolve(t)) {
+            // If neither side can be None, the variable isn't None after the assignment.
+            let maybe_none = |t: &Type| matches!(t, Type::None | Type::Optional(_));
+            if let (Type::Optional(t), false) = (&want, maybe_none(&ra) || maybe_none(&rb)) {
+                want = (**t).clone();
+            }
+            let is_known = !matches!(want, Type::Unknown | Type::Var(_));
+            if is_known && self.compat(&want, &ra).is_ok() && self.compat(&want, &rb).is_ok() {
+                return self.store.deep_resolve(&want);
+            }
+        }
+        let is_number = |t: &Type| matches!(t, Type::Int | Type::Float);
+        if ra == rb {
+            return ra;
+        }
+        if !(is_number(&ra) && is_number(&rb)) {
+            let joined = match (&ra, &rb) {
+                (Type::None, t) | (t, Type::None) => match t {
+                    Type::Optional(_) => Some(t.clone()),
+                    _ => Some(Type::Optional(Box::new(t.clone()))),
+                },
+                (Type::Optional(_), _) => self.compat(&ra, &rb).ok(),
+                (_, Type::Optional(_)) => self.compat(&rb, &ra).ok(),
+                (Type::Class(x), Type::Class(y)) => {
+                    let mut base = Some(x.clone());
+                    while let Some(c) = &base {
+                        if self.typed.is_subtype(y, c) {
+                            break;
+                        }
+                        base = self.typed.class_bases.get(c).cloned().flatten();
+                    }
+                    base.map(Type::Class)
+                }
+                (_, Type::Protocol(_)) => self.compat(&rb, &ra).ok(),
+                _ => self.compat(&ra, &rb).ok(),
+            };
+            if let Some(t) = joined {
+                return self.store.deep_resolve(&t);
+            }
+        }
+        let mut d = Diagnostic::new(
+            format!(
+                "the two sides of this `if`-`else` have different types: `{}` and `{}`",
+                ra.display(),
+                rb.display()
+            ),
+            span,
+        );
+        if is_number(&ra) && is_number(&rb) {
+            d = d.with_help("make both `float`, e.g. `1.0` or `float(n)`");
+        }
+        self.diags.push(d);
+        Type::Unknown
+    }
+
+    pub(super) fn check_comprehension(
+        &mut self,
+        elt: &Expr,
+        target: &ForTarget,
+        iter: &Expr,
+        cond: Option<&Expr>,
+        expected: Option<&Type>,
+    ) -> Type {
+        let items = self.check_expr(iter, None, false);
+        self.bind_for_target(target, &items, iter.span);
+        let (ty, lost) = self.with_facts(Facts::new(), |c| {
+            if let Some(cond) = cond {
+                let (yes, _) = c.check_condition_facts(cond);
+                c.cur_narrowed.extend(yes);
+            }
+            c.check_part(elt, expected)
+        });
+        if !lost.is_empty() {
+            // The code runs once per item, so what it makes untrue doesn't hold inside it either.
+            self.with_facts(Facts::new(), |c| {
+                if let Some(cond) = cond {
+                    let (yes, _) = c.check_condition_facts(cond);
+                    c.cur_narrowed.extend(yes);
+                }
+                c.check_part(elt, expected)
+            });
+        }
+        ty
+    }
+
+    /// Checks a part of a tuple or comprehension. If it fits the `expected` type, that is its
+    /// type there, so that `(B(), 1)` can be a `tuple[A, int]`.
+    pub(super) fn check_part(&mut self, expr: &Expr, expected: Option<&Type>) -> Type {
+        let got = self.check_stored(expr, expected);
+        let want = expected.map(|t| self.store.deep_resolve(t));
+        match want {
+            Some(want) if !want.has_unresolved_var() && want != Type::Unknown => {
+                match self.compat(&want, &got) {
+                    Ok(_) => want,
+                    Err(_) => got,
+                }
+            }
+            _ => got,
+        }
+    }
+
+    pub(super) fn check_expr(&mut self, expr: &Expr, expected: Option<&Type>, in_cond: bool) -> Type {
+        if let Some(t) = self.known_types.get(&expr.id) {
+            return t.clone();
+        }
+        // `[1]` as a `list[float] | None` is a list of floats.
+        let inner = match (expected.map(|t| self.store.deep_resolve(t)), &expr.kind) {
+            (
+                Some(Type::Optional(t)),
+                ExprKind::List(_)
+                | ExprKind::Dict(_)
+                | ExprKind::Set(_)
+                | ExprKind::Tuple(_)
+                | ExprKind::Lambda { .. }
+                | ExprKind::ListComp { .. }
+                | ExprKind::SetComp { .. }
+                | ExprKind::DictComp { .. },
+            ) => Some(*t),
+            _ => None,
+        };
+        let expected = inner.as_ref().or(expected);
+        let ty = match &expr.kind {
+            ExprKind::Int(_) => {
+                if matches!(expected.map(|t| self.store.resolve(t)), Some(Type::Float)) {
+                    Type::Float
+                } else {
+                    Type::Int
+                }
+            }
+            ExprKind::Float(_) => Type::Float,
+            ExprKind::Str(_) => Type::Str,
+            ExprKind::Bool(_) => Type::Bool,
+            ExprKind::None => Type::None,
+            ExprKind::Name(name) => self.check_name(name, expr.id, expr.span),
+            ExprKind::FString(parts) => {
+                for p in parts {
+                    if let FStringPart::Expr {
+                        expr: sub,
+                        format_spec,
+                        spec_span,
+                    } = p
+                    {
+                        let st = self.check_expr(sub, None, false);
+                        if let Some(spec) = format_spec {
+                            if !is_valid_format_spec(spec) {
+                                self.diags.push(Diagnostic::new(
+                                    format!("unsupported format spec `{}`", spec),
+                                    spec_span.unwrap_or(sub.span),
+                                ));
+                            } else if spec.starts_with('.') && spec.ends_with('f') {
+                                let rs = self.store.deep_resolve(&st);
+                                if !rs.is_numeric() && rs != Type::Unknown {
+                                    self.diags.push(Diagnostic::new(
+                                        format!(
+                                            "format spec `{}` requires a number, not `{}`",
+                                            spec,
+                                            rs.display()
+                                        ),
+                                        spec_span.unwrap_or(sub.span),
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+                Type::Str
+            }
+            ExprKind::Await(inner) => {
+                let it = self.check_expr(inner, None, false);
+                let ri = self.store.deep_resolve(&it);
+                match ri {
+                    Type::Task(t) => *t,
+                    Type::Unknown => Type::Unknown,
+                    other => {
+                        self.diags.push(Diagnostic::new(
+                            format!("`await` requires a `Task[T]`, got `{}`", other.display()),
+                            inner.span,
+                        ));
+                        Type::Unknown
+                    }
+                }
+            }
+            ExprKind::Lambda { params, body } => {
+                let (hint_ps, hint_ret) = match expected.map(|h| self.store.deep_resolve(h)) {
+                    Some(Type::Fn(ps, r)) if ps.len() == params.len() => (Some(ps), Some(*r)),
+                    _ => (None, None),
+                };
+                let mut saved_entries: Vec<(String, Option<Type>)> = Vec::new();
+                let narrowed_outside = self.cur_narrowed.clone();
+                self.cur_narrowed
+                    .retain(|(n, _)| params.iter().all(|p| p.name != *n && !is_inside(n, &p.name)));
+                let mut param_tys = Vec::new();
+                for (i, p) in params.iter().enumerate() {
+                    let pty = if let Some(ann) = &p.ann {
+                        self.resolve_type_ann(ann)
+                    } else if let Some(hps) = &hint_ps {
+                        hps[i].clone()
+                    } else {
+                        self.store.fresh_var()
+                    };
+                    self.record_type(p.id, pty.clone());
+                    let prev = self.cur_locals.insert(p.name.clone(), pty.clone());
+                    saved_entries.push((p.name.clone(), prev));
+                    param_tys.push(pty);
+                }
+                let ret_ty = self.check_expr(body, hint_ret.as_ref(), false);
+                if let Some(hr) = &hint_ret {
+                    if let Err((a, b)) = self.compat(hr, &ret_ty) {
+                        self.diags.push(Diagnostic::new(
+                            format!(
+                                "expected lambda return type `{}`, got `{}`",
+                                self.store.deep_resolve(&a).display(),
+                                self.store.deep_resolve(&b).display()
+                            ),
+                            body.span,
+                        ));
+                    }
+                }
+                self.cur_narrowed = narrowed_outside;
+                for (name, prev) in saved_entries {
+                    match prev {
+                        Some(t) => {
+                            self.cur_locals.insert(name, t);
+                        }
+                        None => {
+                            self.cur_locals.remove(&name);
+                        }
+                    }
+                }
+                let mut free = HashSet::new();
+                collect_free_vars_expr(body, &mut free);
+                for p in params {
+                    free.remove(&p.name);
+                }
+                let mut captures: Vec<(String, Type)> = Vec::new();
+                let mut free_sorted: Vec<String> = free.into_iter().collect();
+                free_sorted.sort();
+                for fname in free_sorted {
+                    if fname == "self" && self.cur_class.is_some() {
+                        self.diags.push(Diagnostic::new(
+                            "cannot capture `self` inside `lambda`; bind needed fields to local variables first",
+                            expr.span,
+                        ));
+                        continue;
+                    }
+                    if let Some(t) = self.lookup_declared(&fname) {
+                        captures.push((fname, self.store.deep_resolve(&t)));
+                    }
+                }
+                self.typed.lambda_captures.insert(expr.id, captures);
+                self.lambda_spans.insert(expr.id, expr.span);
+                Type::Fn(param_tys, Box::new(ret_ty))
+            }
+            ExprKind::Unary { op, expr: inner } => {
+                let it = self.check_expr(inner, None, *op == UnaryOp::Not && in_cond);
+                let ri = self.store.deep_resolve(&it);
+                let method = match op {
+                    UnaryOp::Neg => "__neg__",
+                    UnaryOp::Pos => "__pos__",
+                    UnaryOp::BitNot => "__invert__",
+                    UnaryOp::Not => "",
+                };
+                if self.defines_method(&ri, method) {
+                    let ty =
+                        self.check_operator_call(expr.id, (inner, &ri), method, None, expr.span);
+                    return self.record_type(expr.id, ty);
+                }
+                match op {
+                    UnaryOp::Not => {
+                        if !in_cond && ri != Type::Bool && ri != Type::Unknown {
+                            // `not x` returning bool works in conditions and on bools;
+                            // allow truthiness in `not` as a bool expr if in condition, else hint.
+                            if matches!(
+                                ri,
+                                Type::Int
+                                    | Type::Float
+                                    | Type::Str
+                                    | Type::List(_)
+                                    | Type::Dict(_, _)
+                            ) {
+                                self.diags.push(
+                                    Diagnostic::new(
+                                        format!(
+                                            "`not` on `{}` is only allowed inside conditions (`if`/`while`)",
+                                            ri.display()
+                                        ),
+                                        expr.span,
+                                    )
+                                    .with_help("write an explicit check like `x == 0` or `len(xs) == 0`"),
+                                );
+                            } else {
+                                self.diags.push(Diagnostic::new(
+                                    format!("can't apply `not` to `{}`", ri.display()),
+                                    expr.span,
+                                ));
+                            }
+                        }
+                        Type::Bool
+                    }
+                    UnaryOp::Neg | UnaryOp::Pos => {
+                        if ri.is_numeric() || ri == Type::Unknown {
+                            ri
+                        } else {
+                            self.diags.push(Diagnostic::new(
+                                format!("can't apply unary `{}` to `{}`", if *op == UnaryOp::Neg { "-" } else { "+" }, ri.display()),
+                                expr.span,
+                            ));
+                            Type::Unknown
+                        }
+                    }
+                    UnaryOp::BitNot => {
+                        if ri == Type::Int || ri == Type::Unknown {
+                            Type::Int
+                        } else {
+                            self.diags.push(Diagnostic::new(
+                                format!("can't apply `~` to `{}`", ri.display()),
+                                expr.span,
+                            ));
+                            Type::Unknown
+                        }
+                    }
+                }
+            }
+            ExprKind::Binary { op, left, right } => {
+                self.check_binary(expr.id, *op, left, right, expr.span, in_cond)
+            }
+            ExprKind::Compare { left, ops } => {
+                let is_none_check = matches!(ops.first(), Some((CmpOp::Is | CmpOp::IsNot, _)));
+                let mut prev_ty = if is_none_check {
+                    self.check_declared(left)
+                } else {
+                    self.check_expr(left, None, false)
+                };
+                for (op, rhs) in ops {
+                    let rhs_ty = self.check_expr(rhs, None, false);
+                    if !matches!(op, CmpOp::Is | CmpOp::IsNot | CmpOp::In | CmpOp::NotIn) {
+                        // An unannotated lambda parameter or an empty list takes the type it is
+                        // compared with.
+                        let l = self.store.deep_resolve(&prev_ty);
+                        let r = self.store.deep_resolve(&rhs_ty);
+                        if l.has_unresolved_var() || r.has_unresolved_var() {
+                            let _ = self.store.unify(&l, &r);
+                        }
+                    }
+                    let lp = self.store.deep_resolve(&prev_ty);
+                    let rr = self.store.deep_resolve(&rhs_ty);
+                    match op {
+                        CmpOp::Is | CmpOp::IsNot => {
+                            if !matches!(lp, Type::Optional(_) | Type::None | Type::Unknown) {
+                                let name_hint = if let ExprKind::Name(n) = &left.kind {
+                                    format!("`{}` can never be None", n)
+                                } else {
+                                    format!("expression of type `{}` can never be None", lp.display())
+                                };
+                                self.diags.push(Diagnostic::new(name_hint, left.span));
+                            }
+                        }
+                        CmpOp::In | CmpOp::NotIn => match &rr {
+                            Type::List(elem) | Type::Set(elem) => {
+                                if self.store.unify(elem, &lp).is_err() && lp != Type::Unknown {
+                                    self.diags.push(Diagnostic::new(
+                                        format!(
+                                            "can't check `{}` in `{}`",
+                                            lp.display(),
+                                            rr.display()
+                                        ),
+                                        rhs.span,
+                                    ));
+                                }
+                            }
+                            Type::Dict(k, _) => {
+                                if self.store.unify(k, &lp).is_err() && lp != Type::Unknown {
+                                    self.diags.push(Diagnostic::new(
+                                        format!(
+                                            "can't check `{}` in `{}`",
+                                            lp.display(),
+                                            rr.display()
+                                        ),
+                                        rhs.span,
+                                    ));
+                                }
+                            }
+                            Type::Str => {
+                                if lp != Type::Str && lp != Type::Unknown {
+                                    self.diags.push(Diagnostic::new(
+                                        format!("`in str` requires `str`, not `{}`", lp.display()),
+                                        left.span,
+                                    ));
+                                }
+                            }
+                            Type::Tuple(ts) => {
+                                if let Some(t) = ts.iter().find(|t| !self.can_compare(&lp, t)) {
+                                    self.diags.push(Diagnostic::new(
+                                        format!(
+                                            "can't compare `{}` and `{}`",
+                                            lp.display(),
+                                            t.display()
+                                        ),
+                                        rhs.span,
+                                    ));
+                                }
+                            }
+                            Type::Unknown => {}
+                            other => {
+                                self.diags.push(Diagnostic::new(
+                                    format!("can't use `in` on `{}`", other.display()),
+                                    rhs.span,
+                                ));
+                            }
+                        },
+                        CmpOp::Eq | CmpOp::NotEq => {
+                            if lp != Type::Unknown
+                                && rr != Type::Unknown
+                                && !self.can_compare(&lp, &rr)
+                            {
+                                self.diags.push(Diagnostic::new(
+                                    format!(
+                                        "can't compare `{}` and `{}`",
+                                        lp.display(),
+                                        rr.display()
+                                    ),
+                                    rhs.span,
+                                ));
+                            }
+                        }
+                        _ => {
+                            if lp != Type::Unknown
+                                && rr != Type::Unknown
+                                && !self.can_compare(&lp, &rr)
+                            {
+                                self.diags.push(Diagnostic::new(
+                                    format!(
+                                        "can't compare `{}` and `{}`",
+                                        lp.display(),
+                                        rr.display()
+                                    ),
+                                    rhs.span,
+                                ));
+                            } else if matches!((&lp, &rr), (Type::Class(x), Type::Class(y))
+                                if self.typed.is_subtype(x, y))
+                            {
+                                self.check_order_op(*op, &rr, rhs.span);
+                            } else {
+                                self.check_order_op(*op, &lp, rhs.span);
+                            }
+                        }
+                    }
+                    prev_ty = rhs_ty;
+                }
+                Type::Bool
+            }
+            ExprKind::List(elts) => {
+                let elem_hint = match expected.map(|t| self.store.deep_resolve(t)) {
+                    Some(Type::List(inner)) => Some(*inner),
+                    _ => None,
+                };
+                if elts.is_empty() {
+                    let elem = elem_hint.unwrap_or_else(|| self.store.fresh_var());
+                    Type::List(Box::new(elem))
+                } else {
+                    let has_elem_hint = elem_hint.is_some();
+                    let elem = elem_hint.unwrap_or_else(|| self.store.fresh_var());
+                    let mut saw_float = false;
+                    let mut all_num = true;
+                    let is_nested = matches!(
+                        elem,
+                        Type::Fn(_, _) | Type::Tuple(_) | Type::List(_) | Type::Dict(_, _)
+                    );
+                    let pass_hint = if has_elem_hint && is_nested {
+                        Some(elem.clone())
+                    } else {
+                        None
+                    };
+                    for e in elts {
+                        let et = if has_elem_hint {
+                            self.check_expr(e, pass_hint.as_ref(), false)
+                        } else {
+                            self.check_stored(e, None)
+                        };
+                        let re = self.store.deep_resolve(&et);
+                        if re == Type::Float {
+                            saw_float = true;
+                        }
+                        if !re.is_numeric() && re != Type::Unknown {
+                            all_num = false;
+                        }
+                    }
+                    if all_num && saw_float {
+                        let _ = self.store.unify(&elem, &Type::Float);
+                        Type::List(Box::new(Type::Float))
+                    } else if has_elem_hint {
+                        for e in elts {
+                            let et = self
+                                .typed
+                                .node_types
+                                .get(&e.id)
+                                .cloned()
+                                .unwrap_or(Type::Unknown);
+                            if let Err((a, b)) = self.compat(&elem, &et) {
+                                self.diags.push(Diagnostic::new(
+                                    format!(
+                                        "list elements must have the same type: expected `{}`, got `{}`",
+                                        self.store.deep_resolve(&a).display(),
+                                        self.store.deep_resolve(&b).display()
+                                    ),
+                                    e.span,
+                                ));
+                            }
+                        }
+                        Type::List(Box::new(self.store.resolve(&elem)))
+                    } else {
+                        let mut class_list: Vec<String> = Vec::new();
+                        for e in elts {
+                            let et = self.typed.node_types.get(&e.id).cloned().unwrap_or(Type::Unknown);
+                            if let Type::Class(cn) = self.store.deep_resolve(&et) {
+                                class_list.push(cn);
+                            }
+                            if let Err((a, b)) = self.store.unify(&elem, &et) {
+                                let ra = self.store.deep_resolve(&a);
+                                let rb = self.store.deep_resolve(&b);
+                                let mut d = Diagnostic::new(
+                                    format!(
+                                        "list elements must have the same type: expected `{}`, got `{}`",
+                                        ra.display(),
+                                        rb.display()
+                                    ),
+                                    e.span,
+                                );
+                                if let (Type::Class(ca), Type::Class(cb)) = (&ra, &rb) {
+                                    // Find common ancestor if any.
+                                    let mut cur = self.typed.class_bases.get(ca).and_then(|x| x.clone());
+                                    while let Some(anc) = cur {
+                                        if self.typed.is_subtype(cb, &anc) {
+                                            d = d.with_help(format!(
+                                                "write `xs: list[{}] = [...]`",
+                                                anc
+                                            ));
+                                            break;
+                                        }
+                                        cur = self.typed.class_bases.get(&anc).and_then(|x| x.clone());
+                                    }
+                                    let _ = &class_list;
+                                }
+                                self.diags.push(d);
+                            }
+                        }
+                        Type::List(Box::new(self.store.resolve(&elem)))
+                    }
+                }
+            }
+            ExprKind::Tuple(elts) => {
+                let want = match expected.map(|t| self.store.deep_resolve(t)) {
+                    Some(Type::Tuple(ts)) if ts.len() == elts.len() => ts,
+                    Some(Type::Optional(t)) => match *t {
+                        Type::Tuple(ts) if ts.len() == elts.len() => ts,
+                        _ => Vec::new(),
+                    },
+                    _ => Vec::new(),
+                };
+                let parts = elts.iter().enumerate();
+                Type::Tuple(parts.map(|(i, e)| self.check_part(e, want.get(i))).collect())
+            }
+            ExprKind::Dict(entries) => {
+                let (kh, vh) = match expected.map(|t| self.store.deep_resolve(t)) {
+                    Some(Type::Dict(k, v)) => (Some(*k), Some(*v)),
+                    _ => (None, None),
+                };
+                let key_ty = kh.unwrap_or_else(|| self.store.fresh_var());
+                let val_ty = vh.unwrap_or_else(|| self.store.fresh_var());
+                for (k, v) in entries {
+                    let kt = self.check_expr(k, Some(&key_ty), false);
+                    let rkt = self.store.deep_resolve(&kt);
+                    if rkt != Type::Unknown && !rkt.is_valid_dict_key() {
+                        self.diags.push(Diagnostic::new(
+                            format!("dict key must be `int`, `str`, or `bool`, not `{}`", rkt.display()),
+                            k.span,
+                        ));
+                    }
+                    if let Err((a, b)) = self.store.unify(&key_ty, &kt) {
+                        self.diags.push(Diagnostic::new(
+                            format!(
+                                "dict keys must match: expected `{}`, got `{}`",
+                                self.store.deep_resolve(&a).display(),
+                                self.store.deep_resolve(&b).display()
+                            ),
+                            k.span,
+                        ));
+                    }
+                    let vt = self.check_stored(v, Some(&val_ty));
+                    if let Err((a, b)) = self.compat(&val_ty, &vt) {
+                        self.diags.push(Diagnostic::new(
+                            format!(
+                                "dict values must match: expected `{}`, got `{}`",
+                                self.store.deep_resolve(&a).display(),
+                                self.store.deep_resolve(&b).display()
+                            ),
+                            v.span,
+                        ));
+                    }
+                }
+                Type::Dict(
+                    Box::new(self.store.resolve(&key_ty)),
+                    Box::new(self.store.resolve(&val_ty)),
+                )
+            }
+            ExprKind::Set(elts) => {
+                let elem_hint = match expected.map(|t| self.store.deep_resolve(t)) {
+                    Some(Type::Set(inner)) => Some(*inner),
+                    _ => None,
+                };
+                let elem = elem_hint.unwrap_or_else(|| self.store.fresh_var());
+                for e in elts {
+                    let et = self.check_expr(e, None, false);
+                    let re = self.store.deep_resolve(&et);
+                    if re != Type::Unknown && !re.is_valid_dict_key() {
+                        self.diags.push(Diagnostic::new(
+                            format!(
+                                "set item must be `int`, `str`, `bool`, or a tuple of keys, not `{}`",
+                                re.display()
+                            ),
+                            e.span,
+                        ));
+                    } else if let Err((a, b)) = self.store.unify(&elem, &re) {
+                        self.diags.push(Diagnostic::new(
+                            format!(
+                                "expected set item `{}`, got `{}`",
+                                self.store.deep_resolve(&a).display(),
+                                self.store.deep_resolve(&b).display()
+                            ),
+                            e.span,
+                        ));
+                    }
+                }
+                Type::Set(Box::new(self.store.deep_resolve(&elem)))
+            }
+            ExprKind::DictComp {
+                elt,
+                target,
+                iter,
+                cond,
+            } => {
+                let want = match expected.map(|t| self.store.deep_resolve(t)) {
+                    Some(Type::Dict(k, v)) => Some(Type::Tuple(vec![*k, *v])),
+                    _ => None,
+                };
+                let et = self.check_comprehension(elt, target, iter, cond.as_deref(), want.as_ref());
+                let Type::Tuple(kv) = self.store.deep_resolve(&et) else {
+                    unreachable!("the parser builds a tuple");
+                };
+                if kv[0] != Type::Unknown && !kv[0].is_valid_dict_key() {
+                    self.diags.push(Diagnostic::new(
+                        format!(
+                            "dict key must be `int`, `str`, `bool`, or a tuple of keys, not `{}`",
+                            kv[0].display()
+                        ),
+                        elt.children()[0].span,
+                    ));
+                }
+                Type::Dict(Box::new(kv[0].clone()), Box::new(kv[1].clone()))
+            }
+            ExprKind::Generator {
+                elt,
+                target,
+                iter,
+                cond,
+            } => {
+                let et = self.check_comprehension(elt, target, iter, cond.as_deref(), None);
+                Type::List(Box::new(et))
+            }
+            ExprKind::IfElse { cond, then, other } => {
+                let (yes, no) = self.check_condition_facts(cond);
+                let ((t, o), _) = self.with_facts(Facts::new(), |c| {
+                    let (t, _) = c.with_facts(yes, |c| c.check_stored(then, expected));
+                    let (o, _) = c.with_facts(no, |c| c.check_stored(other, expected));
+                    (t, o)
+                });
+                self.either_type(expected, &t, &o, expr.span)
+            }
+            ExprKind::SetComp {
+                elt,
+                target,
+                iter,
+                cond,
+            } => {
+                let et = self.check_comprehension(elt, target, iter, cond.as_deref(), None);
+                let re = self.store.deep_resolve(&et);
+                if re != Type::Unknown && !re.is_valid_dict_key() {
+                    self.diags.push(Diagnostic::new(
+                        format!(
+                            "set item must be `int`, `str`, `bool`, or a tuple of keys, not `{}`",
+                            re.display()
+                        ),
+                        elt.span,
+                    ));
+                }
+                Type::Set(Box::new(re))
+            }
+            ExprKind::ListComp {
+                elt,
+                target,
+                iter,
+                cond,
+            } => {
+                let want = match expected.map(|t| self.store.deep_resolve(t)) {
+                    Some(Type::List(t)) => Some(*t),
+                    _ => None,
+                };
+                let et = self.check_comprehension(elt, target, iter, cond.as_deref(), want.as_ref());
+                Type::List(Box::new(et))
+            }
+            ExprKind::Index { value, index } => {
+                let vt = self.check_expr(value, None, false);
+                let rv = self.store.deep_resolve(&vt);
+                match rv {
+                    Type::List(elem) => {
+                        let it = self.check_expr(index, Some(&Type::Int), false);
+                        self.check_assign_compat(&Type::Int, &it, index, None);
+                        self.store.resolve(&elem)
+                    }
+                    Type::Str => {
+                        let it = self.check_expr(index, Some(&Type::Int), false);
+                        self.check_assign_compat(&Type::Int, &it, index, None);
+                        Type::Str
+                    }
+                    Type::Dict(k, v) => {
+                        let mut stmts = String::new();
+                        let _ = &mut stmts;
+                        let kt = self.check_expr(index, Some(&k), false);
+                        if let Err((a, b)) = self.store.unify(&k, &kt) {
+                            self.diags.push(Diagnostic::new(
+                                format!(
+                                    "expected dict key `{}`, got `{}`",
+                                    self.store.deep_resolve(&a).display(),
+                                    self.store.deep_resolve(&b).display()
+                                ),
+                                index.span,
+                            ));
+                        }
+                        self.store.resolve(&v)
+                    }
+                    Type::Tuple(ts) => {
+                        if let Some(idx) = const_int_expr(index) {
+                            let i = if idx < 0 {
+                                ts.len() as i64 + idx
+                            } else {
+                                idx
+                            };
+                            if i >= 0 && (i as usize) < ts.len() {
+                                ts[i as usize].clone()
+                            } else {
+                                self.diags.push(Diagnostic::new(
+                                    format!("tuple index {} out of range", idx),
+                                    index.span,
+                                ));
+                                Type::Unknown
+                            }
+                        } else {
+                            self.diags.push(Diagnostic::new(
+                                "tuple index must be a constant integer",
+                                index.span,
+                            ));
+                            Type::Unknown
+                        }
+                    }
+                    Type::Unknown => Type::Unknown,
+                    other => {
+                        self.diags.push(Diagnostic::new(
+                            format!("`{}` does not support indexing", other.display()),
+                            expr.span,
+                        ));
+                        Type::Unknown
+                    }
+                }
+            }
+            ExprKind::Slice {
+                value,
+                start,
+                stop,
+                step,
+            } => {
+                let vt = self.check_expr(value, None, false);
+                if let Some(s) = start {
+                    let st = self.check_expr(s, Some(&Type::Int), false);
+                    self.check_assign_compat(&Type::Int, &st, s, None);
+                }
+                if let Some(s) = stop {
+                    let st = self.check_expr(s, Some(&Type::Int), false);
+                    self.check_assign_compat(&Type::Int, &st, s, None);
+                }
+                if let Some(s) = step {
+                    let st = self.check_expr(s, Some(&Type::Int), false);
+                    self.check_assign_compat(&Type::Int, &st, s, None);
+                }
+                let rv = self.store.deep_resolve(&vt);
+                match rv {
+                    Type::List(_) | Type::Str | Type::Unknown => rv,
+                    other => {
+                        self.diags.push(Diagnostic::new(
+                            format!("`{}` does not support slicing", other.display()),
+                            expr.span,
+                        ));
+                        Type::Unknown
+                    }
+                }
+            }
+            ExprKind::Attr { value, name } => {
+                if let ExprKind::Name(obj_name) = &value.kind {
+                    if self.typed.imports.math_alias.as_deref() == Some(obj_name.as_str()) {
+                        if MATH_CONSTANTS.contains(&name.as_str()) {
+                            self.typed
+                                .attr_info
+                                .insert(expr.id, AttrKind::MathConst(name.clone()));
+                            return self.record_type(expr.id, Type::Float);
+                        }
+                        self.diags.push(Diagnostic::new(
+                            format!("`math` has no constant `{}`", name),
+                            expr.span,
+                        ));
+                        return self.record_type(expr.id, Type::Unknown);
+                    }
+                    if self.is_os(obj_name) {
+                        self.diags.push(
+                            Diagnostic::new(format!("`os` has no attribute `{}`", name), expr.span)
+                                .with_help(format!(
+                                    "supported os functions: {}",
+                                    OS_FUNCTIONS.join(", ")
+                                )),
+                        );
+                        return self.record_type(expr.id, Type::Unknown);
+                    }
+                    if self.typed.imports.sys_alias.as_deref() == Some(obj_name.as_str()) {
+                        if name == "argv" {
+                            self.typed.attr_info.insert(expr.id, AttrKind::SysArgv);
+                            return self.record_type(expr.id, Type::List(Box::new(Type::Str)));
+                        }
+                        self.diags.push(Diagnostic::new(
+                            format!("`sys` has no attribute `{}`", name),
+                            expr.span,
+                        ));
+                        return self.record_type(expr.id, Type::Unknown);
+                    }
+                    if self.lookup_declared(obj_name).is_none() {
+                        if let Some(ei) = self.typed.enums.get(obj_name).cloned() {
+                            return self.check_enum_unit_variant(expr.id, &ei, None, name, expr.span);
+                        }
+                    }
+                } else if let ExprKind::Index { value: ev, index } = &value.kind {
+                    if let ExprKind::Name(ename) = &ev.kind {
+                        if self.lookup_declared(ename).is_none() {
+                            if let Some(ei) = self.typed.enums.get(ename).cloned() {
+                                let raw: Vec<&Expr> = match &index.kind {
+                                    ExprKind::Tuple(elts) => elts.iter().collect(),
+                                    _ => vec![index.as_ref()],
+                                };
+                                let targs: Vec<Type> =
+                                    raw.iter().map(|a| self.expr_to_type(a)).collect();
+                                return self.check_enum_unit_variant(
+                                    expr.id,
+                                    &ei,
+                                    Some(targs),
+                                    name,
+                                    expr.span,
+                                );
+                            }
+                        }
+                    }
+                }
+                let vt = self.check_expr(value, None, false);
+                let rv = self.store.deep_resolve(&vt);
+                match rv {
+                    Type::Class(cn) => {
+                        if let Some(ci) = self.typed.classes.get(&cn) {
+                            if let Some(fi) = ci.fields.iter().find(|f| f.name == *name) {
+                                self.typed.attr_info.insert(expr.id, AttrKind::Field);
+                                let ty = fi.ty.clone();
+                                self.known_field_type(expr, ty)
+                            } else {
+                                let cands: Vec<&str> =
+                                    ci.fields.iter().map(|f| f.name.as_str()).collect();
+                                let mut d = Diagnostic::new(
+                                    format!("`{}` has no field `{}`", cn, name),
+                                    expr.span,
+                                );
+                                if let Some(s) = find_similar(name, cands) {
+                                    d = d.with_help(format!("did you mean `{}`?", s));
+                                }
+                                self.diags.push(d);
+                                Type::Unknown
+                            }
+                        } else {
+                            Type::Unknown
+                        }
+                    }
+                    Type::GenericClass(cn, targs) => {
+                        if let Some(ci) = self.typed.classes.get(&cn) {
+                            if let Some(fi) = ci.fields.iter().find(|f| f.name == *name) {
+                                let subst: HashMap<String, Type> = ci
+                                    .type_params
+                                    .iter()
+                                    .zip(targs.iter())
+                                    .map(|(tp, t)| (tp.name.clone(), t.clone()))
+                                    .collect();
+                                self.typed.attr_info.insert(expr.id, AttrKind::Field);
+                                let ty = subst_type_params(&fi.ty, &subst);
+                                self.known_field_type(expr, ty)
+                            } else {
+                                let cands: Vec<&str> =
+                                    ci.fields.iter().map(|f| f.name.as_str()).collect();
+                                let mut d = Diagnostic::new(
+                                    format!("`{}` has no field `{}`", cn, name),
+                                    expr.span,
+                                );
+                                if let Some(s) = find_similar(name, cands) {
+                                    d = d.with_help(format!("did you mean `{}`?", s));
+                                }
+                                self.diags.push(d);
+                                Type::Unknown
+                            }
+                        } else {
+                            Type::Unknown
+                        }
+                    }
+                    Type::Unknown => Type::Unknown,
+                    Type::Optional(inner) => {
+                        let mut d = Diagnostic::new(
+                            format!(
+                                "`{}` has no attribute `{}`",
+                                Type::Optional(inner).display(),
+                                name
+                            ),
+                            expr.span,
+                        );
+                        if let Some(n) = field_path(value) {
+                            d = d.with_help(format!(
+                                "`{}` might be None; check `if {} is not None:` first",
+                                n, n
+                            ));
+                        }
+                        self.diags.push(d);
+                        Type::Unknown
+                    }
+                    other => {
+                        self.diags.push(Diagnostic::new(
+                            format!("`{}` has no attribute `{}`", other.display(), name),
+                            expr.span,
+                        ));
+                        Type::Unknown
+                    }
+                }
+            }
+            ExprKind::Call { callee, args } => self.check_call(expr.id, callee, args, expr.span),
+        };
+        self.record_type(expr.id, ty)
+    }
+
+    /// The type of the field `expr`: not None if a check said so.
+    fn known_field_type(&mut self, expr: &Expr, declared: Type) -> Type {
+        self.typed.narrowed.remove(&expr.id);
+        let known = || {
+            let path = field_path(expr)?;
+            self.cur_narrowed.contains(&(path, Fact::NotNone)).then_some(())
+        };
+        match self.store.resolve(&declared) {
+            Type::Optional(inner) if known().is_some() => {
+                self.typed.narrowed.insert(expr.id);
+                self.narrowed_field = true;
+                *inner
+            }
+            _ => declared,
+        }
+    }
+
+    pub(super) fn record_type(&mut self, id: NodeId, ty: Type) -> Type {
+        self.typed.node_types.insert(id, ty.clone());
+        ty
+    }
+
+    pub(super) fn check_name(&mut self, name: &str, node_id: NodeId, span: Span) -> Type {
+        if let Some(t) = self.lookup_declared(name) {
+            let mut ty = self.store.deep_resolve(&t);
+            self.typed.narrowed.remove(&node_id);
+            self.typed.narrowed_class.remove(&node_id);
+            if self.cur_narrowed.contains(&(name.to_string(), Fact::NotNone)) {
+                if let Type::Optional(inner) = ty {
+                    self.typed.narrowed.insert(node_id);
+                    ty = *inner;
+                }
+            }
+            // The most specific class that fits. Sorted, so that it is always the same one.
+            let mut classes: Vec<&String> = self
+                .cur_narrowed
+                .iter()
+                .filter_map(|(n, f)| match f {
+                    Fact::IsClass(c) if n == name => Some(c),
+                    _ => None,
+                })
+                .filter(|c| self.can_be_class(&ty, c))
+                .collect();
+            classes.sort();
+            let best = classes
+                .iter()
+                .find(|c| !classes.iter().any(|d| d != *c && self.typed.is_subtype(d, c)))
+                .map(|c| c.to_string());
+            if let Some(class) = best {
+                self.typed.narrowed_class.insert(node_id, (ty, class.clone()));
+                return Type::Class(class);
+            }
+            return ty;
+        }
+        if let Some(math_item) = self.typed.imports.math_from.get(name) {
+            if MATH_CONSTANTS.contains(&math_item.as_str()) {
+                let constant = AttrKind::MathConst(math_item.clone());
+                self.typed.attr_info.insert(node_id, constant);
+                return Type::Float;
+            }
+        }
+        if let Some(sys_item) = self.typed.imports.sys_from.get(name) {
+            if sys_item == "argv" {
+                self.typed.attr_info.insert(node_id, AttrKind::SysArgv);
+                return Type::List(Box::new(Type::Str));
+            }
+        }
+        if let Some(sig) = self.typed.func_sigs.get(name).cloned() {
+            if !sig.is_method {
+                if !sig.type_params.is_empty() {
+                    self.diags.push(Diagnostic::new(
+                        format!(
+                            "generic function `{}` cannot be used as a value directly; wrap it in a `lambda`",
+                            name
+                        ),
+                        span,
+                    ));
+                    return Type::Unknown;
+                }
+                self.ensure_checked(name, span);
+                let sig = self.typed.func_sigs.get(name).unwrap().clone();
+                let ptys: Vec<Type> = sig
+                    .params
+                    .iter()
+                    .map(|p| self.store.deep_resolve(&p.ty))
+                    .collect();
+                let rt = self.store.deep_resolve(&sig.ret);
+                let eff_ret = if sig.is_async {
+                    Type::Task(Box::new(rt))
+                } else {
+                    rt
+                };
+                self.typed.fn_values.insert(node_id, name.to_string());
+                return Type::Fn(ptys, Box::new(eff_ret));
+            }
+        }
+        if self.cur_fn_id != TOPLEVEL_ID && self.typed.toplevel_vars.contains(name) {
+            self.diags.push(Diagnostic::new(
+                "globals aren't supported yet; pass it as a parameter",
+                span,
+            ));
+            return Type::Unknown;
+        }
+        let mut cands: Vec<String> = Vec::new();
+        cands.extend(self.cur_params.keys().cloned());
+        cands.extend(self.cur_locals.keys().cloned());
+        let mut d = Diagnostic::new(format!("`{}` is not defined", name), span);
+        if let Some(s) = find_similar(name, cands.iter().map(|s| s.as_str())) {
+            d = d.with_help(format!("did you mean `{}`?", s));
+        }
+        self.diags.push(d);
+        Type::Unknown
+    }
+}

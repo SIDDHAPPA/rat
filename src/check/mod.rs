@@ -1,6 +1,7 @@
 pub mod assign;
 pub mod builtins;
 pub mod calls;
+pub mod changes;
 pub mod infer;
 pub mod modes;
 pub mod moves;
@@ -176,7 +177,7 @@ pub struct Typed {
     /// The type each call argument is passed as. In generic calls, `T` is filled in.
     pub arg_types: HashMap<NodeId, Type>,
     pub attr_info: HashMap<NodeId, AttrKind>,
-    /// Uses of a `T | None` variable where it can't be None.
+    /// Uses of a `T | None` variable or field where it can't be None.
     pub narrowed: HashSet<NodeId>,
     /// Uses of a variable after `isinstance`: its own type (without `| None`) and the class.
     pub narrowed_class: HashMap<NodeId, (Type, String)>,
