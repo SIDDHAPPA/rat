@@ -10,5 +10,5 @@ async def outer(log: Mutex[list[str]]) -> int:
     r = await step("inner", 10, log)
     return r
 log: Mutex[list[str]] = Mutex(["start"])
-print(gather([step("slow", 120, log), step("fast", 20, log), outer(log)]))
+print(gather([step("slow", 400, log), step("fast", 150, log), outer(log)]))
 print(log.get())
