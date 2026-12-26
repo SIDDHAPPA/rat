@@ -1,0 +1,109 @@
+class Counter:
+    n: int = 0
+    log: list[str]
+    def __init__(self, n: int):
+        self.n = n
+        self.log = []
+    async def add(self, k: int = 1, *more: int) -> int:
+        sleep_ms(1)
+        self.n += k
+        for m in more:
+            self.n += m
+        self.note(f"add {k}")
+        return self.n
+    def note(self, s: str):
+        self.log.append(s)
+    async def twice(self, k: int):
+        await self.add(k)
+        await self.add(k=k)
+    async def peek(self, i: int) -> str:
+        sleep_ms(5 - i)
+        return f"{i}:{self.n}"
+
+
+class Animal:
+    name: str
+    fed: int = 0
+    async def speak(self, times: int) -> str:
+        return f"{self.name} ..."
+    async def feed(self):
+        sleep_ms(1)
+        self.fed += 1
+    async def both(self) -> str:
+        await self.feed()
+        return await self.speak(2)
+
+
+class Dog(Animal):
+    tricks: int = 0
+    async def speak(self, times: int) -> str:
+        base = await super().speak(times)
+        return base + " " + "wuff" * times
+    async def feed(self):
+        await super().feed()
+        self.tricks += 1
+
+
+class Puppy(Dog):
+    pass
+
+
+class Loud(Dog):
+    async def speak(self, times: int) -> str:
+        return (await super().speak(times)).upper()
+
+
+class Box[T]:
+    item: T
+    async def swap(self, other: T) -> T:
+        old = self.item
+        self.item = other
+        return old
+
+
+class Holder:
+    c: Counter
+    cs: list[Counter]
+
+
+class Shape(Enum):
+    Dot
+    Square(side: int)
+    async def area(self) -> int:
+        match self:
+            case Shape.Dot:
+                return 0
+            case Shape.Square(s):
+                sleep_ms(1)
+                return s * s
+
+
+async def main():
+    c = Counter(5)
+    print(await c.add(), await c.add(2), await c.add(1, 2, 3), await c.add(*[1, 1]))
+    await c.twice(10)
+    print(c.n, c.log)
+    print(gather([c.peek(i) for i in range(4)]))
+    h = Holder(Counter(1), [Counter(2)])
+    await h.c.add(4)
+    await h.cs[0].add(5)
+    print(h.c.n, h.cs[0].n)
+    zoo: list[Animal] = [Animal("a"), Dog("d"), Puppy("p"), Loud("l")]
+    for i in range(len(zoo)):
+        print(await zoo[i].both(), zoo[i].fed)
+    d = Loud("x")
+    await d.feed()
+    print(d.fed, d.tricks, await d.speak(1))
+    a: Animal = Dog("y")
+    await a.feed()
+    if isinstance(a, Dog):
+        print(a.tricks, a.fed)
+    b = Box("one")
+    print(await b.swap("two"), b.item)
+    print(await Shape.Square(4).area(), await Shape.Dot.area())
+    try:
+        await c.add(9223372036854775807)
+    except OverflowError as e:
+        print("caught", c.n)
+
+await main()

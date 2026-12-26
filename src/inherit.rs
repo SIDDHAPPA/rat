@@ -220,7 +220,7 @@ pub fn desugar_inheritance(program: &mut Program) -> Result<(), Vec<Diagnostic>>
 
     program.next_id = next_id;
     if diags.is_empty() {
-        Ok(())
+        crate::lift::lift_methods(program, &protocols)
     } else {
         Err(diags)
     }

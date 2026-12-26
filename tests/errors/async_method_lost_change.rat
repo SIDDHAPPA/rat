@@ -1,0 +1,13 @@
+class C:
+    n: int = 0
+    async def inc(self, k: int):
+        self.n += k
+    async def get(self) -> int:
+        return self.n
+
+
+async def main():
+    c = C()
+    t = c.inc(1)
+    await t
+await main()

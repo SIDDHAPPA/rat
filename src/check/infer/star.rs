@@ -96,13 +96,30 @@ impl<'a> Checker<'a> {
         ty
     }
 
+    /// Checks a call of a method that has become a function (see `lift`).
+    pub(super) fn check_lifted_call(
+        &mut self,
+        call_id: NodeId,
+        method: &Expr,
+        object: &Expr,
+        function: String,
+        args: &[CallArg],
+        span: Span,
+    ) -> Type {
+        let callee = self.new_expr(ExprKind::Name(function), method.span);
+        let object = CallArg { name: None, value: object.clone(), span: object.span };
+        let args = std::iter::once(object).chain(args.iter().cloned()).collect();
+        self.check_changed_call(call_id, &callee, args, span)
+    }
+
     /// The arguments of `f(1, 2, 3)` for `def f(a: int, *rest: int)`: `f(1, rest=[2, 3])`.
     pub(super) fn collect_rest(&mut self, callee: &Expr, args: &[CallArg]) -> Option<Vec<CallArg>> {
         if self.rest_params.is_empty() {
             return None;
         }
-        let key = self.callee_key(callee)?;
+        let (key, skipped) = self.callee_key(callee)?;
         let (at, name) = self.rest_params.get(&key)?.clone();
+        let at = at - skipped;
         let positional = args.iter().take_while(|a| a.name.is_none()).count();
         let is_star = |a: &CallArg| operand(&a.value).is_some();
         if positional <= at || args[..at].iter().any(is_star) {
@@ -262,8 +279,10 @@ impl<'a> Checker<'a> {
         Some(new)
     }
 
-    /// The function, method or `__init__` that a call of `callee` runs, if that is known.
-    fn callee_key(&mut self, callee: &Expr) -> Option<String> {
+    /// The function, method or `__init__` that a call of `callee` runs, if that is known, and how
+    /// many of its parameters aren't in the call: the object of a method that became a function.
+    fn callee_key(&mut self, callee: &Expr) -> Option<(String, usize)> {
+        let mut skipped = 0;
         let key = match &callee.kind {
             ExprKind::Name(n) if self.lookup_declared(n).is_none() => {
                 if self.typed.classes.contains_key(n) { format!("{}::__init__", n) } else { n.clone() }
@@ -273,19 +292,27 @@ impl<'a> Checker<'a> {
                 let ty = self.check_expr(value, None, false);
                 self.diags.truncate(errors);
                 match self.store.deep_resolve(&ty) {
-                    Type::Class(c) | Type::GenericClass(c, _) | Type::Enum(c, _) => format!("{}::{}", c, name),
+                    Type::Class(c) | Type::GenericClass(c, _) | Type::Enum(c, _) => {
+                        let function = crate::lift::method_fn(&c, name);
+                        if self.typed.func_sigs.contains_key(&function) {
+                            skipped = 1;
+                            function
+                        } else {
+                            format!("{}::{}", c, name)
+                        }
+                    }
                     _ => return None,
                 }
             }
             _ => return None,
         };
-        self.typed.func_sigs.contains_key(&key).then_some(key)
+        self.typed.func_sigs.contains_key(&key).then_some((key, skipped))
     }
 
     /// The parameters that `callee` takes, and if they have a default.
     fn params_of(&mut self, callee: &Expr) -> Option<Vec<(String, bool)>> {
-        if let Some(key) = self.callee_key(callee) {
-            let params = self.typed.func_sigs[&key].params.iter();
+        if let Some((key, skipped)) = self.callee_key(callee) {
+            let params = self.typed.func_sigs[&key].params.iter().skip(skipped);
             return Some(params.map(|p| (p.name.clone(), p.default.is_some())).collect());
         }
         if let ExprKind::Name(n) = &callee.kind {

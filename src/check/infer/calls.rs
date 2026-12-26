@@ -141,6 +141,12 @@ impl<'a> Checker<'a> {
             }
             let recv_ty = self.check_expr(value, None, false);
             let rr = self.store.deep_resolve(&recv_ty);
+            if let Type::Class(cn) | Type::GenericClass(cn, _) | Type::Enum(cn, _) = &rr {
+                let function = crate::lift::method_fn(cn, name);
+                if self.typed.func_sigs.contains_key(&function) {
+                    return self.check_lifted_call(call_id, callee, value, function, args, span);
+                }
+            }
             match rr {
                 Type::Class(cn) | Type::GenericClass(cn, _)
                     if self.is_callable_field(&cn, name) =>

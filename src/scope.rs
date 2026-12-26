@@ -67,7 +67,7 @@ pub fn original_names(text: &str) -> String {
         rest = rest[i + MARK.len()..].trim_start_matches(|c: char| c.is_ascii_digit());
     }
     out.push_str(rest);
-    out
+    crate::lift::original_names(&out)
 }
 
 struct Renamer {

@@ -8,6 +8,7 @@ pub mod driver;
 pub mod fmt;
 pub mod format_spec;
 pub mod inherit;
+pub mod lift;
 pub mod lexer;
 pub mod lsp;
 pub mod modules;

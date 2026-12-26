@@ -623,16 +623,10 @@ impl Parser {
                     end_span = self.advance().span;
                     self.expect_stmt_end()?;
                 }
-                TokenKind::Def => {
+                TokenKind::Def | TokenKind::Async => {
                     let m = self.parse_def()?;
                     end_span = m.span;
                     methods.push(m);
-                }
-                TokenKind::Async => {
-                    return Err(Diagnostic::new(
-                        "async methods aren't supported yet",
-                        self.peek().span,
-                    ));
                 }
                 TokenKind::Ident(_) => {
                     if !methods.is_empty() {
@@ -715,7 +709,7 @@ impl Parser {
                     end_span = self.advance().span;
                     self.expect_stmt_end()?;
                 }
-                TokenKind::Def => {
+                TokenKind::Def | TokenKind::Async => {
                     let m = self.parse_def()?;
                     if m.name == "__init__" {
                         return Err(Diagnostic::new(
@@ -725,12 +719,6 @@ impl Parser {
                     }
                     end_span = m.span;
                     methods.push(m);
-                }
-                TokenKind::Async => {
-                    return Err(Diagnostic::new(
-                        "async methods aren't supported on enums",
-                        self.peek().span,
-                    ));
                 }
                 TokenKind::Ident(_) => {
                     if !methods.is_empty() {

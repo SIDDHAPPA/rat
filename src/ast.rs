@@ -1,4 +1,5 @@
 use crate::diagnostics::Span;
+use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct NodeId(pub u32);
@@ -469,6 +470,45 @@ impl Stmt {
             _ => Vec::new(),
         }
     }
+
+    pub fn blocks_mut(&mut self) -> Vec<&mut Vec<Stmt>> {
+        match &mut self.kind {
+            StmtKind::If { branches, else_body } => {
+                branches.iter_mut().map(|(_, b)| b).chain(else_body).collect()
+            }
+            StmtKind::While { body, .. }
+            | StmtKind::For { body, .. }
+            | StmtKind::With { body, .. } => vec![body],
+            StmtKind::Try { body, handlers, else_body, finally_body } => std::iter::once(body)
+                .chain(handlers.iter_mut().map(|h| &mut h.body))
+                .chain(else_body)
+                .chain(finally_body)
+                .collect(),
+            StmtKind::Match { arms, .. } => arms.iter_mut().map(|a| &mut a.body).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The expressions directly in this statement, not in its blocks.
+    pub fn own_exprs_mut(&mut self) -> Vec<&mut Expr> {
+        match &mut self.kind {
+            StmtKind::Assign { target, value, .. } | StmtKind::AugAssign { target, value, .. } => {
+                vec![value, target]
+            }
+            StmtKind::Expr(e) => vec![e],
+            StmtKind::Return(e) | StmtKind::Raise(e) => e.iter_mut().collect(),
+            StmtKind::If { branches, .. } => branches.iter_mut().map(|(c, _)| c).collect(),
+            StmtKind::While { cond, .. } => vec![cond],
+            StmtKind::For { iter, .. } => vec![iter],
+            StmtKind::Match { subject, arms } => {
+                std::iter::once(subject).chain(arms.iter_mut().filter_map(|a| a.guard.as_mut())).collect()
+            }
+            StmtKind::With { ctx_expr, .. } => vec![ctx_expr],
+            StmtKind::Assert { cond, msg } => std::iter::once(cond).chain(msg).collect(),
+            StmtKind::Delete(targets) => targets.iter_mut().collect(),
+            StmtKind::Try { .. } | StmtKind::Break | StmtKind::Continue | StmtKind::Pass => Vec::new(),
+        }
+    }
 }
 
 impl Expr {
@@ -598,6 +638,62 @@ impl Expr {
         for c in self.children() {
             c.walk(f);
         }
+    }
+}
+
+/// Gives variables other names. Names inside lambdas and comprehensions that hide them stay.
+pub fn rename_vars(stmts: &mut [Stmt], names: &HashMap<String, String>) {
+    fn expr(e: &mut Expr, names: &HashMap<String, String>) {
+        match &mut e.kind {
+            ExprKind::Name(n) => {
+                if let Some(new) = names.get(n) {
+                    *n = new.clone();
+                }
+            }
+            ExprKind::Lambda { params, body } if params.iter().any(|p| names.contains_key(&p.name)) => {
+                let mut names = names.clone();
+                params.iter().for_each(|p| {
+                    names.remove(&p.name);
+                });
+                expr(body, &names);
+            }
+            _ => e.children_mut().into_iter().for_each(|c| expr(c, names)),
+        }
+    }
+    for s in stmts.iter_mut() {
+        s.own_exprs_mut().into_iter().for_each(|e| expr(e, names));
+        match &mut s.kind {
+            StmtKind::For { target, .. } => match target {
+                ForTarget::Name(n, _, _) => rename(n, names),
+                ForTarget::Tuple(items) => items.iter_mut().for_each(|(n, _, _)| rename(n, names)),
+            },
+            StmtKind::With { var: Some((n, _, _)), .. } => rename(n, names),
+            StmtKind::Try { handlers, .. } => {
+                for h in handlers {
+                    h.name.iter_mut().for_each(|(n, _, _)| rename(n, names));
+                }
+            }
+            StmtKind::Match { arms, .. } => arms.iter_mut().for_each(|a| rename_pattern(&mut a.pattern, names)),
+            _ => {}
+        }
+        s.blocks_mut().into_iter().for_each(|b| rename_vars(b, names));
+    }
+}
+
+fn rename(n: &mut String, names: &HashMap<String, String>) {
+    if let Some(new) = names.get(n) {
+        *n = new.clone();
+    }
+}
+
+fn rename_pattern(p: &mut Pattern, names: &HashMap<String, String>) {
+    match &mut p.kind {
+        PatternKind::Bind(n) => rename(n, names),
+        PatternKind::Tuple(ps) | PatternKind::Or(ps) => ps.iter_mut().for_each(|p| rename_pattern(p, names)),
+        PatternKind::Variant { args, .. } | PatternKind::Class { args, .. } => {
+            args.iter_mut().for_each(|(_, p)| rename_pattern(p, names))
+        }
+        _ => {}
     }
 }
 

@@ -1,0 +1,162 @@
+//! Turns `async` methods into functions of their own.
+//!
+//! `async def add(self, n: int)` in `class Counter` becomes a function whose first parameter is the
+//! object. A call `c.add(1)` is replaced while types are checked, so that changes to the object
+//! reach the caller in the same way as those to any other argument of an `async def`.
+
+use crate::ast::*;
+use crate::diagnostics::{Diagnostic, Span};
+use std::collections::{HashMap, HashSet};
+
+const PREFIX: &str = "__rat_method_";
+const DOT: &str = "__rat_dot_";
+/// What `self` is called in the function.
+const SELF: &str = "__rat_self";
+
+/// The function that the method became, if it is `async`.
+pub fn method_fn(class: &str, method: &str) -> String {
+    format!("{}{}{}{}", PREFIX, class, DOT, method)
+}
+
+/// Turns the names made here back into what the user wrote.
+pub fn original_names(text: &str) -> String {
+    text.replace(PREFIX, "").replace(DOT, ".").replace(SELF, "self")
+}
+
+struct Lifter<'a> {
+    next_id: &'a mut u32,
+    diags: Vec<Diagnostic>,
+}
+
+pub fn lift_methods(program: &mut Program, protocols: &HashSet<String>) -> Result<(), Vec<Diagnostic>> {
+    let mut next_id = program.next_id;
+    let mut lifter = Lifter { next_id: &mut next_id, diags: Vec::new() };
+    let mut lifted = Vec::new();
+    // The `async` methods of every class with a base: (base, class, method).
+    let mut inherited: Vec<(String, String, FnDef)> = Vec::new();
+    lifter.check_overrides(program);
+    for item in &mut program.items {
+        let (name, type_params, methods, base) = match item {
+            TopItem::Class(c) => (&c.name, &c.type_params, &mut c.methods, c.base.as_ref()),
+            TopItem::Enum(e) => (&e.name, &e.type_params, &mut e.methods, None),
+            _ => continue,
+        };
+        let (moved, kept) = std::mem::take(methods).into_iter().partition(|m: &FnDef| m.is_async);
+        *methods = kept;
+        for m in moved {
+            if protocols.contains(name) {
+                lifter.error("a protocol can't have `async` methods yet", m.name_span);
+                continue;
+            }
+            if let Some((base, _)) = base {
+                inherited.push((base.clone(), name.clone(), m.clone()));
+            }
+            lifted.extend(lifter.lift(name, type_params, m));
+        }
+    }
+    for f in &mut lifted {
+        for (base, class, m) in &inherited {
+            // An inherited method that isn't overridden is a copy, with the same place in the source.
+            if method_fn(base, &m.name) == f.name && m.span != f.span {
+                lifter.pass_on(f, class, m);
+            }
+        }
+    }
+    let diags = lifter.diags;
+    program.items.extend(lifted.into_iter().map(TopItem::Func));
+    program.next_id = next_id;
+    if diags.is_empty() {
+        Ok(())
+    } else {
+        Err(diags)
+    }
+}
+
+impl Lifter<'_> {
+    fn error(&mut self, message: impl Into<String>, span: Span) {
+        self.diags.push(Diagnostic::new(message, span));
+    }
+
+    /// A method and the one it overrides have to be both `async` or both not.
+    fn check_overrides(&mut self, program: &Program) {
+        let classes: HashMap<&str, &ClassDef> = program
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                TopItem::Class(c) => Some((c.name.as_str(), c)),
+                _ => None,
+            })
+            .collect();
+        for c in classes.values() {
+            let base = c.base.as_ref().and_then(|(b, _)| classes.get(b.as_str()));
+            for (m, old) in c.methods.iter().filter_map(|m| {
+                let old = base?.methods.iter().find(|old| old.name == m.name)?;
+                (old.is_async != m.is_async).then_some((m, old))
+            }) {
+                let (new, old) = if old.is_async { ("isn't", "is") } else { ("is", "isn't") };
+                let msg = format!("`{}` {} `async`, but the method it overrides {}", m.name, new, old);
+                self.error(msg, m.name_span);
+            }
+        }
+    }
+
+    fn fresh_id(&mut self) -> NodeId {
+        *self.next_id += 1;
+        NodeId(*self.next_id - 1)
+    }
+
+    fn expr(&mut self, kind: ExprKind, span: Span) -> Expr {
+        Expr { id: self.fresh_id(), kind, span }
+    }
+
+    fn lift(&mut self, class: &str, type_params: &[TypeParam], mut f: FnDef) -> Option<FnDef> {
+        if f.name.starts_with("__") && f.name.ends_with("__") {
+            self.error(format!("`{}` can't be `async`", f.name), f.name_span);
+            return None;
+        }
+        let Some(me) = f.params.first_mut().filter(|p| p.name == "self") else {
+            self.error("an `async` method needs `self` as its first parameter", f.name_span);
+            return None;
+        };
+        let named = |n: &str| TypeAnn { kind: TypeAnnKind::Named(n.to_string()), span: me.span };
+        let args: Vec<TypeAnn> = type_params.iter().map(|tp| named(&tp.name)).collect();
+        me.ann = Some(match args.is_empty() {
+            true => named(class),
+            false => TypeAnn { kind: TypeAnnKind::Generic(class.to_string(), args), span: me.span },
+        });
+        me.name = SELF.to_string();
+        rename_vars(&mut f.body, &HashMap::from([("self".to_string(), SELF.to_string())]));
+        f.name = method_fn(class, &f.name);
+        f.type_params.splice(0..0, type_params.iter().cloned());
+        Some(f)
+    }
+
+    /// Lets the method `f` of a class run `m` instead for objects of the subclass `class`.
+    fn pass_on(&mut self, f: &mut FnDef, class: &str, m: &FnDef) {
+        let names = |f: &FnDef| f.params[1..].iter().map(|p| p.name.clone()).collect::<Vec<_>>();
+        if names(f) != names(m) {
+            let msg = format!("`{}` must have the same parameters as in the class it overrides", m.name);
+            self.error(msg, m.name_span);
+            return;
+        }
+        let span = f.name_span;
+        let me = |l: &mut Self| l.expr(ExprKind::Name(SELF.to_string()), span);
+        let positional = |value| CallArg { name: None, value, span };
+        let test_args = vec![
+            positional(me(self)),
+            positional(self.expr(ExprKind::Name(class.to_string()), span)),
+        ];
+        let callee = Box::new(self.expr(ExprKind::Name("isinstance".to_string()), span));
+        let test = self.expr(ExprKind::Call { callee, args: test_args }, span);
+        let mut args = vec![positional(me(self))];
+        for n in names(f) {
+            args.push(positional(self.expr(ExprKind::Name(n), span)));
+        }
+        let callee = Box::new(self.expr(ExprKind::Name(method_fn(class, &m.name)), span));
+        let call = self.expr(ExprKind::Call { callee, args }, span);
+        let value = self.expr(ExprKind::Await(Box::new(call)), span);
+        let ret = Stmt { id: self.fresh_id(), kind: StmtKind::Return(Some(value)), span };
+        let kind = StmtKind::If { branches: vec![(test, vec![ret])], else_body: None };
+        f.body.insert(0, Stmt { id: self.fresh_id(), kind, span });
+    }
+}

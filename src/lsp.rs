@@ -829,7 +829,7 @@ impl Enclosing<'_> {
             return Vec::new();
         };
         let key = match self.owner {
-            Some(o) => format!("{}::{}", o, f.name),
+            Some(o) => method_key(o, f),
             None => f.name.clone(),
         };
         let mut out = Vec::new();
@@ -847,11 +847,19 @@ impl Enclosing<'_> {
             out.extend(
                 sig.params
                     .iter()
-                    .filter(|p| p.name != "self")
+                    .filter(|p| original_names(&p.name) != "self")
                     .map(|p| (p.name.clone(), p.ty.clone())),
             );
         }
         out
+    }
+}
+
+/// Where the signature of a method is.
+fn method_key(class: &str, m: &FnDef) -> String {
+    match m.is_async {
+        true => crate::lift::method_fn(class, &m.name),
+        false => format!("{}::{}", class, m.name),
     }
 }
 
@@ -878,7 +886,7 @@ fn handle_hover(doc: &DocState, line0: usize, col0: usize) -> Json {
                 TopItem::Class(c) => {
                     for m in &c.methods {
                         if span_contains(m.name_span, offset) {
-                            let key = format!("{}::{}", c.name, m.name);
+                            let key = method_key(&c.name, m);
                             if let Some(sig) = typed.func_sigs.get(&key) {
                                 return hover_markdown(&format_sig_hover(sig));
                             }
@@ -1433,7 +1441,7 @@ fn handle_completion(doc: &DocState, uri: &str, line0: usize, col0: usize) -> Js
             }
         }
         for (k, sig) in &typed.func_sigs {
-            if !k.contains("::") && k.starts_with(&partial) && seen.insert(k.clone()) {
+            if !k.contains("::") && !k.starts_with("__rat_") && k.starts_with(&partial) && seen.insert(k.clone()) {
                 items.push(completion_item(k, 3.0, Some(&sig.ret.display())));
             }
         }
