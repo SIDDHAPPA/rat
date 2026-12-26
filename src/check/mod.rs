@@ -63,6 +63,7 @@ pub struct FieldInfo {
 #[derive(Clone, Debug)]
 pub struct ClassInfo {
     pub name: String,
+    pub base: Option<String>,
     pub fields: Vec<FieldInfo>,
     pub methods: Vec<String>,
     pub has_init: bool,
@@ -77,6 +78,7 @@ pub enum CallKind {
     ClassMethod { class_name: String, method: String },
     BuiltinMethod { method: String },
     Builtin(String),
+    IsInstance { target_class: String },
     MathFn(String),
 }
 
@@ -109,10 +111,26 @@ pub struct Typed {
     pub attr_info: HashMap<NodeId, AttrKind>,
     pub narrowed: HashSet<NodeId>,
     pub user_exceptions: Vec<(String, String)>,
+    pub dyn_classes: HashSet<String>,
+    pub class_descendants: HashMap<String, Vec<String>>,
+    pub class_bases: HashMap<String, Option<String>>,
     pub imports: ImportInfo,
     pub has_toplevel_stmts: bool,
     pub has_user_main: bool,
     pub toplevel_vars: HashSet<String>,
+}
+
+impl Typed {
+    pub fn is_subtype(&self, sub: &str, sup: &str) -> bool {
+        let mut cur = Some(sub.to_string());
+        while let Some(c) = cur {
+            if c == sup {
+                return true;
+            }
+            cur = self.class_bases.get(&c).and_then(|b| b.clone());
+        }
+        false
+    }
 }
 
 pub fn check(program: &Program) -> Result<Typed, Vec<Diagnostic>> {

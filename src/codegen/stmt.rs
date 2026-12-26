@@ -189,7 +189,7 @@ impl<'a> Codegen<'a> {
     ) {
         let r_var = self.fresh_tmp();
         let e_var = self.fresh_tmp();
-        let ret_r = ctx.ret_ty.to_rust();
+        let ret_r = self.rt(&ctx.ret_ty);
 
         self.line("{");
         self.indent += 1;
@@ -527,8 +527,21 @@ impl<'a> Codegen<'a> {
                 }
             }
             ExprKind::Attr { value, name } => {
+                let is_self_base = ctx.has_self && matches!(&value.kind, ExprKind::Name(n) if n == "self");
+                let vt = self
+                    .typed
+                    .node_types
+                    .get(&value.id)
+                    .cloned()
+                    .unwrap_or(Type::Unknown);
+                let is_dyn = !is_self_base
+                    && matches!(&vt, Type::Class(cn) if self.typed.dyn_classes.contains(cn));
                 let base = self.emit_mut_place_with_temps(value, ctx, temps);
-                format!("{}.{}", base, escape_rust_ident(name))
+                if is_dyn {
+                    format!("(*({}).__rat_get_{}_mut())", base, escape_rust_ident(name))
+                } else {
+                    format!("{}.{}", base, escape_rust_ident(name))
+                }
             }
             ExprKind::Index { value, index } => {
                 let vt = self

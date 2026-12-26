@@ -28,6 +28,7 @@ pub struct FnCtx {
     pub param_types: HashMap<String, Type>,
     pub has_self: bool,
     pub self_mut: bool,
+    pub self_class: Option<String>,
     pub ret_ty: Type,
 }
 
@@ -38,6 +39,7 @@ impl FnCtx {
             param_types: HashMap::new(),
             has_self: false,
             self_mut: false,
+            self_class: None,
             ret_ty: Type::None,
         }
     }
@@ -68,6 +70,7 @@ impl FnCtx {
             param_types,
             has_self: sig.has_self,
             self_mut: sig.self_mut,
+            self_class: sig.class_name.clone(),
             ret_ty: sig.ret.clone(),
         }
     }
@@ -116,6 +119,14 @@ pub fn generate(program: &Program, typed: &Typed) -> String {
             cg.emit_class(c);
             cg.out.push('\n');
         }
+    }
+
+    // Emit flat dynamic-dispatch enums for classes that have subclasses.
+    let mut dyn_names: Vec<String> = typed.dyn_classes.iter().cloned().collect();
+    dyn_names.sort();
+    for dn in dyn_names {
+        cg.emit_dyn_enum(&dn);
+        cg.out.push('\n');
     }
 
     // Emit top-level functions.
@@ -173,6 +184,10 @@ pub fn generate(program: &Program, typed: &Typed) -> String {
 }
 
 impl<'a> Codegen<'a> {
+    pub fn rt(&self, ty: &Type) -> String {
+        ty.to_rust_with(&self.typed.dyn_classes)
+    }
+
     pub fn fresh_tmp(&mut self) -> String {
         let id = self.tmp_counter;
         self.tmp_counter += 1;
@@ -206,10 +221,225 @@ impl<'a> Codegen<'a> {
                 self.line(&format!(
                     "let mut {}: {} = Default::default();",
                     escape_rust_ident(name),
-                    ty.to_rust()
+                    self.rt(ty)
                 ));
             }
         }
+    }
+
+    fn emit_dyn_enum(&mut self, cname: &str) {
+        let rc = escape_rust_type_name(cname);
+        let enum_name = format!("{}Dyn", rc);
+        let descs = self
+            .typed
+            .class_descendants
+            .get(cname)
+            .cloned()
+            .unwrap_or_default();
+        let mut variants = vec![cname.to_string()];
+        variants.extend(descs.iter().cloned());
+
+        self.line("#[derive(Clone, Debug, PartialEq)]");
+        self.line(&format!("enum {} {{", enum_name));
+        self.indent += 1;
+        for v in &variants {
+            let rv = escape_rust_type_name(v);
+            self.line(&format!("{}({}),", rv, rv));
+        }
+        self.indent -= 1;
+        self.line("}");
+        self.out.push('\n');
+
+        // Default
+        self.line(&format!("impl Default for {} {{", enum_name));
+        self.indent += 1;
+        self.line("fn default() -> Self {");
+        self.indent += 1;
+        self.line(&format!("{}::{}({}::default())", enum_name, rc, rc));
+        self.indent -= 1;
+        self.line("}");
+        self.indent -= 1;
+        self.line("}");
+        self.out.push('\n');
+
+        // RatShow
+        self.line(&format!("impl RatShow for {} {{", enum_name));
+        self.indent += 1;
+        self.line("fn rat_repr(&self) -> String {");
+        self.indent += 1;
+        self.line("match self {");
+        self.indent += 1;
+        for v in &variants {
+            let rv = escape_rust_type_name(v);
+            self.line(&format!("{}::{}(__rat_o) => __rat_o.rat_repr(),", enum_name, rv));
+        }
+        self.indent -= 1;
+        self.line("}");
+        self.indent -= 1;
+        self.line("}");
+        self.line("fn rat_str(&self) -> String {");
+        self.indent += 1;
+        self.line("match self {");
+        self.indent += 1;
+        for v in &variants {
+            let rv = escape_rust_type_name(v);
+            self.line(&format!("{}::{}(__rat_o) => __rat_o.rat_str(),", enum_name, rv));
+        }
+        self.indent -= 1;
+        self.line("}");
+        self.indent -= 1;
+        self.line("}");
+        self.indent -= 1;
+        self.line("}");
+        self.out.push('\n');
+
+        // From<VariantStruct> for CDyn
+        for v in &variants {
+            let rv = escape_rust_type_name(v);
+            self.line(&format!("impl From<{}> for {} {{", rv, enum_name));
+            self.indent += 1;
+            self.line(&format!("fn from(__rat_o: {}) -> Self {{", rv));
+            self.indent += 1;
+            self.line(&format!("{}::{}(__rat_o)", enum_name, rv));
+            self.indent -= 1;
+            self.line("}");
+            self.indent -= 1;
+            self.line("}");
+        }
+
+        // From<DescDyn> for CDyn
+        for d in &descs {
+            if !self.typed.dyn_classes.contains(d) {
+                continue;
+            }
+            let rd = escape_rust_type_name(d);
+            let d_enum = format!("{}Dyn", rd);
+            let d_descs = self
+                .typed
+                .class_descendants
+                .get(d)
+                .cloned()
+                .unwrap_or_default();
+            let mut d_variants = vec![d.clone()];
+            d_variants.extend(d_descs);
+            self.line(&format!("impl From<{}> for {} {{", d_enum, enum_name));
+            self.indent += 1;
+            self.line(&format!("fn from(__rat_o: {}) -> Self {{", d_enum));
+            self.indent += 1;
+            self.line("match __rat_o {");
+            self.indent += 1;
+            for dv in &d_variants {
+                let rdv = escape_rust_type_name(dv);
+                self.line(&format!(
+                    "{}::{}(__rat_x) => {}::{}(__rat_x),",
+                    d_enum, rdv, enum_name, rdv
+                ));
+            }
+            self.indent -= 1;
+            self.line("}");
+            self.indent -= 1;
+            self.line("}");
+            self.indent -= 1;
+            self.line("}");
+        }
+        self.out.push('\n');
+
+        // Field getters and dynamic dispatch methods.
+        let cinfo = self.typed.classes.get(cname).unwrap().clone();
+        self.line(&format!("impl {} {{", enum_name));
+        self.indent += 1;
+        for f in &cinfo.fields {
+            let rf = escape_rust_ident(&f.name);
+            let rty = self.rt(&f.ty);
+            self.line(&format!("fn __rat_get_{}(&self) -> &{} {{", rf, rty));
+            self.indent += 1;
+            self.line("match self {");
+            self.indent += 1;
+            for v in &variants {
+                let rv = escape_rust_type_name(v);
+                self.line(&format!(
+                    "{}::{}(__rat_o) => &__rat_o.{},",
+                    enum_name, rv, rf
+                ));
+            }
+            self.indent -= 1;
+            self.line("}");
+            self.indent -= 1;
+            self.line("}");
+
+            self.line(&format!("fn __rat_get_{}_mut(&mut self) -> &mut {} {{", rf, rty));
+            self.indent += 1;
+            self.line("match self {");
+            self.indent += 1;
+            for v in &variants {
+                let rv = escape_rust_type_name(v);
+                self.line(&format!(
+                    "{}::{}(__rat_o) => &mut __rat_o.{},",
+                    enum_name, rv, rf
+                ));
+            }
+            self.indent -= 1;
+            self.line("}");
+            self.indent -= 1;
+            self.line("}");
+        }
+
+        for mname in &cinfo.methods {
+            if mname == "__init__" || mname.starts_with("__rat_super_") {
+                continue;
+            }
+            let key = format!("{}::{}", cname, mname);
+            let Some(sig) = self.typed.func_sigs.get(&key).cloned() else {
+                continue;
+            };
+            let mut params = vec![if sig.self_mut {
+                "&mut self".to_string()
+            } else {
+                "&self".to_string()
+            }];
+            let mut arg_names = Vec::new();
+            for (i, p) in sig.params.iter().enumerate() {
+                let mode = sig.param_modes.get(i).copied().unwrap_or(ParamMode::Owned);
+                let rn = escape_rust_ident(&p.name);
+                let rty = self.rt(&p.ty);
+                match mode {
+                    ParamMode::Owned => params.push(format!("{}: {}", rn, rty)),
+                    ParamMode::Borrow => params.push(format!("{}: &{}", rn, rty)),
+                    ParamMode::BorrowMut => params.push(format!("{}: &mut {}", rn, rty)),
+                }
+                arg_names.push(rn);
+            }
+            let ret_str = if sig.ret == Type::None {
+                String::new()
+            } else {
+                format!(" -> {}", self.rt(&sig.ret))
+            };
+            self.line(&format!(
+                "fn {}({}){} {{",
+                escape_rust_ident(mname),
+                params.join(", "),
+                ret_str
+            ));
+            self.indent += 1;
+            self.line("match self {");
+            self.indent += 1;
+            for v in &variants {
+                let rv = escape_rust_type_name(v);
+                self.line(&format!(
+                    "{}::{}(__rat_o) => __rat_o.{}({}),",
+                    enum_name,
+                    rv,
+                    escape_rust_ident(mname),
+                    arg_names.join(", ")
+                ));
+            }
+            self.indent -= 1;
+            self.line("}");
+            self.indent -= 1;
+            self.line("}");
+        }
+        self.indent -= 1;
+        self.line("}");
     }
 
     fn emit_class(&mut self, c: &ClassDef) {
@@ -223,7 +453,7 @@ impl<'a> Codegen<'a> {
             self.line(&format!(
                 "{}: {},",
                 escape_rust_ident(&f.name),
-                f.ty.to_rust()
+                self.rt(&f.ty)
             ));
         }
         self.indent -= 1;
@@ -307,7 +537,7 @@ impl<'a> Codegen<'a> {
                 for (i, p) in init_sig.params.iter().enumerate() {
                     let mode = init_sig.param_modes.get(i).copied().unwrap_or(ParamMode::Owned);
                     let rname = escape_rust_ident(&p.name);
-                    let rty = p.ty.to_rust();
+                    let rty = self.rt(&p.ty);
                     let p_str = match mode {
                         ParamMode::Owned => format!("{}: {}", rname, rty),
                         ParamMode::Borrow => format!("{}: &{}", rname, rty),
@@ -351,7 +581,7 @@ impl<'a> Codegen<'a> {
         for (i, p) in sig.params.iter().enumerate() {
             let mode = sig.param_modes.get(i).copied().unwrap_or(ParamMode::Owned);
             let rname = escape_rust_ident(&p.name);
-            let rty = p.ty.to_rust();
+            let rty = self.rt(&p.ty);
             match mode {
                 ParamMode::Owned => params.push(format!("mut {}: {}", rname, rty)),
                 ParamMode::Borrow => params.push(format!("mut {}: &{}", rname, rty)),
@@ -367,7 +597,7 @@ impl<'a> Codegen<'a> {
         let ret_str = if sig.ret == Type::None {
             String::new()
         } else {
-            format!(" -> {}", sig.ret.to_rust())
+            format!(" -> {}", self.rt(&sig.ret))
         };
         self.line(&format!(
             "fn {}({}){} {{",

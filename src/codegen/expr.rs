@@ -49,8 +49,21 @@ impl<'a> Codegen<'a> {
                 if let Some(AttrKind::MathConst(mc)) = self.typed.attr_info.get(&expr.id) {
                     return math_const_rust(mc).to_string();
                 }
+                let is_self_base = ctx.has_self && matches!(&value.kind, ExprKind::Name(n) if n == "self");
+                let vt = self
+                    .typed
+                    .node_types
+                    .get(&value.id)
+                    .cloned()
+                    .unwrap_or(Type::Unknown);
+                let is_dyn = !is_self_base
+                    && matches!(&vt, Type::Class(cn) if self.typed.dyn_classes.contains(cn));
                 let base = self.emit_place(value, ctx);
-                format!("{}.{}", base, escape_rust_ident(name))
+                if is_dyn {
+                    format!("(*({}).__rat_get_{}())", base, escape_rust_ident(name))
+                } else {
+                    format!("{}.{}", base, escape_rust_ident(name))
+                }
             }
             ExprKind::Index { value, index } => {
                 let vt = self
@@ -139,8 +152,21 @@ impl<'a> Codegen<'a> {
                 }
             }
             ExprKind::Attr { value, name } => {
+                let is_self_base = ctx.has_self && matches!(&value.kind, ExprKind::Name(n) if n == "self");
+                let vt = self
+                    .typed
+                    .node_types
+                    .get(&value.id)
+                    .cloned()
+                    .unwrap_or(Type::Unknown);
+                let is_dyn = !is_self_base
+                    && matches!(&vt, Type::Class(cn) if self.typed.dyn_classes.contains(cn));
                 let base = self.emit_place(value, ctx);
-                format!("&mut {}.{}", base, escape_rust_ident(name))
+                if is_dyn {
+                    format!("({}).__rat_get_{}_mut()", base, escape_rust_ident(name))
+                } else {
+                    format!("&mut {}.{}", base, escape_rust_ident(name))
+                }
             }
             ExprKind::Index { value, index } => {
                 let vt = self
@@ -182,6 +208,24 @@ impl<'a> Codegen<'a> {
             if !matches!(got, Type::Optional(_)) {
                 let v = self.emit_value_coerced(expr, Some(inner), ctx);
                 return Self::wrap_some(v, inner);
+            }
+            if let (Type::Optional(got_inner), Type::Class(sup)) = (&got, inner.as_ref()) {
+                if let Type::Class(sub) = got_inner.as_ref() {
+                    if sub != sup && self.typed.dyn_classes.contains(sup) {
+                        let v = self.emit_expr_val(expr, ctx);
+                        let sup_dyn = format!("{}Dyn", escape_rust_type_name(sup));
+                        return format!("{}.map(|__rat_b| Box::new({}::from(*__rat_b)))", v, sup_dyn);
+                    }
+                }
+            }
+        }
+        if let Some(Type::Class(sup)) = expected {
+            if let Type::Class(sub) = &got {
+                if sub != sup && self.typed.dyn_classes.contains(sup) {
+                    let v = self.emit_expr_val(expr, ctx);
+                    let sup_dyn = format!("{}Dyn", escape_rust_type_name(sup));
+                    return format!("{}::from({})", sup_dyn, v);
+                }
             }
         }
         if matches!(expected, Some(Type::Float)) {
@@ -315,6 +359,14 @@ impl<'a> Codegen<'a> {
                     } else {
                         format!("({}).clone().unwrap()", p)
                     }
+                } else if n == "self" && ctx.has_self {
+                    if let Some(sc) = &ctx.self_class {
+                        if self.typed.dyn_classes.contains(sc) {
+                            let s_dyn = format!("{}Dyn", escape_rust_type_name(sc));
+                            return format!("{}::from(({}).clone())", s_dyn, p);
+                        }
+                    }
+                    format!("({}).clone()", p)
                 } else if !ty.is_copy() {
                     format!("({}).clone()", p)
                 } else {
@@ -753,8 +805,13 @@ impl<'a> Codegen<'a> {
                     ctx,
                 );
                 let rc = escape_rust_type_name(cname);
-                format!("{}{}::__rat_new({})", call_args.0, rc, call_args.1.join(", "))
-                    .with_optional_block(call_args.2)
+                let inner = format!("{}{}::__rat_new({})", call_args.0, rc, call_args.1.join(", "))
+                    .with_optional_block(call_args.2);
+                if self.typed.dyn_classes.contains(cname) {
+                    format!("{}Dyn::{}({})", rc, rc, inner)
+                } else {
+                    inner
+                }
             }
             CallKind::ClassFieldInit(cname) => {
                 let cinfo_cls = self.typed.classes.get(cname).unwrap();
@@ -770,7 +827,12 @@ impl<'a> Codegen<'a> {
                     };
                     fields.push(format!("{}: {}", escape_rust_ident(&f.name), val));
                 }
-                format!("{} {{ {} }}", rc, fields.join(", "))
+                let inner = format!("{} {{ {} }}", rc, fields.join(", "));
+                if self.typed.dyn_classes.contains(cname) {
+                    format!("{}Dyn::{}({})", rc, rc, inner)
+                } else {
+                    inner
+                }
             }
             CallKind::ClassMethod { class_name, method } => {
                 let ExprKind::Attr { value: recv, .. } = &callee.kind else {
@@ -811,6 +873,50 @@ impl<'a> Codegen<'a> {
                 self.emit_builtin_method(recv, method, args, ctx)
             }
             CallKind::Builtin(bname) => self.emit_builtin(bname, args, ctx),
+            CallKind::IsInstance { target_class } => {
+                let val_expr = &args[0].value;
+                let vt = self
+                    .typed
+                    .node_types
+                    .get(&val_expr.id)
+                    .cloned()
+                    .unwrap_or(Type::Unknown);
+                match vt {
+                    Type::Class(cn) => {
+                        let is_self_base = ctx.has_self
+                            && matches!(&val_expr.kind, ExprKind::Name(n) if n == "self");
+                        if is_self_base || !self.typed.dyn_classes.contains(&cn) {
+                            if self.typed.is_subtype(&cn, target_class) {
+                                "true".to_string()
+                            } else {
+                                "false".to_string()
+                            }
+                        } else {
+                            let enum_name = format!("{}Dyn", escape_rust_type_name(&cn));
+                            let mut match_arms = Vec::new();
+                            let descs = self
+                                .typed
+                                .class_descendants
+                                .get(&cn)
+                                .cloned()
+                                .unwrap_or_default();
+                            for cand in std::iter::once(cn.clone()).chain(descs.into_iter()) {
+                                if self.typed.is_subtype(&cand, target_class) {
+                                    let rv = escape_rust_type_name(&cand);
+                                    match_arms.push(format!("{}::{}(_)", enum_name, rv));
+                                }
+                            }
+                            if match_arms.is_empty() {
+                                "false".to_string()
+                            } else {
+                                let p = self.emit_place(val_expr, ctx);
+                                format!("matches!({}, {})", p, match_arms.join(" | "))
+                            }
+                        }
+                    }
+                    _ => "false".to_string(),
+                }
+            }
             CallKind::MathFn(mname) => self.emit_math_fn(mname, args, ctx),
         }
     }
@@ -878,7 +984,8 @@ impl<'a> Codegen<'a> {
                         .unwrap_or(Type::Unknown);
                     let needs_opt_wrap = matches!(&p.ty, Type::Optional(_))
                         && !matches!(&got_ty, Type::Optional(_));
-                    if needs_opt_wrap {
+                    let needs_dyn_upcast = matches!((&p.ty, &got_ty), (Type::Class(sup), Type::Class(sub)) if sup != sub && self.typed.dyn_classes.contains(sup));
+                    if needs_opt_wrap || needs_dyn_upcast {
                         let v = self.emit_value_coerced(expr_ref, Some(&p.ty), ctx);
                         if has_any_mut {
                             let tmp = self.fresh_tmp();

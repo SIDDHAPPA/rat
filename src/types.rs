@@ -86,37 +86,66 @@ impl Type {
     }
 
     pub fn to_rust(&self) -> String {
+        self.to_rust_with(&std::collections::HashSet::new())
+    }
+
+    pub fn to_rust_with(&self, dyn_classes: &std::collections::HashSet<String>) -> String {
         match self {
             Type::Int => "i64".into(),
             Type::Float => "f64".into(),
             Type::Bool => "bool".into(),
             Type::Str => "String".into(),
             Type::None => "()".into(),
-            Type::List(t) => format!("Vec<{}>", t.to_rust()),
-            Type::Dict(k, v) => format!("std::collections::BTreeMap<{}, {}>", k.to_rust(), v.to_rust()),
+            Type::List(t) => format!("Vec<{}>", t.to_rust_with(dyn_classes)),
+            Type::Dict(k, v) => format!(
+                "std::collections::BTreeMap<{}, {}>",
+                k.to_rust_with(dyn_classes),
+                v.to_rust_with(dyn_classes)
+            ),
             Type::Tuple(ts) => {
                 if ts.is_empty() {
                     "()".into()
                 } else if ts.len() == 1 {
-                    format!("({},)", ts[0].to_rust())
+                    format!("({},)", ts[0].to_rust_with(dyn_classes))
                 } else {
-                    let inner: Vec<String> = ts.iter().map(|t| t.to_rust()).collect();
+                    let inner: Vec<String> = ts.iter().map(|t| t.to_rust_with(dyn_classes)).collect();
                     format!("({})", inner.join(", "))
                 }
             }
-            Type::Class(name) => escape_rust_type_name(name),
+            Type::Class(name) => {
+                if dyn_classes.contains(name) {
+                    format!("{}Dyn", escape_rust_type_name(name))
+                } else {
+                    escape_rust_type_name(name)
+                }
+            }
             Type::Optional(inner) => match inner.as_ref() {
-                Type::Class(cn) => format!("Option<Box<{}>>", escape_rust_type_name(cn)),
-                other => format!("Option<{}>", other.to_rust()),
+                Type::Class(cn) => {
+                    let cn_r = if dyn_classes.contains(cn) {
+                        format!("{}Dyn", escape_rust_type_name(cn))
+                    } else {
+                        escape_rust_type_name(cn)
+                    };
+                    format!("Option<Box<{}>>", cn_r)
+                }
+                other => format!("Option<{}>", other.to_rust_with(dyn_classes)),
             },
             Type::Exception => "RatException".into(),
             Type::Range => "RatRange".into(),
-            Type::Enumerate(t) => format!("Vec<(i64, {})>", t.to_rust()),
-            Type::Zip(a, b) => format!("Vec<({}, {})>", a.to_rust(), b.to_rust()),
-            Type::Reversed(t) => format!("Vec<{}>", t.to_rust()),
-            Type::DictKeys(k) => format!("Vec<{}>", k.to_rust()),
-            Type::DictValues(v) => format!("Vec<{}>", v.to_rust()),
-            Type::DictItems(k, v) => format!("Vec<({}, {})>", k.to_rust(), v.to_rust()),
+            Type::Enumerate(t) => format!("Vec<(i64, {})>", t.to_rust_with(dyn_classes)),
+            Type::Zip(a, b) => format!(
+                "Vec<({}, {})>",
+                a.to_rust_with(dyn_classes),
+                b.to_rust_with(dyn_classes)
+            ),
+            Type::Reversed(t) => format!("Vec<{}>", t.to_rust_with(dyn_classes)),
+            Type::DictKeys(k) => format!("Vec<{}>", k.to_rust_with(dyn_classes)),
+            Type::DictValues(v) => format!("Vec<{}>", v.to_rust_with(dyn_classes)),
+            Type::DictItems(k, v) => format!(
+                "Vec<({}, {})>",
+                k.to_rust_with(dyn_classes),
+                v.to_rust_with(dyn_classes)
+            ),
             Type::Var(_) | Type::Unknown => "()".into(),
         }
     }

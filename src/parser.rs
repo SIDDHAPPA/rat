@@ -127,7 +127,10 @@ impl Parser {
             items.push(item);
             self.skip_newlines();
         }
-        Ok(Program { items })
+        Ok(Program {
+            items,
+            next_id: self.next_id,
+        })
     }
 
     fn parse_import(&mut self) -> Result<ImportStmt, Diagnostic> {

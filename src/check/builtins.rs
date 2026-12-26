@@ -17,6 +17,7 @@ pub const BUILTIN_NAMES: &[&str] = &[
     "input",
     "list",
     "round",
+    "isinstance",
 ];
 
 pub const LIST_METHODS: &[&str] = &[

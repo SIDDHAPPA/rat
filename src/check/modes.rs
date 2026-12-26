@@ -82,6 +82,65 @@ pub fn analyze_modes(program: &Program, typed: &mut Typed) {
             }
         }
 
+        // Unify self_mut (OR) and param modes (max) across inheritance override families.
+        let dyn_list: Vec<String> = typed.dyn_classes.iter().cloned().collect();
+        for base in &dyn_list {
+            let Some(base_methods) = typed.classes.get(base).map(|c| c.methods.clone()) else {
+                continue;
+            };
+            let descs = typed
+                .class_descendants
+                .get(base)
+                .cloned()
+                .unwrap_or_default();
+            for mname in base_methods {
+                if mname == "__init__" || mname.starts_with("__rat_super_") {
+                    continue;
+                }
+                let mut family_keys = vec![format!("{}::{}", base, mname)];
+                for d in &descs {
+                    let dk = format!("{}::{}", d, mname);
+                    if typed.func_sigs.contains_key(&dk) {
+                        family_keys.push(dk);
+                    }
+                }
+                let any_self_mut = family_keys
+                    .iter()
+                    .any(|k| typed.func_sigs.get(k).map(|s| s.self_mut).unwrap_or(false));
+                let nparams = typed
+                    .func_sigs
+                    .get(&family_keys[0])
+                    .map(|s| s.params.len())
+                    .unwrap_or(0);
+                let mut max_modes = vec![ParamMode::Borrow; nparams];
+                for k in &family_keys {
+                    if let Some(s) = typed.func_sigs.get(k) {
+                        for (i, m) in s.param_modes.iter().enumerate() {
+                            if i < max_modes.len() {
+                                max_modes[i] = merge_mode(max_modes[i], *m);
+                            }
+                        }
+                    }
+                }
+                for k in &family_keys {
+                    if let Some(s) = typed.func_sigs.get_mut(k) {
+                        if any_self_mut && !s.self_mut {
+                            s.self_mut = true;
+                            changed = true;
+                        }
+                        for (i, mm) in max_modes.iter().enumerate() {
+                            if i < s.param_modes.len() && s.param_modes[i] != *mm {
+                                if !s.params[i].ty.is_copy() {
+                                    s.param_modes[i] = *mm;
+                                    changed = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         if !changed {
             break;
         }
@@ -420,7 +479,10 @@ fn visit_expr(
                             }
                         }
                     }
-                    CallKind::ClassFieldInit(_) | CallKind::Builtin(_) | CallKind::MathFn(_) => {}
+                    CallKind::ClassFieldInit(_)
+                    | CallKind::Builtin(_)
+                    | CallKind::IsInstance { .. }
+                    | CallKind::MathFn(_) => {}
                 }
             } else {
                 visit_expr(callee, sigs, typed, rebound, mutated);

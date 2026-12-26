@@ -1,0 +1,44 @@
+class Animal:
+    name: str
+
+    def __init__(self, name: str):
+        self.name = name
+
+    def speak(self) -> str:
+        return "..."
+
+    def describe(self) -> str:
+        return f"{self.name} says {self.speak()}"
+
+class Dog(Animal):
+    breed: str
+
+    def __init__(self, name: str, breed: str):
+        super().__init__(name)
+        self.breed = breed
+
+    def speak(self) -> str:
+        return "woof"
+
+class Puppy(Dog):
+    def speak(self) -> str:
+        return super().speak() + "!"
+
+def introduce(a: Animal):
+    print("intro:", a.describe())
+
+def main():
+    animals: list[Animal] = [
+        Animal("Cat"),
+        Dog("Rex", "Lab"),
+        Puppy("Tiny", "Pug"),
+    ]
+    for a in animals:
+        print(a.describe())
+    for a in animals:
+        print(a.name, isinstance(a, Dog), isinstance(a, Puppy), isinstance(a, Animal))
+    animals[1].name = "Max"
+    print(animals[1].name)
+    d = Dog("Buddy", "Corgi")
+    introduce(d)
+    print(d.breed)

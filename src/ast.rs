@@ -6,6 +6,7 @@ pub struct NodeId(pub u32);
 #[derive(Clone, Debug, PartialEq)]
 pub struct Program {
     pub items: Vec<TopItem>,
+    pub next_id: u32,
 }
 
 #[derive(Clone, Debug, PartialEq)]

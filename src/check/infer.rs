@@ -48,6 +48,9 @@ pub fn infer_program(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
             attr_info: HashMap::new(),
             narrowed: HashSet::new(),
             user_exceptions: Vec::new(),
+            dyn_classes: HashSet::new(),
+            class_descendants: HashMap::new(),
+            class_bases: HashMap::new(),
             imports: ImportInfo::default(),
             has_toplevel_stmts: false,
             has_user_main: false,
@@ -75,6 +78,7 @@ pub fn infer_program(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
     checker.collect_classes();
     checker.check_class_cycles();
     checker.collect_functions();
+    checker.check_method_overrides();
     checker.collect_toplevel_vars();
     checker.check_class_field_defaults();
 
@@ -246,12 +250,9 @@ impl<'a> Checker<'a> {
                 if user_exc_set.contains(&c.name) {
                     continue;
                 }
-                if let Some((_, bspan)) = &c.base {
-                    self.diags.push(Diagnostic::new(
-                        "inheritance isn't supported yet",
-                        *bspan,
-                    ));
-                }
+                self.typed
+                    .class_bases
+                    .insert(c.name.clone(), c.base.as_ref().map(|(b, _)| b.clone()));
                 if self.typed.classes.contains_key(&c.name) {
                     self.diags.push(Diagnostic::new(
                         format!("class `{}` is defined more than once", c.name),
@@ -263,6 +264,7 @@ impl<'a> Checker<'a> {
                     c.name.clone(),
                     ClassInfo {
                         name: c.name.clone(),
+                        base: c.base.as_ref().map(|(b, _)| b.clone()),
                         fields: Vec::new(),
                         methods: Vec::new(),
                         has_init: false,
@@ -306,6 +308,72 @@ impl<'a> Checker<'a> {
                     info.has_str = has_str;
                 }
             }
+        }
+
+        // Compute descendants and dyn_classes (any class with at least one subclass).
+        let class_names: Vec<String> = self.typed.classes.keys().cloned().collect();
+        for cname in &class_names {
+            let mut cur = self.typed.class_bases.get(cname).and_then(|b| b.clone());
+            while let Some(anc) = cur {
+                self.typed
+                    .class_descendants
+                    .entry(anc.clone())
+                    .or_default()
+                    .push(cname.clone());
+                self.typed.dyn_classes.insert(anc.clone());
+                cur = self.typed.class_bases.get(&anc).and_then(|b| b.clone());
+            }
+        }
+        for v in self.typed.class_descendants.values_mut() {
+            v.sort();
+            v.dedup();
+        }
+    }
+
+    fn check_method_overrides(&mut self) {
+        let mut checks = Vec::new();
+        for item in &self.program.items {
+            if let TopItem::Class(c) = item {
+                let Some((bname, _)) = &c.base else {
+                    continue;
+                };
+                if !self.typed.classes.contains_key(bname) {
+                    continue;
+                }
+                for m in &c.methods {
+                    if m.name == "__init__" || m.name.starts_with("__rat_super_") {
+                        continue;
+                    }
+                    let child_key = format!("{}::{}", c.name, m.name);
+                    let parent_key = format!("{}::{}", bname, m.name);
+                    if let (Some(csig), Some(psig)) = (
+                        self.typed.func_sigs.get(&child_key),
+                        self.typed.func_sigs.get(&parent_key),
+                    ) {
+                        let params_match = csig.params.len() == psig.params.len()
+                            && csig
+                                .params
+                                .iter()
+                                .zip(psig.params.iter())
+                                .all(|(a, b)| a.ty == b.ty);
+                        let ret_match = !csig.ret_annotated
+                            || !psig.ret_annotated
+                            || csig.ret == psig.ret;
+                        if !params_match || !ret_match {
+                            checks.push((m.name.clone(), bname.clone(), m.name_span));
+                        }
+                    }
+                }
+            }
+        }
+        for (mname, bname, span) in checks {
+            self.diags.push(Diagnostic::new(
+                format!(
+                    "override `{}` must have the same parameters and return type as in `{}`",
+                    mname, bname
+                ),
+                span,
+            ));
         }
     }
 
@@ -782,18 +850,25 @@ impl<'a> Checker<'a> {
         if re == Type::Float && rg == Type::Int {
             return Ok(Type::Float);
         }
+        if let Type::Class(sup) = &re {
+            if let Type::Class(sub) = &rg {
+                if self.typed.is_subtype(sub, sup) {
+                    return Ok(re.clone());
+                }
+            }
+        }
         if let Type::Optional(inner) = &re {
             if rg == Type::None {
                 return Ok(re.clone());
             }
             if let Type::Optional(got_inner) = &rg {
-                let u = self.store.unify(inner, got_inner)?;
+                let u = self.compat(inner, got_inner)?;
                 return Ok(Type::Optional(Box::new(u)));
             }
             if **inner == Type::Float && rg == Type::Int {
                 return Ok(re.clone());
             }
-            let u = self.store.unify(inner, &rg)?;
+            let u = self.compat(inner, &rg)?;
             return Ok(Type::Optional(Box::new(u)));
         }
         self.store.unify(expected, got)
@@ -1711,6 +1786,7 @@ impl<'a> Checker<'a> {
                     let elem = elem_hint.unwrap_or_else(|| self.store.fresh_var());
                     Type::List(Box::new(elem))
                 } else {
+                    let has_elem_hint = elem_hint.is_some();
                     let elem = elem_hint.unwrap_or_else(|| self.store.fresh_var());
                     let mut saw_float = false;
                     let mut all_num = true;
@@ -1727,10 +1803,15 @@ impl<'a> Checker<'a> {
                     if all_num && saw_float {
                         let _ = self.store.unify(&elem, &Type::Float);
                         Type::List(Box::new(Type::Float))
-                    } else {
+                    } else if has_elem_hint {
                         for e in elts {
-                            let et = self.typed.node_types.get(&e.id).cloned().unwrap_or(Type::Unknown);
-                            if let Err((a, b)) = self.store.unify(&elem, &et) {
+                            let et = self
+                                .typed
+                                .node_types
+                                .get(&e.id)
+                                .cloned()
+                                .unwrap_or(Type::Unknown);
+                            if let Err((a, b)) = self.compat(&elem, &et) {
                                 self.diags.push(Diagnostic::new(
                                     format!(
                                         "list elements must have the same type: expected `{}`, got `{}`",
@@ -1739,6 +1820,43 @@ impl<'a> Checker<'a> {
                                     ),
                                     e.span,
                                 ));
+                            }
+                        }
+                        Type::List(Box::new(self.store.resolve(&elem)))
+                    } else {
+                        let mut class_list: Vec<String> = Vec::new();
+                        for e in elts {
+                            let et = self.typed.node_types.get(&e.id).cloned().unwrap_or(Type::Unknown);
+                            if let Type::Class(cn) = self.store.deep_resolve(&et) {
+                                class_list.push(cn);
+                            }
+                            if let Err((a, b)) = self.store.unify(&elem, &et) {
+                                let ra = self.store.deep_resolve(&a);
+                                let rb = self.store.deep_resolve(&b);
+                                let mut d = Diagnostic::new(
+                                    format!(
+                                        "list elements must have the same type: expected `{}`, got `{}`",
+                                        ra.display(),
+                                        rb.display()
+                                    ),
+                                    e.span,
+                                );
+                                if let (Type::Class(ca), Type::Class(cb)) = (&ra, &rb) {
+                                    // Find common ancestor if any.
+                                    let mut cur = self.typed.class_bases.get(ca).and_then(|x| x.clone());
+                                    while let Some(anc) = cur {
+                                        if self.typed.is_subtype(cb, &anc) {
+                                            d = d.with_help(format!(
+                                                "write `xs: list[{}] = [...]`",
+                                                anc
+                                            ));
+                                            break;
+                                        }
+                                        cur = self.typed.class_bases.get(&anc).and_then(|x| x.clone());
+                                    }
+                                    let _ = &class_list;
+                                }
+                                self.diags.push(d);
                             }
                         }
                         Type::List(Box::new(self.store.resolve(&elem)))
@@ -2312,6 +2430,44 @@ impl<'a> Checker<'a> {
         }
 
         // 4. Builtin function
+        if name == "isinstance" {
+            if args.len() != 2 {
+                self.diags.push(Diagnostic::new(
+                    "`isinstance` expects 2 arguments (value, ClassName)",
+                    span,
+                ));
+                return Type::Bool;
+            }
+            let _ = self.check_expr(&args[0].value, None, false);
+            let cls_name = match &args[1].value.kind {
+                ExprKind::Name(n) => Some(n.clone()),
+                _ => None,
+            };
+            match cls_name {
+                Some(cn) if self.typed.classes.contains_key(&cn) => {
+                    self.typed.call_info.insert(
+                        call_id,
+                        CallInfo {
+                            kind: CallKind::IsInstance { target_class: cn },
+                            arg_map: vec![Some(0)],
+                        },
+                    );
+                }
+                Some(cn) => {
+                    self.diags.push(Diagnostic::new(
+                        format!("unknown class `{}`", cn),
+                        args[1].span,
+                    ));
+                }
+                None => {
+                    self.diags.push(Diagnostic::new(
+                        "`isinstance` second argument must be a class name",
+                        args[1].span,
+                    ));
+                }
+            }
+            return Type::Bool;
+        }
         if BUILTIN_NAMES.contains(&name.as_str()) {
             return self.check_builtin_call(call_id, name, args, span);
         }
