@@ -128,7 +128,7 @@ pub fn analyze_modes(program: &Program, typed: &mut Typed) {
                 let old = sig.param_modes[i];
                 let new_mode = if mutated.contains(&p.name) {
                     ParamMode::BorrowMut
-                } else if sig.is_async || rebound.contains(&p.name) || is_kept(&p.name) {
+                } else if sig.is_async || sig.is_generator || rebound.contains(&p.name) || is_kept(&p.name) {
                     ParamMode::Owned
                 } else {
                     ParamMode::Borrow

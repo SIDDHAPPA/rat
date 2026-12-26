@@ -1,0 +1,2 @@
+this `yield` should give `int`, not `str`
+3:11

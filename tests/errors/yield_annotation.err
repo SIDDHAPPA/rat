@@ -1,0 +1,2 @@
+a function with `yield` returns an `Iterator[...]`, not `int`
+1:12

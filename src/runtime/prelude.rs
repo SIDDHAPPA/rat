@@ -78,7 +78,7 @@ impl<R, F: std::future::Future<Output = RatFlow<R>>> std::future::Future for Rat
 fn rat_builtin_exc_parent(kind: &str) -> Option<&'static str> {
     match kind {
         "ArithmeticError" | "LookupError" | "ValueError" | "TypeError" | "RuntimeError"
-        | "AssertionError" | "NameError" | "NotImplementedError" | "OSError" | "EOFError" => Some("Exception"),
+        | "AssertionError" | "NameError" | "StopIteration" | "NotImplementedError" | "OSError" | "EOFError" => Some("Exception"),
         "IOError" | "FileNotFoundError" => Some("OSError"),
         "RecursionError" => Some("RuntimeError"),
         "ZeroDivisionError" | "OverflowError" => Some("ArithmeticError"),
@@ -2590,6 +2590,149 @@ fn rat_gather_loop<R: Send + 'static>(tasks: Vec<RatTask<R>>) -> Vec<R> {
         rat_idle();
     }
     results.into_iter().map(|o| o.unwrap()).collect()
+}
+
+/// A generator. Copies share their place in it, like all iterators do in Python.
+struct RatGen<T>(std::sync::Arc<RatGenCell<T>>);
+
+/// Only the thread that has set `running` may use `items`, which is None once there are no more.
+struct RatGenCell<T> {
+    running: std::sync::atomic::AtomicBool,
+    items: std::cell::UnsafeCell<Option<std::boxed::Box<dyn Iterator<Item = T> + Send>>>,
+}
+
+unsafe impl<T: Send> Sync for RatGenCell<T> {}
+
+/// Where the body of a generator puts a value for the code that runs it. Both only use it while
+/// `RatGenCell::running` is set for them.
+struct RatOut<T>(std::sync::Arc<std::cell::UnsafeCell<Option<T>>>);
+
+unsafe impl<T: Send> Send for RatOut<T> {}
+unsafe impl<T: Send> Sync for RatOut<T> {}
+
+/// The body of a generator, which stops at each `yield` after putting the value in `out`.
+struct RatGenBody<T> {
+    body: std::pin::Pin<std::boxed::Box<dyn std::future::Future<Output = ()> + Send>>,
+    out: RatOut<T>,
+}
+
+impl<T> Iterator for RatGenBody<T> {
+    type Item = T;
+    fn next(&mut self) -> Option<T> {
+        let waker = rat_noop_waker();
+        let mut cx = std::task::Context::from_waker(&waker);
+        match self.body.as_mut().poll(&mut cx) {
+            std::task::Poll::Pending => unsafe { (*self.out.0.get()).take() },
+            std::task::Poll::Ready(()) => None,
+        }
+    }
+}
+
+/// A `StopIteration` that a generator raises itself would look as if it was done.
+fn rat_gen_error(payload: RatPayload) -> RatPayload {
+    match payload.downcast_ref::<RatException>() {
+        Some(e) if e.kind == "StopIteration" => {
+            rat_payload("RuntimeError", "generator raised StopIteration".to_string())
+        }
+        _ => payload,
+    }
+}
+
+struct RatYield(bool);
+
+fn rat_yield<T>(out: &RatOut<T>, value: T) -> RatYield {
+    unsafe { *out.0.get() = Some(value) };
+    RatYield(false)
+}
+
+impl std::future::Future for RatYield {
+    type Output = ();
+    fn poll(mut self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>) -> std::task::Poll<()> {
+        match std::mem::replace(&mut self.0, true) {
+            true => std::task::Poll::Ready(()),
+            false => std::task::Poll::Pending,
+        }
+    }
+}
+
+impl<T: Send + 'static> RatGen<T> {
+    fn new<F: std::future::Future<Output = ()> + Send + 'static>(body: impl FnOnce(RatOut<T>) -> F) -> Self {
+        let slot = std::sync::Arc::new(std::cell::UnsafeCell::new(None));
+        let body = std::boxed::Box::pin(body(RatOut(slot.clone())));
+        Self::with(Some(std::boxed::Box::new(RatGenBody { body, out: RatOut(slot) })))
+    }
+
+    fn from_items(items: Vec<T>) -> Self {
+        Self::with(Some(std::boxed::Box::new(items.into_iter())))
+    }
+}
+
+impl<T> RatGen<T> {
+    fn with(items: Option<std::boxed::Box<dyn Iterator<Item = T> + Send>>) -> Self {
+        RatGen(std::sync::Arc::new(RatGenCell {
+            running: std::sync::atomic::AtomicBool::new(false),
+            items: std::cell::UnsafeCell::new(items),
+        }))
+    }
+}
+
+impl<T> Iterator for RatGen<T> {
+    type Item = T;
+    fn next(&mut self) -> Option<T> {
+        if self.0.running.swap(true, std::sync::atomic::Ordering::Acquire) {
+            rat_raise("ValueError", "generator already executing".to_string());
+        }
+        let items = unsafe { &mut *self.0.items.get() };
+        let item = match items {
+            Some(items) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| items.next())),
+            None => Ok(None),
+        };
+        if !matches!(item, Ok(Some(_))) {
+            *items = None;
+        }
+        self.0.running.store(false, std::sync::atomic::Ordering::Release);
+        item.unwrap_or_else(|payload| std::panic::resume_unwind(rat_gen_error(payload)))
+    }
+}
+
+fn rat_next<T>(item: Option<T>) -> T {
+    item.unwrap_or_else(|| rat_raise("StopIteration", String::new()))
+}
+
+impl<T> Clone for RatGen<T> {
+    fn clone(&self) -> Self {
+        RatGen(self.0.clone())
+    }
+}
+
+impl<T> Default for RatGen<T> {
+    fn default() -> Self {
+        RatGen::with(None)
+    }
+}
+
+impl<T> std::fmt::Debug for RatGen<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<generator>")
+    }
+}
+
+impl<T> PartialEq for RatGen<T> {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl<T> PartialOrd for RatGen<T> {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        std::sync::Arc::as_ptr(&self.0).partial_cmp(&std::sync::Arc::as_ptr(&other.0))
+    }
+}
+
+impl<T> RatShow for RatGen<T> {
+    fn rat_repr(&self) -> String {
+        "<generator>".to_string()
+    }
 }
 
 thread_local! {

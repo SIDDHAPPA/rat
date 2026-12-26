@@ -1,0 +1,115 @@
+def count(n: int) -> Iterator[int]:
+    i = 0
+    while i < n:
+        yield i
+        i += 1
+for x in count(3):
+    print(x)
+print(list(count(4)), sum(count(5)), max(count(3)), sorted(count(3), reverse=True))
+def naturals(start: int = 0):
+    while True:
+        yield start
+        start += 1
+for i, n in enumerate(naturals(10)):
+    if i == 3:
+        break
+    print(i, n)
+for a, b in zip("abc", naturals()):
+    print(a, b)
+g = naturals(5)
+print(next(g), next(g), next(g))
+h = g
+print(next(h), next(g))
+def take(it: Iterator[int], n: int) -> list[int]:
+    out = []
+    for x in it:
+        if len(out) == n:
+            break
+        out.append(x)
+    return out
+print(take(g, 3), next(g))
+def squares(it: Iterator[int]) -> Iterator[int]:
+    for x in it:
+        yield x * x
+def evens(it: Iterator[int]) -> Iterator[int]:
+    for x in it:
+        if x % 2 == 0:
+            yield x
+print(take(evens(squares(naturals(1))), 5))
+print(next(count(0), -1), next(count(1), -1), next(count(0), None))
+c = count(1)
+next(c)
+try:
+    next(c)
+except StopIteration:
+    print("stop")
+def flat(xss: list[list[int]]):
+    for xs in xss:
+        yield from xs
+    yield -1
+print(list(flat([[1, 2], [], [3]])))
+def noisy():
+    print("start")
+    yield 1
+    print("middle")
+    yield 2
+    print("end")
+nn = noisy()
+print("made")
+for x in nn:
+    print("got", x)
+print(list(nn))
+def pairs(xs: list[str]) -> Iterator[tuple[int, str]]:
+    for i, x in enumerate(xs):
+        yield i, x
+for i, s in pairs(["a", "b"]):
+    print(i, s)
+print(dict(pairs(["x", "y"])))
+def careful(xs: list[int]) -> Iterator[str]:
+    for x in xs:
+        try:
+            yield str(10 // x)
+        except ZeroDivisionError:
+            yield "zero"
+        finally:
+            yield "f"
+print(list(careful([1, 0, 5])))
+def failing():
+    yield 1
+    raise ValueError("bad")
+try:
+    for x in failing():
+        print(x)
+except ValueError as e:
+    print("caught", e)
+f = failing()
+next(f)
+try:
+    next(f)
+except ValueError:
+    print("again", list(f))
+print([x + y for x in count(3) for y in count(x)])
+print(next((x for x in [1, 5, 9] if x > 3), None), next((x for x in [1] if x > 3), None))
+it = iter([1, 2, 3])
+print(next(it))
+for x in it:
+    print(x)
+def early(n: int):
+    if n < 0:
+        return
+    yield n
+print(list(early(-1)), list(early(1)))
+print(any(x > 3 for x in naturals()), " ".join(str(x) for x in count(3)))
+a1, b1, *rest = count(5)
+print(a1, b1, rest)
+def perms(xs: list[int]) -> Iterator[list[int]]:
+    if len(xs) <= 1:
+        yield xs[:]
+        return
+    for i in range(len(xs)):
+        for p in perms(xs[:i] + xs[i + 1:]):
+            yield [xs[i]] + p
+print(list(perms([1, 2, 3])))
+def fl() -> Iterator[float]:
+    yield 1
+    yield 2.5

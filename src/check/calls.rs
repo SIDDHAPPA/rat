@@ -616,6 +616,17 @@ pub fn check_async_changes(program: &Program, typed: &Typed, diags: &mut Vec<Dia
         let sig = typed.func_sigs.get(f).filter(|s| s.is_async)?;
         sig.param_modes.iter().position(|m| *m == ParamMode::BorrowMut)
     };
+    // A generator runs after the call, so it has copies of its arguments.
+    for (key, f) in bodies(program, typed) {
+        let Some(sig) = typed.func_sigs.get(&key).filter(|s| s.is_generator) else { continue };
+        if let Some(i) = sig.param_modes.iter().position(|m| *m == ParamMode::BorrowMut) {
+            let msg = format!("a function with `yield` can't modify its parameter `{}`", sig.params[i].name);
+            diags.push(
+                Diagnostic::new(msg, f.name_span)
+                    .with_help("copy it to a new variable first, and modify that one"),
+            );
+        }
+    }
     let mut awaited: HashSet<NodeId> = HashSet::new();
     let mut visit = |e: &Expr| {
         if let ExprKind::Await(inner) = &e.kind {

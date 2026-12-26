@@ -139,7 +139,7 @@ fn other_versions(key: &str, typed: &Typed) -> Vec<String> {
 }
 
 fn can_return(key: &str, typed: &Typed) -> bool {
-    typed.func_sigs.get(key).is_some_and(|s| !s.is_async && s.extern_rust_path.is_none())
+    typed.func_sigs.get(key).is_some_and(|s| !s.is_async && !s.is_generator && s.extern_rust_path.is_none())
 }
 
 /// The function that `call` runs, if a version that returns its exceptions can exist.

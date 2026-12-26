@@ -1,0 +1,4 @@
+def f():
+    yield 1
+print(len(f()))
+f()[0]

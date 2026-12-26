@@ -1,7 +1,7 @@
 //! Checking calls of functions, constructors and methods.
 
 use super::*;
-use crate::parser::{AT_LEAST, EXACTLY};
+use crate::parser::{AT_LEAST, EXACTLY, YIELD};
 
 impl<'a> Checker<'a> {
     pub(super) fn check_call(
@@ -36,7 +36,7 @@ impl<'a> Checker<'a> {
                     Some(CallKind::Builtin(f)) => matches!(
                         f.as_str(),
                         "sum" | "min" | "max" | "sorted" | "list" | "set" | "dict" | "hashdict"
-                            | "any" | "all"
+                            | "any" | "all" | "next" | "iter"
                     ),
                     Some(CallKind::BuiltinMethod { method }) => {
                         matches!(method.as_str(), "join" | "extend")
@@ -548,6 +548,21 @@ impl<'a> Checker<'a> {
                     Type::Unknown
                 }
             };
+        }
+        if name == YIELD {
+            let want = self.cur_yield_ty.clone().unwrap_or(Type::Unknown);
+            let hint = Some(self.store.deep_resolve(&want)).filter(|t| !t.has_unresolved_var());
+            let got = self.check_stored(&args[0].value, hint.as_ref());
+            if let Err((a, b)) = self.compat(&want, &got) {
+                let (a, b) = (self.store.deep_resolve(&a), self.store.deep_resolve(&b));
+                let msg = format!("this `yield` should give `{}`, not `{}`", a.display(), b.display());
+                self.diags.push(Diagnostic::new(msg, args[0].span));
+            }
+            // The rest of the program runs until the next item is needed.
+            self.lose_global_facts();
+            let kind = CallKind::Builtin(YIELD.into());
+            self.typed.call_info.insert(call_id, CallInfo { kind, arg_map: vec![Some(0)] });
+            return Type::None;
         }
         if name == "sleep_ms" {
             if args.len() != 1 {

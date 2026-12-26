@@ -1,0 +1,2 @@
+`f` has no `yield`, but the method it overrides has one
+5:9

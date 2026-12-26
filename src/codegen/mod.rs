@@ -72,6 +72,9 @@ pub struct FnCtx {
     pub self_mut: bool,
     pub self_class: Option<String>,
     pub is_async: bool,
+    /// In a generator: the type of its items. Then `is_async` is set as well, because Rust runs
+    /// both in the same way.
+    pub yields: Option<Type>,
     pub in_lambda: bool,
     pub ret_ty: Type,
 }
@@ -85,6 +88,7 @@ impl FnCtx {
             self_mut: false,
             self_class: None,
             is_async: false,
+            yields: None,
             in_lambda: false,
             ret_ty: Type::None,
         }
@@ -117,9 +121,13 @@ impl FnCtx {
             has_self: sig.has_self,
             self_mut: sig.self_mut,
             self_class: sig.class_name.clone(),
-            is_async: sig.is_async,
+            is_async: sig.is_async || sig.is_generator,
+            yields: match &sig.ret {
+                Type::Gen(t) if sig.is_generator => Some((**t).clone()),
+                _ => None,
+            },
             in_lambda: false,
-            ret_ty: sig.ret.clone(),
+            ret_ty: if sig.is_generator { Type::None } else { sig.ret.clone() },
         }
     }
 }
@@ -1573,8 +1581,15 @@ impl<'a> Codegen<'a> {
             ret_str
         ));
         self.indent += 1;
-        if sig.is_async {
-            self.line("RatTask::from_future(async move {");
+        if sig.is_async || sig.is_generator {
+            if sig.is_generator {
+                for name in sig.needs.iter().map(|n| escape_rust_ident(n)) {
+                    self.line(&format!("let {} = std::sync::Arc::clone({});", name, name));
+                }
+                self.line("RatGen::new(move |__rat_out| async move {");
+            } else {
+                self.line("RatTask::from_future(async move {");
+            }
             self.indent += 1;
             for p in &sig.params {
                 if self.rebound_params.contains(&p.name) {
@@ -1594,7 +1609,7 @@ impl<'a> Codegen<'a> {
                 self.line("rat_stack_check();");
             }
             self.emit_block(&f.body, &ctx);
-            if sig.ret == Type::None {
+            if ctx.ret_ty == Type::None {
                 self.line("()");
             } else if matches!(sig.ret, Type::Optional(_)) {
                 self.line("None");

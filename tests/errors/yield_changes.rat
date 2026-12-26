@@ -1,0 +1,5 @@
+def drain(xs: list[int]) -> Iterator[int]:
+    while xs:
+        yield xs.pop()
+for x in drain([1, 2]):
+    print(x)

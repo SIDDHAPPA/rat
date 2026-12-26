@@ -657,6 +657,7 @@ fn clone_fn_fresh(f: &FnDef, next_id: &mut u32) -> FnDef {
         id: fresh(next_id),
         name: f.name.clone(),
         is_async: f.is_async,
+        is_generator: f.is_generator,
         type_params: f.type_params.clone(),
         params: f
             .params

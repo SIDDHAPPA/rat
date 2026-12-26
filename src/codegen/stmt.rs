@@ -4,13 +4,14 @@ use crate::check::{AttrKind, CallKind, ParamMode};
 use crate::codegen::expr::{literal_index, tuple_position};
 use crate::codegen::giving::{Guard, Guarded, How, Waiting};
 use crate::codegen::{Codegen, FnCtx, Frame};
+use crate::parser::YIELD;
 use crate::scope::is_global;
 use crate::types::{escape_rust_ident, escape_rust_type_name, Type};
 
 impl<'a> Codegen<'a> {
     /// How to run `body` so that its exceptions are caught: the code before and after it.
     fn protect(&self, body: &[Stmt], ctx: &FnCtx) -> (String, &'static str) {
-        if ctx.is_async && self.contains_wait(body) {
+        if ctx.is_async && self.contains_wait(body, ctx) {
             ("rat_try_async(async {".to_string(), "}).await")
         } else {
             (format!("rat_try(|| -> RatFlow<{}> {{", self.rt(&ctx.ret_ty)), "})")
@@ -18,12 +19,15 @@ impl<'a> Codegen<'a> {
     }
 
     /// Does `body` wait for something that lets other tasks run?
-    fn contains_wait(&self, body: &[Stmt]) -> bool {
+    fn contains_wait(&self, body: &[Stmt], ctx: &FnCtx) -> bool {
         let mut found = false;
         walk_stmts(body, &mut |e| {
-            found |= matches!(e.kind, ExprKind::Await(_))
-                || matches!(self.typed.call_info.get(&e.id).map(|c| &c.kind),
-                    Some(CallKind::Builtin(f)) if f == "sleep_ms");
+            let call = self.typed.call_info.get(&e.id).map(|c| &c.kind);
+            found |= match call {
+                Some(CallKind::Builtin(f)) if f == YIELD => true,
+                Some(CallKind::Builtin(f)) if f == "sleep_ms" => ctx.yields.is_none(),
+                _ => matches!(e.kind, ExprKind::Await(_)) && ctx.yields.is_none(),
+            };
         });
         found
     }
@@ -1229,7 +1233,7 @@ impl<'a> Codegen<'a> {
                         None => i,
                     };
                     let (_, fty, is_boxed) = &vi.fields[fidx];
-                    let resolved = crate::types::subst_type_params_pub(fty, &subst);
+                    let resolved = crate::types::subst_type_params(fty, &subst);
                     let fref = if *is_boxed {
                         format!("&**{}", fvars[fidx])
                     } else {
@@ -1305,7 +1309,7 @@ impl<'a> Codegen<'a> {
                         None => i,
                     };
                     let fi = &ci.fields[fidx];
-                    let resolved = crate::types::subst_type_params_pub(&fi.ty, &subst);
+                    let resolved = crate::types::subst_type_params(&fi.ty, &subst);
                     let fref = if is_dyn_subj && !base_fields.contains(&&fi.name) {
                         let field = escape_rust_ident(&fi.name);
                         let arms: Vec<String> = variants

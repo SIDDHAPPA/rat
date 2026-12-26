@@ -1,0 +1,2 @@
+`next` needs an iterator, not `list[int]`
+2:12

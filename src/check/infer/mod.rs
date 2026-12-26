@@ -20,7 +20,7 @@ use crate::format_spec;
 use crate::nest::{is_inner, is_shared};
 use crate::scope::is_global;
 use helpers::*;
-use crate::types::{unmangle_display, Type, TypeStore};
+use crate::types::{subst_type_params, unmangle_display, Type, TypeStore};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -94,6 +94,8 @@ struct Checker<'a> {
     cur_type_params: HashSet<String>,
     cur_type_param_bounds: HashMap<String, String>,
     cur_is_async: bool,
+    /// What each `yield` in this function gives.
+    cur_yield_ty: Option<Type>,
     cur_ret_ty: Type,
     cur_ret_annotated: bool,
     cur_saw_return_value: bool,
@@ -194,6 +196,7 @@ fn infer_with(
         cur_type_params: HashSet::new(),
         cur_type_param_bounds: HashMap::new(),
         cur_is_async: false,
+        cur_yield_ty: None,
         cur_ret_ty: Type::None,
         cur_ret_annotated: true,
         cur_saw_return_value: false,

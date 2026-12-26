@@ -92,33 +92,6 @@ pub(super) fn collect_target_names(expr: &Expr, out: &mut HashSet<String>) {
     }
 }
 
-pub(super) fn subst_type_params(ty: &Type, subst: &HashMap<String, Type>) -> Type {
-    match ty {
-        Type::Param(name) => subst.get(name).cloned().unwrap_or_else(|| ty.clone()),
-        Type::List(t) => Type::List(Box::new(subst_type_params(t, subst))),
-        Type::Dict(k, v) | Type::HashDict(k, v) => dict_type(
-            matches!(ty, Type::HashDict(_, _)),
-            subst_type_params(k, subst),
-            subst_type_params(v, subst),
-        ),
-        Type::Tuple(ts) => Type::Tuple(ts.iter().map(|t| subst_type_params(t, subst)).collect()),
-        Type::GenericClass(n, ts) => Type::GenericClass(
-            n.clone(),
-            ts.iter().map(|t| subst_type_params(t, subst)).collect(),
-        ),
-        Type::Enum(n, ts) => Type::Enum(
-            n.clone(),
-            ts.iter().map(|t| subst_type_params(t, subst)).collect(),
-        ),
-        Type::Fn(ps, r) => Type::Fn(
-            ps.iter().map(|t| subst_type_params(t, subst)).collect(),
-            Box::new(subst_type_params(r, subst)),
-        ),
-        Type::Optional(t) => Type::Optional(Box::new(subst_type_params(t, subst))),
-        other => other.clone(),
-    }
-}
-
 pub(super) fn collect_free_vars_expr(e: &Expr, out: &mut HashSet<String>) {
     match &e.kind {
         ExprKind::Name(n) => {

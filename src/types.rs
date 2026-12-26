@@ -19,6 +19,8 @@ pub enum Type {
     Protocol(String),
     Optional(Box<Type>),
     Task(Box<Type>),
+    /// A generator, or another iterator that gives its items one by one.
+    Gen(Box<Type>),
     Mutex(Box<Type>),
     File,
     Fn(Vec<Type>, Box<Type>),
@@ -92,6 +94,7 @@ impl Type {
             Type::Set(t) => Type::Set(Box::new(f(t))),
             Type::Optional(t) => Type::Optional(Box::new(f(t))),
             Type::Task(t) => Type::Task(Box::new(f(t))),
+            Type::Gen(t) => Type::Gen(Box::new(f(t))),
             Type::Mutex(t) => Type::Mutex(Box::new(f(t))),
             Type::Dict(k, v) => Type::Dict(Box::new(f(k)), Box::new(f(v))),
             Type::HashDict(k, v) => Type::HashDict(Box::new(f(k)), Box::new(f(v))),
@@ -110,6 +113,7 @@ impl Type {
             | Type::Set(t)
             | Type::Optional(t)
             | Type::Task(t)
+            | Type::Gen(t)
             | Type::Mutex(t)
             | Type::Enumerate(t)
             | Type::Reversed(t)
@@ -154,6 +158,7 @@ impl Type {
             Type::Protocol(name) => unmangle_display(name),
             Type::Optional(inner) => format!("{} | None", inner.display()),
             Type::Task(inner) => format!("Task[{}]", inner.display()),
+            Type::Gen(inner) => format!("Iterator[{}]", inner.display()),
             Type::Mutex(inner) => format!("Mutex[{}]", inner.display()),
             Type::File => "File".into(),
             Type::Fn(ps, r) => {
@@ -244,6 +249,7 @@ impl Type {
                 other => format!("Option<{}>", other.to_rust_with(dyn_classes)),
             },
             Type::Task(inner) => format!("RatTask<{}>", inner.to_rust_with(dyn_classes)),
+            Type::Gen(inner) => format!("RatGen<{}>", inner.to_rust_with(dyn_classes)),
             Type::Mutex(inner) => format!("RatMutex<{}>", inner.to_rust_with(dyn_classes)),
             Type::File => "RatFile".into(),
             Type::Fn(ps, r) => {
@@ -283,6 +289,7 @@ impl Type {
         match self {
             Type::List(t)
             | Type::Set(t)
+            | Type::Gen(t)
             | Type::Reversed(t)
             | Type::DictKeys(t)
             | Type::DictValues(t) => {
@@ -302,36 +309,37 @@ impl Type {
     }
 }
 
-pub fn subst_type_params_pub(ty: &Type, subst: &HashMap<String, Type>) -> Type {
+pub fn subst_type_params(ty: &Type, subst: &HashMap<String, Type>) -> Type {
     match ty {
         Type::Param(name) => subst.get(name).cloned().unwrap_or_else(|| ty.clone()),
-        Type::List(t) => Type::List(Box::new(subst_type_params_pub(t, subst))),
-        Type::Set(t) => Type::Set(Box::new(subst_type_params_pub(t, subst))),
+        Type::List(t) => Type::List(Box::new(subst_type_params(t, subst))),
+        Type::Set(t) => Type::Set(Box::new(subst_type_params(t, subst))),
         Type::HashDict(k, v) => Type::HashDict(
-            Box::new(subst_type_params_pub(k, subst)),
-            Box::new(subst_type_params_pub(v, subst)),
+            Box::new(subst_type_params(k, subst)),
+            Box::new(subst_type_params(v, subst)),
         ),
         Type::Dict(k, v) => Type::Dict(
-            Box::new(subst_type_params_pub(k, subst)),
-            Box::new(subst_type_params_pub(v, subst)),
+            Box::new(subst_type_params(k, subst)),
+            Box::new(subst_type_params(v, subst)),
         ),
         Type::Tuple(ts) => {
-            Type::Tuple(ts.iter().map(|t| subst_type_params_pub(t, subst)).collect())
+            Type::Tuple(ts.iter().map(|t| subst_type_params(t, subst)).collect())
         }
         Type::GenericClass(n, ts) => Type::GenericClass(
             n.clone(),
-            ts.iter().map(|t| subst_type_params_pub(t, subst)).collect(),
+            ts.iter().map(|t| subst_type_params(t, subst)).collect(),
         ),
         Type::Enum(n, ts) => Type::Enum(
             n.clone(),
-            ts.iter().map(|t| subst_type_params_pub(t, subst)).collect(),
+            ts.iter().map(|t| subst_type_params(t, subst)).collect(),
         ),
-        Type::Optional(t) => Type::Optional(Box::new(subst_type_params_pub(t, subst))),
-        Type::Task(t) => Type::Task(Box::new(subst_type_params_pub(t, subst))),
-        Type::Mutex(t) => Type::Mutex(Box::new(subst_type_params_pub(t, subst))),
+        Type::Optional(t) => Type::Optional(Box::new(subst_type_params(t, subst))),
+        Type::Task(t) => Type::Task(Box::new(subst_type_params(t, subst))),
+        Type::Gen(t) => Type::Gen(Box::new(subst_type_params(t, subst))),
+        Type::Mutex(t) => Type::Mutex(Box::new(subst_type_params(t, subst))),
         Type::Fn(ps, r) => Type::Fn(
-            ps.iter().map(|t| subst_type_params_pub(t, subst)).collect(),
-            Box::new(subst_type_params_pub(r, subst)),
+            ps.iter().map(|t| subst_type_params(t, subst)).collect(),
+            Box::new(subst_type_params(r, subst)),
         ),
         other => other.clone(),
     }
@@ -483,6 +491,7 @@ impl TypeStore {
             Type::Set(t) => Type::Set(Box::new(self.deep_resolve(&t))),
             Type::Optional(t) => Type::Optional(Box::new(self.deep_resolve(&t))),
             Type::Task(t) => Type::Task(Box::new(self.deep_resolve(&t))),
+            Type::Gen(t) => Type::Gen(Box::new(self.deep_resolve(&t))),
             Type::Mutex(t) => Type::Mutex(Box::new(self.deep_resolve(&t))),
             Type::Fn(ps, r) => Type::Fn(
                 ps.iter().map(|t| self.deep_resolve(t)).collect(),
@@ -521,6 +530,7 @@ impl TypeStore {
             | Type::Set(t)
             | Type::Optional(t)
             | Type::Task(t)
+            | Type::Gen(t)
             | Type::Mutex(t)
             | Type::Enumerate(t)
             | Type::Reversed(t)
@@ -575,6 +585,10 @@ impl TypeStore {
             (Type::Task(x), Type::Task(y)) => {
                 let inner = self.unify(x, y)?;
                 Ok(Type::Task(Box::new(inner)))
+            }
+            (Type::Gen(x), Type::Gen(y)) => {
+                let inner = self.unify(x, y)?;
+                Ok(Type::Gen(Box::new(inner)))
             }
             (Type::Mutex(x), Type::Mutex(y)) => {
                 let inner = self.unify(x, y)?;

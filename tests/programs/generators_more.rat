@@ -1,0 +1,143 @@
+class Node:
+    val: int
+    left: "Node | None"
+    right: "Node | None"
+    def __init__(self, val: int, left: "Node | None" = None, right: "Node | None" = None) -> None:
+        self.val = val
+        self.left = left
+        self.right = right
+    def walk(self) -> Iterator[int]:
+        if self.left is not None:
+            yield from self.left.walk()
+        yield self.val
+        if self.right is not None:
+            yield from self.right.walk()
+def inorder(n: "Node | None") -> Iterator[int]:
+    if n is None:
+        return
+    yield from inorder(n.left)
+    yield n.val
+    yield from inorder(n.right)
+t = Node(5, Node(2, Node(1), Node(3)), Node(8, None, Node(9)))
+print(list(t.walk()), sum(inorder(t)))
+class Animal:
+    def sounds(self, n: int) -> Iterator[str]:
+        for i in range(n):
+            yield "..." + str(i)
+class Dog(Animal):
+    def sounds(self, n: int) -> Iterator[str]:
+        yield "woof"
+        yield from super().sounds(n)
+animals: list[Animal] = [Animal(), Dog()]
+for a in animals:
+    print(list(a.sounds(2)))
+def outer(k: int) -> list[int]:
+    calls = 0
+    def gen(n: int) -> Iterator[int]:
+        nonlocal calls
+        for i in range(n):
+            calls += 1
+            yield i * k
+    out = list(gen(3))
+    for x in gen(10):
+        if x > 4:
+            break
+        out.append(x)
+    out.append(calls)
+    return out
+print(outer(2))
+total = 0
+def watch():
+    global total
+    while total < 30:
+        total += 10
+        yield total
+for w in watch():
+    total += 1
+    print(w, total)
+def primes() -> Iterator[int]:
+    found: list[int] = []
+    n = 2
+    while True:
+        if all(n % p != 0 for p in found):
+            found.append(n)
+            yield n
+        n += 1
+def first(it: Iterator[int], n: int) -> list[int]:
+    return [x for _, x in zip(range(n), it)]
+print(first(primes(), 10))
+def chunks(xs: list[int], size: int) -> Iterator[list[int]]:
+    cur: list[int] = []
+    for x in xs:
+        cur.append(x)
+        if len(cur) == size:
+            yield cur
+            cur = []
+    if cur:
+        yield cur
+print(list(chunks([1, 2, 3, 4, 5], 2)))
+def app() -> Iterator[list[int]]:
+    xs = [0]
+    for i in range(3):
+        yield xs[:]
+        xs.append(i)
+print(list(app()))
+def fib() -> Iterator[int]:
+    a, b = 0, 1
+    while True:
+        yield a
+        a, b = b, a + b
+s = 0
+for v in fib():
+    if v > 4000000:
+        break
+    if v % 2 == 0:
+        s += v
+print(s)
+fs: list[Callable[[], Iterator[int]]] = [fib, primes]
+for f in fs:
+    print(next(f()))
+def words(text: str) -> Iterator[str]:
+    w = ""
+    for c in text + " ":
+        if c == " ":
+            if w:
+                yield w
+            w = ""
+        else:
+            w += c
+print(sorted(words("the quick brown fox"), key=len), len(list(words("a b"))))
+def opt(xs: list[int]) -> Iterator["int | None"]:
+    for x in xs:
+        yield x if x > 0 else None
+for o in opt([1, -1]):
+    print(o)
+def gens() -> Iterator[Iterator[int]]:
+    yield iter([1])
+    yield iter([2, 3])
+print([list(g) for g in gens()])
+def recur(n: int) -> Iterator[int]:
+    if n > 0:
+        yield n
+        yield from recur(n - 1)
+print(sum(recur(300)))
+def selfuse() -> None:
+    def g() -> Iterator[int]:
+        yield 1
+        for x in me[0]:
+            yield x
+    me: list[Iterator[int]] = []
+    me.append(g())
+    try:
+        print(list(me[0]))
+    except ValueError as e:
+        print(e)
+selfuse()
+def stop() -> Iterator[int]:
+    yield next(iter([1]))
+    e: list[int] = []
+    yield next(iter(e))
+try:
+    print(list(stop()))
+except RuntimeError as e:
+    print(e)

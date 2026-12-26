@@ -36,6 +36,7 @@ pub const BUILTIN_EXCEPTIONS: &[&str] = &[
     "IOError",
     "FileNotFoundError",
     "EOFError",
+    "StopIteration",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,6 +58,8 @@ pub struct FuncSig {
     pub key: String,
     pub name: String,
     pub is_async: bool,
+    /// Has it a `yield`? Then `ret` is the `Type::Gen` that a call gives.
+    pub is_generator: bool,
     pub type_params: Vec<TypeParam>,
     pub params: Vec<ParamInfo>, // excludes `self`
     pub ret: Type,
@@ -497,7 +500,7 @@ fn check_program(program: &mut Program) -> Result<Typed, Vec<Diagnostic>> {
                 continue;
             };
             let returns_value =
-                !matches!(sig.ret, Type::None | Type::Unknown | Type::Optional(_) | Type::Var(_));
+                !sig.is_generator && !matches!(sig.ret, Type::None | Type::Unknown | Type::Optional(_) | Type::Var(_));
             if reaches_end && returns_value && !f.name.starts_with("__rat_super_") {
                 diags.push(
                     Diagnostic::new(

@@ -515,6 +515,12 @@ impl<'a> Checker<'a> {
                 }
                 self.check_expr(e, None, false);
             }
+            StmtKind::Return(Some(e)) if self.cur_yield_ty.is_some() => {
+                self.diags.push(
+                    Diagnostic::new("a function with `yield` can't return a value", e.span)
+                        .with_help("write just `return` to stop, or `yield` the value first"),
+                );
+            }
             StmtKind::Return(opt) => {
                 if let Some(e) = opt {
                     self.cur_saw_return_value = true;

@@ -1,0 +1,6 @@
+class A:
+    def f(self) -> Iterator[int]:
+        yield 1
+class B(A):
+    def f(self) -> Iterator[int]:
+        return iter([1])

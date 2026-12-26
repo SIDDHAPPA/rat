@@ -1,0 +1,11 @@
+class A:
+    n: int
+    def __init__(self):
+        self.n = 0
+    def f(self) -> Iterator[int]:
+        self.n += 1
+        yield self.n
+    def __len__(self) -> int:
+        return 1
+for x in A().f():
+    print(x)

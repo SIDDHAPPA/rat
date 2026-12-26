@@ -1,0 +1,2 @@
+a function with `yield` can't modify its parameter `xs`
+1:5

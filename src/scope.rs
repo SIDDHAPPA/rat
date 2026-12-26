@@ -174,6 +174,7 @@ impl Renamer {
             id: self.fresh_id(),
             name: constants::fn_name(name),
             is_async: false,
+            is_generator: false,
             type_params: Vec::new(),
             params: Vec::new(),
             ret_ann: c.ann,

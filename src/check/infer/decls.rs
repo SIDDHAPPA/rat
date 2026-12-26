@@ -637,6 +637,7 @@ impl<'a> Checker<'a> {
                             key: ef.name.clone(),
                             name: ef.name.clone(),
                             is_async: false,
+                            is_generator: false,
                             type_params: Vec::new(),
                             params,
                             ret,
@@ -747,6 +748,20 @@ impl<'a> Checker<'a> {
         } else {
             (self.store.fresh_var(), false)
         };
+        let ret = match ret {
+            _ if !f.is_generator => ret,
+            Type::Var(_) => Type::Gen(Box::new(ret)),
+            Type::Gen(_) | Type::Unknown => ret,
+            _ => {
+                let span = f.ret_ann.as_ref().map_or(f.name_span, |a| a.span);
+                let msg = format!("a function with `yield` returns an `Iterator[...]`, not `{}`", ret.display());
+                self.diags.push(
+                    Diagnostic::new(msg, span)
+                        .with_help(format!("if each `yield` gives `{0}`, write `Iterator[{0}]`", ret.display())),
+                );
+                Type::Unknown
+            }
+        };
         self.cur_type_params = saved_tps;
         self.cur_type_param_bounds = saved_bounds;
 
@@ -756,6 +771,7 @@ impl<'a> Checker<'a> {
                 key: key.to_string(),
                 name: f.name.clone(),
                 is_async: f.is_async,
+                is_generator: f.is_generator,
                 type_params: f.type_params.clone(),
                 params,
                 ret,
@@ -1246,6 +1262,15 @@ impl<'a> Checker<'a> {
                         return Type::Unknown;
                     }
                     Type::Task(Box::new(self.resolve_type_ann(&args[0])))
+                }
+                "Iterator" | "Generator" => {
+                    let is_nothing = |a: &TypeAnn| self.resolve_type_ann(a) == Type::None;
+                    if args.is_empty() || args.len() > 1 && (name != "Generator" || !args[1..].iter().all(is_nothing)) {
+                        let msg = format!("`{0}` expects 1 type parameter, e.g. `{0}[int]`", name);
+                        self.diags.push(Diagnostic::new(msg, ann.span));
+                        return Type::Unknown;
+                    }
+                    Type::Gen(Box::new(self.resolve_type_ann(&args[0])))
                 }
                 "Mutex" => {
                     if args.len() != 1 {

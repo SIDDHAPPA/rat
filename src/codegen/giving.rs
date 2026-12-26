@@ -748,7 +748,7 @@ impl<'a> Finder<'_, 'a> {
             _ => return None,
         };
         let sig = typed.func_sigs.get(&key)?;
-        if sig.is_async || !self.fns.contains_key(&key) {
+        if sig.is_async || sig.is_generator || !self.fns.contains_key(&key) {
             return None;
         }
         let mut given = info.arg_map.iter().enumerate().filter_map(|(pi, ai)| {

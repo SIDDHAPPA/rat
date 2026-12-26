@@ -17,6 +17,10 @@ struct Parser {
     starred: Vec<(NodeId, Span)>,
     /// How many functions we are inside of.
     fn_depth: usize,
+    /// Does the function that is being parsed have a `yield` so far?
+    has_yield: bool,
+    /// Generators in parentheses of their own, outside of a call that can use them.
+    loose_generators: Vec<(NodeId, Span)>,
     /// Functions inside the one that is being parsed.
     inner: crate::nest::Inner,
     /// Those that got a place of their own.
@@ -55,6 +59,8 @@ pub const CHAIN_NAME: &str = "__rat_chain";
 
 /// Names of the functions that `*` stands for. `__rat_star(xs)` is the argument `*xs`.
 pub const STAR: &str = "__rat_star";
+/// The built-in that hands a value to the loop over a generator.
+pub const YIELD: &str = "__rat_yield";
 /// `(xs, n)`: the list `xs`, if it has `n` items or more.
 pub const AT_LEAST: &str = "__rat_at_least";
 /// `(xs, n)`: the list `xs`, if it has just `n` items.
@@ -77,6 +83,8 @@ impl Parser {
             more_stmts: Vec::new(),
             starred: Vec::new(),
             fn_depth: 0,
+            has_yield: false,
+            loose_generators: Vec::new(),
             inner: Vec::new(),
             moved_out: Vec::new(),
             class_type_params: Vec::new(),
@@ -172,14 +180,10 @@ impl Parser {
     }
 
     fn reserved_error(&self, tok: &Token) -> Option<Diagnostic> {
-        let name = match tok.kind {
-            TokenKind::Yield => "yield",
-            _ => return None,
-        };
-        Some(Diagnostic::new(
-            format!("`{}` isn't supported in Rat yet", name),
-            tok.span,
-        ))
+        (tok.kind == TokenKind::Yield).then(|| {
+            Diagnostic::new("`yield` only works on a line of its own", tok.span)
+                .with_help("Rat's generators can't be sent values, so `yield` gives nothing back")
+        })
     }
 
     fn parse_program(&mut self) -> Result<Program, Diagnostic> {
@@ -480,6 +484,45 @@ impl Parser {
         Ok(type_params)
     }
 
+    /// `yield x` becomes a call of the built-in `YIELD`, and `yield from xs` a loop with one.
+    fn parse_yield(&mut self) -> Result<Stmt, Diagnostic> {
+        let tok = self.advance();
+        if self.fn_depth == 0 {
+            return Err(Diagnostic::new("`yield` only works in a function", tok.span));
+        }
+        self.has_yield = true;
+        let is_from = matches!(self.peek_kind(), TokenKind::From);
+        if is_from {
+            self.advance();
+        }
+        let ends = matches!(
+            self.peek_kind(),
+            TokenKind::Newline | TokenKind::Semicolon | TokenKind::Dedent | TokenKind::Eof
+        );
+        let value = match ends && !is_from {
+            true => Expr { id: self.fresh_id(), kind: ExprKind::None, span: tok.span },
+            false => self.parse_expr_or_tuple()?,
+        };
+        let span = tok.span.merge(value.span);
+        self.expect_stmt_end()?;
+        if !is_from {
+            return Ok(self.yield_stmt(value, span));
+        }
+        let var_id = self.fresh_id();
+        let name = format!("__rat_item_{}", var_id.0);
+        let item = Expr { id: self.fresh_id(), kind: ExprKind::Name(name.clone()), span: value.span };
+        let body = vec![self.yield_stmt(item, span)];
+        let target = ForTarget::Name(name, var_id, value.span);
+        Ok(Stmt { id: self.fresh_id(), kind: StmtKind::For { target, iter: value, body }, span })
+    }
+
+    fn yield_stmt(&mut self, value: Expr, span: Span) -> Stmt {
+        let callee = Box::new(Expr { id: self.fresh_id(), kind: ExprKind::Name(YIELD.to_string()), span });
+        let args = vec![CallArg { name: None, span: value.span, value }];
+        let call = Expr { id: self.fresh_id(), kind: ExprKind::Call { callee, args }, span };
+        Stmt { id: self.fresh_id(), kind: StmtKind::Expr(call), span }
+    }
+
     fn parse_def(&mut self) -> Result<FnDef, Diagnostic> {
         let is_async = if matches!(self.peek_kind(), TokenKind::Async) {
             self.advance();
@@ -568,13 +611,19 @@ impl Parser {
         };
         self.expect(&TokenKind::Colon, "`:`")?;
         self.fn_depth += 1;
+        let outer_has_yield = std::mem::take(&mut self.has_yield);
         let body = self.parse_suite()?;
+        let is_generator = std::mem::replace(&mut self.has_yield, outer_has_yield);
         self.fn_depth -= 1;
+        if is_async && is_generator {
+            return Err(Diagnostic::new("`yield` in an `async def` isn't supported in Rat yet", name_span));
+        }
         let end_span = body.last().map(|s| s.span).unwrap_or(name_span);
         let mut f = FnDef {
             id: self.fresh_id(),
             name,
             is_async,
+            is_generator,
             type_params,
             params,
             ret_ann,
@@ -999,11 +1048,12 @@ impl Parser {
         if matches!(self.peek_kind(), TokenKind::Indent) {
             return Err(Diagnostic::new("unexpected indent", self.peek().span));
         }
-        if let Some(err) = self.reserved_error(self.peek()) {
-            return Err(err);
-        }
         let stmt = self.parse_any_stmt()?;
         self.no_star()?;
+        if let Some((_, span)) = self.loose_generators.first() {
+            return Err(Diagnostic::new("a generator isn't supported here", *span)
+                .with_help("make it a list: put `[` and `]` around it"));
+        }
         Ok(stmt)
     }
 
@@ -1976,6 +2026,7 @@ impl Parser {
                     span,
                 })
             }
+            TokenKind::Yield => self.parse_yield(),
             TokenKind::Break => {
                 let tok = self.advance();
                 self.expect_stmt_end()?;
@@ -2780,6 +2831,10 @@ impl Parser {
                     }
                     let rp = self.expect(&TokenKind::RParen, "`)`")?;
                     let span = expr.span.merge(rp.span);
+                    let is_next = matches!(&expr.kind, ExprKind::Name(n) if n == "next");
+                    if let Some(first) = args.first().filter(|_| is_next || args.len() == 1) {
+                        self.loose_generators.retain(|(id, _)| *id != first.value.id);
+                    }
                     expr = Expr {
                         id: self.fresh_id(),
                         kind: ExprKind::Call {
@@ -2979,8 +3034,11 @@ impl Parser {
                 let first = self.parse_tuple_item()?;
                 if matches!(self.peek_kind(), TokenKind::For) {
                     let span = tok.span.merge(first.span);
-                    return Err(Diagnostic::new("a generator isn't supported here", span)
-                        .with_help("make it a list: put `[` and `]` around it"));
+                    let (elt, target, iter, cond) = self.parse_comp_for(first)?;
+                    self.expect(&TokenKind::RParen, "`)`")?;
+                    let id = self.fresh_id();
+                    self.loose_generators.push((id, span));
+                    return Ok(Expr { id, kind: ExprKind::Generator { elt, target, iter, cond }, span });
                 }
                 if matches!(self.peek_kind(), TokenKind::Comma) {
                     let mut elts = vec![first];
@@ -3288,8 +3346,8 @@ class Point:
 
     #[test]
     fn reserved_keyword_error() {
-        let err = parse(lex("yield 1\n").unwrap()).unwrap_err();
-        assert!(err.message.contains("`yield` isn't supported in Rat yet"));
+        let err = parse(lex("x = yield 1\n").unwrap()).unwrap_err();
+        assert!(err.message.contains("`yield` only works on a line of its own"));
     }
 
     #[test]

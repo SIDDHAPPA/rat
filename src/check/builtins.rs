@@ -1,3 +1,5 @@
+use crate::parser::YIELD;
+
 pub const BUILTIN_NAMES: &[&str] = &[
     "print",
     "len",
@@ -32,6 +34,9 @@ pub const BUILTIN_NAMES: &[&str] = &[
     "map",
     "filter",
     "open",
+    "next",
+    "iter",
+    YIELD,
 ];
 
 pub const LIST_METHODS: &[&str] = &[

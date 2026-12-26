@@ -8,6 +8,7 @@ use crate::codegen::{Codegen, FnCtx};
 use crate::constants::constant_read;
 use crate::parser::{AT_LEAST, EXACTLY};
 use crate::nest::is_shared;
+use crate::parser::YIELD;
 use crate::scope::is_global;
 use crate::types::{escape_rust_ident, escape_rust_type_name, Type};
 use std::collections::HashSet;
@@ -451,7 +452,43 @@ impl<'a> Codegen<'a> {
         }
     }
 
+    /// `enumerate` and `zip` of generators, which must not run further than the loop does.
+    fn emit_lazy(&mut self, expr: &Expr, ctx: &FnCtx) -> Option<String> {
+        let ExprKind::Call { args, .. } = &expr.kind else {
+            return None;
+        };
+        let info = self.typed.call_info.get(&expr.id)?;
+        let CallKind::Builtin(name) = &info.kind else {
+            return None;
+        };
+        let arg = |p: usize| Some(&args[(*info.arg_map.get(p)?)?].value);
+        if !args.iter().any(|a| self.is_lazy(&a.value)) {
+            return None;
+        }
+        match name.as_str() {
+            "enumerate" => {
+                let items = self.emit_items(arg(0)?, ctx);
+                let start = arg(1).map(|e| self.emit_expr_val(e, ctx)).unwrap_or("0i64".to_string());
+                Some(format!("({}).zip({}..).map(|(x, i)| (i, x))", items, start))
+            }
+            "zip" => Some(format!("({}).zip({})", self.emit_items(arg(0)?, ctx), self.emit_items(arg(1)?, ctx))),
+            _ => None,
+        }
+    }
+
+    fn is_lazy(&self, expr: &Expr) -> bool {
+        let is_call = |args: &[CallArg]| {
+            matches!(self.typed.call_info.get(&expr.id).map(|c| &c.kind),
+                Some(CallKind::Builtin(f)) if f == "enumerate" || f == "zip")
+                && args.iter().any(|a| self.is_lazy(&a.value))
+        };
+        matches!(self.node_type(expr), Type::Gen(_)) || matches!(&expr.kind, ExprKind::Call { args, .. } if is_call(args))
+    }
+
     pub fn emit_for_iter(&mut self, expr: &Expr, ctx: &FnCtx) -> String {
+        if let Some(lazy) = self.emit_lazy(expr, ctx) {
+            return lazy;
+        }
         let ty = self
             .typed
             .node_types
@@ -826,7 +863,7 @@ impl<'a> Codegen<'a> {
                     return call;
                 }
                 let v = self.emit_expr_val(inner, ctx);
-                if ctx.is_async {
+                if ctx.is_async && ctx.yields.is_none() {
                     format!("({}).await", v)
                 } else {
                     format!("({}).wait()", v)
@@ -1648,7 +1685,7 @@ impl<'a> Codegen<'a> {
         let (shared, types) = self.from_outside(sig);
         call_args.args.extend(shared);
         let task = format!("{}{}({})", Self::rust_fn_name(fname), types, call_args.args.join(", "));
-        let outcome = if ctx.is_async {
+        let outcome = if ctx.is_async && ctx.yields.is_none() {
             format!("RatOutcome({}).await", task)
         } else {
             format!("rat_outcome({})", task)
@@ -2832,6 +2869,9 @@ impl<'a> Codegen<'a> {
 
     /// An iterator over owned items of `expr`, without cloning a whole container first.
     pub fn emit_items(&mut self, expr: &Expr, ctx: &FnCtx) -> String {
+        if let Some(lazy) = self.emit_lazy(expr, ctx) {
+            return format!("({})", lazy);
+        }
         let ty = self.node_type(expr);
         let place = is_place_expr(expr);
         match ty {
@@ -3231,9 +3271,44 @@ impl<'a> Codegen<'a> {
                 let tasks = self.emit_expr_val(&args[0].value, ctx);
                 format!("rat_gather({})", tasks)
             }
+            YIELD => {
+                let v = self.emit_value_coerced(&args[0].value, ctx.yields.as_ref(), ctx);
+                format!("{{ let __rat_y = {}; rat_yield(&__rat_out, __rat_y).await }}", v)
+            }
+            "iter" => {
+                let a0 = &args[0].value;
+                if matches!(self.node_type(a0), Type::Gen(_)) {
+                    return self.emit_expr_val(a0, ctx);
+                }
+                format!("RatGen::from_items({}.collect::<Vec<_>>())", self.emit_items(a0, ctx))
+            }
+            "next" => {
+                let a0 = &args[0].value;
+                let (item, found) = match (&a0.kind, self.node_type(a0)) {
+                    (ExprKind::Generator { elt, target, iter, cond }, Type::List(t)) => {
+                        // Stops at the first item, like Python.
+                        let label = self.fresh_tmp();
+                        let looping = self.emit_comp_loop(elt, target, iter, cond.as_deref(), ctx, &mut |cg, elt| {
+                            format!("break '{} Some({});", label, cg.emit_value_coerced(elt, Some(&t), ctx))
+                        });
+                        (*t, format!("('{}: {{ {} None }})", label, looping))
+                    }
+                    (_, Type::Gen(t)) => (*t, format!("({}).next()", self.emit_expr_val(a0, ctx))),
+                    _ => return "unreachable!()".to_string(),
+                };
+                let Some(default) = args.get(1) else {
+                    return format!("rat_next({})", found);
+                };
+                if *result != item {
+                    let boxed = matches!(item, Type::Class(_) | Type::GenericClass(_, _));
+                    return if boxed { format!("{}.map(std::boxed::Box::new)", found) } else { found };
+                }
+                let default = self.emit_value_coerced(&default.value, Some(&item), ctx);
+                format!("{{ let __rat_found = {}; let __rat_other = {}; __rat_found.unwrap_or(__rat_other) }}", found, default)
+            }
             "sleep_ms" => {
                 let ms = self.emit_expr_val(&args[0].value, ctx);
-                if ctx.is_async {
+                if ctx.is_async && ctx.yields.is_none() {
                     format!("rat_sleep_ms_async({}).await", ms)
                 } else {
                     format!("rat_sleep_ms({})", ms)

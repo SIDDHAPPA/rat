@@ -573,7 +573,8 @@ impl<'a> Checker<'a> {
         }
 
         let (params, required): (&[&str], usize) = match name {
-            "len" | "abs" | "reversed" | "any" | "all" => (&[""], 1),
+            "len" | "abs" | "reversed" | "any" | "all" | "iter" => (&[""], 1),
+            "next" => (&["", ""], 1),
             "int" | "float" => (&[""], 1),
             "range" => (&["", "", ""], 1),
             "str" | "bool" | "input" | "list" | "set" | "dict" | "hashdict" => (&[""], 0),
@@ -634,6 +635,36 @@ impl<'a> Checker<'a> {
                     }
                 }
                 Type::Int
+            }
+            "iter" => {
+                let (a, t) = first.unwrap();
+                Type::Gen(Box::new(self.iter_item(&t, a.value.span)))
+            }
+            "next" => {
+                let (a, t) = first.unwrap();
+                let is_lazy = matches!(a.value.kind, ExprKind::Generator { .. });
+                let item = match t {
+                    Type::Gen(t) => *t,
+                    Type::List(t) if is_lazy => *t,
+                    Type::Unknown => return Type::Unknown,
+                    _ => {
+                        bad_type(self, "an iterator", a, &t);
+                        if let (Some(d), true) = (self.diags.last_mut(), t.iter_item_type().is_some()) {
+                            d.help = Some("make one with `iter(...)`, and keep it in a variable".to_string());
+                        }
+                        return Type::Unknown;
+                    }
+                };
+                match arg(1) {
+                    Some((_, Type::None)) if !matches!(item, Type::Optional(_)) => {
+                        Type::Optional(Box::new(item))
+                    }
+                    Some((d, dt)) => {
+                        self.check_assign_compat(&item, &dt, &d.value, None);
+                        item
+                    }
+                    None => item,
+                }
             }
             "range" => {
                 for (a, t) in args.iter().zip(&tys) {

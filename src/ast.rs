@@ -126,6 +126,8 @@ pub struct FnDef {
     pub id: NodeId,
     pub name: String,
     pub is_async: bool,
+    /// Does it have a `yield`?
+    pub is_generator: bool,
     pub type_params: Vec<TypeParam>,
     pub params: Vec<Param>,
     pub ret_ann: Option<TypeAnn>,

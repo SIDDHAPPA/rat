@@ -1,4 +1,4 @@
-//! Turns `async` methods into functions of their own.
+//! Turns `async` methods, and those with `yield`, into functions of their own.
 //!
 //! `async def add(self, n: int)` in `class Counter` becomes a function whose first parameter is the
 //! object. A call `c.add(1)` is replaced while types are checked, so that changes to the object
@@ -6,6 +6,7 @@
 
 use crate::ast::*;
 use crate::diagnostics::{Diagnostic, Span};
+use crate::parser::YIELD;
 use std::collections::{HashMap, HashSet};
 
 const PREFIX: &str = "__rat_method_";
@@ -41,11 +42,12 @@ pub fn lift_methods(program: &mut Program, protocols: &HashSet<String>) -> Resul
             TopItem::Enum(e) => (&e.name, &e.type_params, &mut e.methods, None),
             _ => continue,
         };
-        let (moved, kept) = std::mem::take(methods).into_iter().partition(|m: &FnDef| m.is_async);
+        let (moved, kept) = std::mem::take(methods).into_iter().partition(|m: &FnDef| m.is_async || m.is_generator);
         *methods = kept;
         for m in moved {
             if protocols.contains(name) {
-                lifter.error("a protocol can't have `async` methods yet", m.name_span);
+                let what = if m.is_async { "`async` methods" } else { "methods with `yield`" };
+                lifter.error(format!("a protocol can't have {} yet", what), m.name_span);
                 continue;
             }
             if let Some((base, _)) = base {
@@ -91,8 +93,15 @@ impl Lifter<'_> {
             let base = c.base.as_ref().and_then(|(b, _)| classes.get(b.as_str()));
             for (m, old) in c.methods.iter().filter_map(|m| {
                 let old = base?.methods.iter().find(|old| old.name == m.name)?;
-                (old.is_async != m.is_async).then_some((m, old))
+                let is_same = old.is_async == m.is_async && old.is_generator == m.is_generator;
+                (!is_same).then_some((m, old))
             }) {
+                if old.is_generator != m.is_generator {
+                    let (new, other) = if old.is_generator { ("no", "one") } else { ("a", "none") };
+                    let msg = format!("`{}` has {} `yield`, but the method it overrides has {}", m.name, new, other);
+                    self.error(msg, m.name_span);
+                    continue;
+                }
                 let (new, old) = if old.is_async { ("isn't", "is") } else { ("is", "isn't") };
                 let msg = format!("`{}` {} `async`, but the method it overrides {}", m.name, new, old);
                 self.error(msg, m.name_span);
@@ -111,11 +120,13 @@ impl Lifter<'_> {
 
     fn lift(&mut self, class: &str, type_params: &[TypeParam], mut f: FnDef) -> Option<FnDef> {
         if f.name.starts_with("__") && f.name.ends_with("__") {
-            self.error(format!("`{}` can't be `async`", f.name), f.name_span);
+            let what = if f.is_async { "be `async`" } else { "have a `yield`" };
+            self.error(format!("`{}` can't {}", f.name, what), f.name_span);
             return None;
         }
         let Some(me) = f.params.first_mut().filter(|p| p.name == "self") else {
-            self.error("an `async` method needs `self` as its first parameter", f.name_span);
+            let what = if f.is_async { "an `async` method" } else { "a method with `yield`" };
+            self.error(format!("{} needs `self` as its first parameter", what), f.name_span);
             return None;
         };
         let named = |n: &str| TypeAnn { kind: TypeAnnKind::Named(n.to_string()), span: me.span };
@@ -157,9 +168,22 @@ impl Lifter<'_> {
         }
         let callee = Box::new(self.expr(ExprKind::Name(method_fn(class, &m.name)), span));
         let call = self.expr(ExprKind::Call { callee, args }, span);
-        let value = self.expr(ExprKind::Await(Box::new(call)), span);
-        let ret = Stmt { id: self.fresh_id(), kind: StmtKind::Return(Some(value)), span };
-        let kind = StmtKind::If { branches: vec![(test, vec![ret])], else_body: None };
+        let run = if m.is_generator {
+            // `yield from call` and `return`
+            let var_id = self.fresh_id();
+            let name = format!("__rat_item_{}", var_id.0);
+            let item = positional(self.expr(ExprKind::Name(name.clone()), span));
+            let callee = Box::new(self.expr(ExprKind::Name(YIELD.to_string()), span));
+            let give = self.expr(ExprKind::Call { callee, args: vec![item] }, span);
+            let body = vec![Stmt { id: self.fresh_id(), kind: StmtKind::Expr(give), span }];
+            let kind = StmtKind::For { target: ForTarget::Name(name, var_id, span), iter: call, body };
+            let all = Stmt { id: self.fresh_id(), kind, span };
+            vec![all, Stmt { id: self.fresh_id(), kind: StmtKind::Return(None), span }]
+        } else {
+            let value = self.expr(ExprKind::Await(Box::new(call)), span);
+            vec![Stmt { id: self.fresh_id(), kind: StmtKind::Return(Some(value)), span }]
+        };
+        let kind = StmtKind::If { branches: vec![(test, run)], else_body: None };
         f.body.insert(0, Stmt { id: self.fresh_id(), kind, span });
     }
 }

@@ -54,7 +54,13 @@ impl<'a> Checker<'a> {
         let saved_tps = std::mem::take(&mut self.cur_type_params);
         let saved_bounds = std::mem::take(&mut self.cur_type_param_bounds);
         let saved_is_async = std::mem::replace(&mut self.cur_is_async, sig.is_async);
-        let saved_ret_ty = std::mem::replace(&mut self.cur_ret_ty, sig.ret.clone());
+        let (ret_ty, yield_ty) = match &sig.ret {
+            Type::Gen(t) if sig.is_generator => (Type::None, Some((**t).clone())),
+            _ if sig.is_generator => (Type::None, Some(Type::Unknown)),
+            t => (t.clone(), None),
+        };
+        let saved_yield_ty = std::mem::replace(&mut self.cur_yield_ty, yield_ty);
+        let saved_ret_ty = std::mem::replace(&mut self.cur_ret_ty, ret_ty);
         if let Some(cn) = &sig.class_name {
             if let Some(ci) = self.typed.classes.get(cn) {
                 for tp in &ci.type_params {
@@ -129,7 +135,9 @@ impl<'a> Checker<'a> {
         }
 
         if !self.cur_ret_annotated {
-            let final_ret = if !self.cur_saw_return_value {
+            let final_ret = if sig.is_generator {
+                self.store.deep_resolve(&sig.ret)
+            } else if !self.cur_saw_return_value {
                 let _ = self.store.unify(&self.cur_ret_ty, &Type::None);
                 Type::None
             } else {
@@ -159,6 +167,7 @@ impl<'a> Checker<'a> {
         self.cur_type_param_bounds = saved_bounds;
         self.cur_is_async = saved_is_async;
         self.cur_ret_ty = saved_ret_ty;
+        self.cur_yield_ty = saved_yield_ty;
         self.cur_ret_annotated = saved_ret_ann;
         self.cur_saw_return_value = saved_saw_ret;
     }

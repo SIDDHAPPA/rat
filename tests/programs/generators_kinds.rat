@@ -1,0 +1,94 @@
+import os
+def window[T](xs: list[T], n: int) -> Iterator[list[T]]:
+    for i in range(len(xs) - n + 1):
+        yield xs[i:i + n]
+print(list(window([1, 2, 3, 4], 2)), list(window(["a", "b"], 1)))
+class Bag[T]:
+    items: list[T]
+    def __init__(self, items: list[T]):
+        self.items = items
+    def each(self) -> Iterator[T]:
+        for x in self.items:
+            yield x
+b = Bag(["x", "y"])
+for x in b.each():
+    print(x)
+class Source:
+    it: Iterator[int]
+    def __init__(self, it: Iterator[int]):
+        self.it = it
+    def pull(self) -> int:
+        return next(self.it, -1)
+def nums() -> Iterator[int]:
+    yield 1
+    sleep_ms(1)
+    yield 2
+s = Source(nums())
+t = s
+print(s.pull(), t.pull(), s.pull())
+print(nums())
+def lines(path: str) -> Iterator[str]:
+    with open(path) as f:
+        for line in f:
+            yield line.strip()
+with open("rat_gen_test.txt", "w") as f:
+    f.write("one\ntwo\n")
+print(list(lines("rat_gen_test.txt")))
+os.remove("rat_gen_test.txt")
+async def work(k: int) -> int:
+    r = 0
+    for v in nums():
+        sleep_ms(1)
+        r += v * k
+    return r
+async def tasks():
+    print(gather([work(i) for i in range(4)]))
+await tasks()
+def total(it: Iterator[int]) -> int:
+    return sum(it)
+h = spawn(total, nums())
+print(h.join())
+def search(xs: list[int]) -> Iterator[int]:
+    for x in xs:
+        try:
+            if x == 2:
+                continue
+            if x == 5:
+                break
+            yield x
+        finally:
+            print("done", x)
+print(list(search([1, 2, 3, 5, 7])))
+def ends(xs: list[int]) -> Iterator[int]:
+    for x in xs:
+        try:
+            if x < 0:
+                return
+            yield x
+        except ValueError:
+            pass
+print(list(ends([4, -1, 3])))
+fs = {"n": nums}
+print([v for v in fs["n"]()])
+def lam() -> Iterator[int]:
+    f = lambda (x: int): x * 3
+    for v in map(f, [1, 2]):
+        yield v
+print(list(lam()))
+def none_gen():
+    yield
+    yield None
+print(len(list(none_gen())))
+
+def bad() -> Iterator[int]:
+    yield 1
+    xs: list[int] = []
+    yield xs[0]
+try:
+    for v in bad():
+        print(v)
+except IndexError as e:
+    print(e)
+def boxed[T](x: T) -> Mutex[T]:
+    return Mutex(x)
+print(boxed(3).get() + 1)

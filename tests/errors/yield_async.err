@@ -1,0 +1,2 @@
+`yield` in an `async def` isn't supported in Rat yet
+1:11
