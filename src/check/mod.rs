@@ -109,6 +109,8 @@ pub struct EnumInfo {
     pub name: String,
     pub type_params: Vec<TypeParam>,
     pub variants: Vec<EnumVariantInfo>,
+    /// The variant for values that aren't set yet; making it needs no other value of this enum.
+    pub default_variant: usize,
     pub methods: Vec<String>,
     pub has_str: bool,
 }
@@ -252,21 +254,77 @@ pub fn order_methods(op: crate::ast::CmpOp) -> Option<(&'static str, &'static st
     }
 }
 
-impl EnumVariantInfo {
-    /// Can this variant be built without already having an enum value?
-    pub fn is_finite(&self) -> bool {
-        fn needs_enum(ty: &Type) -> bool {
-            match ty {
-                Type::Enum(_, _) => true,
-                Type::Tuple(ts) => ts.iter().any(needs_enum),
-                _ => false,
-            }
+/// The types stored directly inside a value of type `ty`, as names of the Rust types.
+fn direct_parts(ty: &Type, typed: &Typed, out: &mut Vec<String>) {
+    match ty {
+        Type::Class(c) if typed.dyn_classes.contains(c) => out.push(format!("{}Dyn", c)),
+        Type::Protocol(p) => out.push(format!("{}ProtoDyn", p)),
+        Type::Class(c) => out.push(c.clone()),
+        Type::GenericClass(n, args) | Type::Enum(n, args) => {
+            out.push(n.clone());
+            args.iter().for_each(|t| direct_parts(t, typed, out));
         }
-        !self.fields.iter().any(|(_, ty, _)| needs_enum(ty))
+        Type::Tuple(ts) => ts.iter().for_each(|t| direct_parts(t, typed, out)),
+        Type::Optional(t) if !matches!(**t, Type::Class(_) | Type::GenericClass(_, _)) => {
+            direct_parts(t, typed, out)
+        }
+        _ => {}
     }
 }
 
+/// Does a value of type `outer` hold one of type `inner` inside itself, not behind a pointer?
+/// `parts` comes from `Typed::by_value_parts`.
+pub fn holds_by_value(parts: &HashMap<String, Vec<String>>, outer: &str, inner: &str) -> bool {
+    let mut seen = HashSet::new();
+    let mut todo = vec![outer];
+    while let Some(t) = todo.pop() {
+        for part in parts.get(t).into_iter().flatten() {
+            if part == inner {
+                return true;
+            }
+            if seen.insert(part) {
+                todo.push(part);
+            }
+        }
+    }
+    false
+}
+
 impl Typed {
+    /// The generated enums for "a class or its subclasses" and for protocols, and their classes.
+    pub fn holders(&self) -> Vec<(String, Vec<String>)> {
+        let mut holders: Vec<(String, Vec<String>)> = Vec::new();
+        for c in &self.dyn_classes {
+            let mut classes = self.class_descendants.get(c).cloned().unwrap_or_default();
+            classes.push(c.clone());
+            holders.push((format!("{}Dyn", c), classes));
+        }
+        for p in self.protocols.keys() {
+            let classes = self.protocol_impls.get(p).cloned().unwrap_or_default();
+            holders.push((format!("{}ProtoDyn", p), classes));
+        }
+        holders
+    }
+
+    /// The types that each generated type holds inside itself.
+    pub fn by_value_parts(&self) -> HashMap<String, Vec<String>> {
+        let mut parts: HashMap<String, Vec<String>> = HashMap::new();
+        for (name, class) in &self.classes {
+            let out = parts.entry(name.clone()).or_default();
+            class.fields.iter().for_each(|f| direct_parts(&f.ty, self, out));
+        }
+        for (name, e) in &self.enums {
+            let out = parts.entry(name.clone()).or_default();
+            for (_, ty, is_boxed) in e.variants.iter().flat_map(|v| &v.fields) {
+                if !is_boxed {
+                    direct_parts(ty, self, out);
+                }
+            }
+        }
+        parts.extend(self.holders());
+        parts
+    }
+
     fn methods_of(&self, type_name: &str) -> &[String] {
         if let Some(c) = self.classes.get(type_name) {
             &c.methods

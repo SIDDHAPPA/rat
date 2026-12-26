@@ -1,0 +1,39 @@
+class Inner(Enum):
+    A
+    B
+
+
+class Outer(Enum):
+    Only(i: Inner)
+
+
+class Opt[T](Enum):
+    Has(v: T)
+    Nope
+
+
+class Box[T]:
+    v: Opt[T]
+    k: Inner
+
+
+class User(Protocol):
+    def go(self, i: Inner) -> Inner: ...
+
+
+class U:
+    o: Outer
+
+    def go(self, i: Inner) -> Inner:
+        return i
+
+
+def run(u: User) -> Inner:
+    return u.go(Inner.B)
+
+
+print(Outer.Only(Inner.A), run(U(Outer.Only(Inner.B))))
+b = Box(Opt.Has(3), Inner.A)
+print(b, b.k)
+b2: Box[str] = Box(Opt.Nope, Inner.B)
+print(b2)

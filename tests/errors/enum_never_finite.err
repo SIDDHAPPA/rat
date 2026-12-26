@@ -1,0 +1,2 @@
+recursive enum `E` needs at least one non-recursive variant
+1:7

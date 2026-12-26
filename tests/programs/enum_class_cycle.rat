@@ -1,0 +1,76 @@
+class Expr(Enum):
+    Num(v: int)
+    Call(call: FnCall)
+    Pair(p: tuple[Wrapper, int])
+    Maybe(w: Wrapper | None)
+    Shape(s: Animal)
+    Has(n: Named)
+    Many(xs: list[FnCall])
+
+
+class FnCall:
+    name: str
+    arg: Expr
+
+
+class Wrapper:
+    e: Expr
+
+
+class Animal:
+    legs: int
+
+
+class Dog(Animal):
+    thought: Expr
+
+
+class Named(Protocol):
+    def name(self) -> str: ...
+
+
+class Label:
+    e: Expr
+
+    def name(self) -> str:
+        return f"L{total(self.e)}"
+
+
+def total(e: Expr) -> int:
+    match e:
+        case Expr.Num(v):
+            return v
+        case Expr.Call(c):
+            return 1 + total(c.arg)
+        case Expr.Pair(p):
+            return total(p[0].e) + p[1]
+        case Expr.Maybe(w):
+            if w is None:
+                return 0
+            return total(w.e)
+        case Expr.Shape(s):
+            return s.legs
+        case Expr.Has(n):
+            return len(n.name())
+        case Expr.Many(xs):
+            return sum([total(x.arg) for x in xs])
+
+
+e = Expr.Call(FnCall("f", Expr.Call(FnCall("g", Expr.Num(5)))))
+print(total(e), e)
+print(total(Expr.Pair((Wrapper(e), 3))), total(Expr.Maybe(None)), total(Expr.Maybe(Wrapper(e))))
+print(total(Expr.Shape(Dog(4, e))), total(Expr.Has(Label(e))), Label(e).name())
+print(total(Expr.Many([FnCall("a", e), FnCall("b", Expr.Num(1))])))
+match e:
+    case Expr.Call(FnCall(name, Expr.Call(inner))):
+        print(name, inner.name, inner)
+    case _:
+        print("no")
+f = Expr.Num(0)
+for i in range(3):
+    f = Expr.Call(FnCall(f"n{i}", f))
+print(f, f == e)
+late = Expr.Num(0)
+if True:
+    late = Expr.Pair((Wrapper(Expr.Num(1)), 2))
+print(late)

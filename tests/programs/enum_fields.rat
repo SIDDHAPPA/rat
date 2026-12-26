@@ -1,0 +1,77 @@
+class Op(Enum):
+    Add
+    Sub
+    Push(n: int)
+
+
+class Cmd:
+    op: Op
+    count: int = 1
+
+    def run(self, x: int) -> int:
+        match self.op:
+            case Op.Add:
+                return x + self.count
+            case Op.Sub:
+                return x - self.count
+            case Op.Push(n):
+                return n * self.count
+
+
+class Defaulted:
+    op: Op = Op.Sub
+    others: list[Op]
+    last: Op | None = None
+    pair: tuple[Op, int]
+    names: dict[str, Op]
+
+
+class Machine:
+    op: Op
+
+    def __init__(self, op: Op):
+        self.op = op
+
+    def flip(self) -> None:
+        if self.op == Op.Add:
+            self.op = Op.Sub
+        else:
+            self.op = Op.Add
+
+
+class Base:
+    op: Op
+
+    def show(self) -> str:
+        return f"{self.op}"
+
+
+class Child(Base):
+    extra: Op
+
+
+c = Cmd(Op.Push(4), 2)
+print(c, c.op, c.run(1))
+c.op = Op.Add
+print(c.run(1), c == Cmd(Op.Add, 2), c.op == Op.Sub)
+d = Defaulted(others=[Op.Add, Op.Push(2)], pair=(Op.Sub, 1), names={"a": Op.Add})
+print(d)
+d.last = Op.Push(9)
+d.others.append(Op.Sub)
+print(d.last, len(d.others), d.names["a"], d.pair[0])
+m = Machine(Op.Add)
+m.flip()
+print(m.op)
+cs: list[Base] = [Base(Op.Add), Child(Op.Sub, Op.Push(1))]
+for b in cs:
+    print(b.show())
+match c:
+    case Cmd(Op.Add, n):
+        print("add", n)
+    case Cmd(Op.Push(k), n):
+        print("push", k, n)
+    case _:
+        print("other")
+cp = c.op
+c.op = Op.Sub
+print(cp, c.op)

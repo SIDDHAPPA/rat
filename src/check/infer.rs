@@ -149,11 +149,13 @@ fn infer_with(
     };
 
     checker.collect_imports();
+    checker.register_enums();
     checker.collect_classes();
     checker.collect_enums();
     checker.check_class_cycles();
     checker.collect_functions();
     checker.compute_protocol_impls();
+    checker.box_recursive_enums();
     checker.check_method_overrides();
     checker.collect_toplevel_vars();
     checker.check_class_field_defaults();
@@ -684,7 +686,7 @@ impl<'a> Checker<'a> {
             .unwrap_or_default();
         for (fname, fty) in field_types {
             let mut deps = Vec::new();
-            collect_direct_class_deps(&fty, &mut deps);
+            self.direct_class_deps(&fty, &mut deps);
             for dep in deps {
                 if visiting.contains(&dep) {
                     let span = self
@@ -1049,8 +1051,8 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn collect_enums(&mut self) {
-        // Pre-register enum names so variants can reference themselves or mutually recursive enums.
+    /// Registers the enum names, so that classes, protocols and other enums can use them.
+    fn register_enums(&mut self) {
         for item in &self.program.items {
             if let TopItem::Enum(e) = item {
                 if self.typed.enums.contains_key(&e.name) {
@@ -1066,13 +1068,16 @@ impl<'a> Checker<'a> {
                         name: e.name.clone(),
                         type_params: e.type_params.clone(),
                         variants: Vec::new(),
+                        default_variant: 0,
                         methods: e.methods.iter().map(|m| m.name.clone()).collect(),
                         has_str: e.methods.iter().any(|m| m.name == "__str__"),
                     },
                 );
             }
         }
+    }
 
+    fn collect_enums(&mut self) {
         // Resolve variant field types and auto-box recursive enum fields.
         let mut resolved_enums: Vec<(String, Vec<EnumVariantInfo>)> = Vec::new();
         for item in &self.program.items {
@@ -1106,15 +1111,6 @@ impl<'a> Checker<'a> {
                         fields,
                     });
                 }
-                if !vinfos.is_empty() && !vinfos.iter().any(|v| v.is_finite()) {
-                    self.diags.push(Diagnostic::new(
-                        format!(
-                            "recursive enum `{}` needs at least one non-recursive variant",
-                            e.name
-                        ),
-                        e.name_span,
-                    ));
-                }
                 self.cur_type_params = saved_tps;
                 self.cur_type_param_bounds = saved_bounds;
                 resolved_enums.push((e.name.clone(), vinfos));
@@ -1124,6 +1120,141 @@ impl<'a> Checker<'a> {
             if let Some(ei) = self.typed.enums.get_mut(&name) {
                 ei.variants = variants;
             }
+        }
+        self.find_default_variants();
+    }
+
+    /// Finds a variant of each enum that can be made without already having a value of that enum.
+    fn find_default_variants(&mut self) {
+        let mut ready: HashSet<String> = HashSet::new();
+        loop {
+            let before = ready.len();
+            for item in &self.program.items {
+                let TopItem::Enum(e) = item else { continue };
+                if ready.contains(&e.name) {
+                    continue;
+                }
+                let found = self.typed.enums[&e.name].variants.iter().position(|v| {
+                    v.fields.iter().all(|(_, ty, _)| self.can_make(ty, &ready, &mut Vec::new()))
+                });
+                if let Some(i) = found {
+                    self.typed.enums.get_mut(&e.name).unwrap().default_variant = i;
+                    ready.insert(e.name.clone());
+                }
+            }
+            if ready.len() == before {
+                break;
+            }
+        }
+        for item in &self.program.items {
+            let TopItem::Enum(e) = item else { continue };
+            if !ready.contains(&e.name) && !self.typed.enums[&e.name].variants.is_empty() {
+                self.diags.push(Diagnostic::new(
+                    format!("recursive enum `{}` needs at least one non-recursive variant", e.name),
+                    e.name_span,
+                ));
+            }
+        }
+    }
+
+    /// Can a value of type `ty` be made with only the enums in `ready`?
+    fn can_make(&self, ty: &Type, ready: &HashSet<String>, inside: &mut Vec<String>) -> bool {
+        match ty {
+            Type::Tuple(ts) => ts.iter().all(|t| self.can_make(t, ready, inside)),
+            Type::Enum(n, ts) => {
+                ready.contains(n) && ts.iter().all(|t| self.can_make(t, ready, inside))
+            }
+            Type::GenericClass(n, _) | Type::Class(n) => {
+                if let Type::GenericClass(_, ts) = ty {
+                    if !ts.iter().all(|t| self.can_make(t, ready, inside)) {
+                        return false;
+                    }
+                }
+                // A class that holds itself has its own error.
+                if inside.contains(n) {
+                    return true;
+                }
+                inside.push(n.clone());
+                let fields = self.typed.classes.get(n).map(|c| c.fields.as_slice());
+                let ok = fields
+                    .unwrap_or_default()
+                    .iter()
+                    .all(|f| f.default.is_some() || self.can_make(&f.ty, ready, inside));
+                inside.pop();
+                ok
+            }
+            _ => true,
+        }
+    }
+
+    /// Rust needs to know the size of every type, so an enum can't directly hold a class that
+    /// holds the same enum.
+    fn box_recursive_enums(&mut self) {
+        let parts = self.typed.by_value_parts();
+        let mut found = Vec::new();
+        for (name, e) in &self.typed.enums {
+            for (vi, v) in e.variants.iter().enumerate() {
+                for (fi, (_, ty, _)) in v.fields.iter().enumerate() {
+                    let mut direct = Vec::new();
+                    direct_parts(ty, &self.typed, &mut direct);
+                    if direct.iter().any(|p| p == name || holds_by_value(&parts, p, name)) {
+                        found.push((name.clone(), vi, fi));
+                    }
+                }
+            }
+        }
+        for (name, vi, fi) in found {
+            self.typed.enums.get_mut(&name).unwrap().variants[vi].fields[fi].2 = true;
+        }
+    }
+
+    /// Adds the classes that a value of type `ty` holds inside itself.
+    fn direct_class_deps(&self, ty: &Type, out: &mut Vec<String>) {
+        match ty {
+            Type::Class(c) => out.push(c.clone()),
+            Type::Tuple(ts) => ts.iter().for_each(|t| self.direct_class_deps(t, out)),
+            Type::GenericClass(n, ts) | Type::Enum(n, ts) => {
+                for (i, t) in ts.iter().enumerate() {
+                    if self.holds_param(n, i, &mut Vec::new()) {
+                        self.direct_class_deps(t, out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Does the generic class or enum `name` hold a value of its type parameter `index` inside
+    /// itself, and not in a list or similar?
+    fn holds_param(&self, name: &str, index: usize, seen: &mut Vec<(String, usize)>) -> bool {
+        if seen.contains(&(name.to_string(), index)) {
+            return false;
+        }
+        seen.push((name.to_string(), index));
+        let (params, fields): (_, Vec<&Type>) = if let Some(c) = self.typed.classes.get(name) {
+            (&c.type_params, c.fields.iter().map(|f| &f.ty).collect())
+        } else if let Some(e) = self.typed.enums.get(name) {
+            let fields = e.variants.iter().flat_map(|v| &v.fields);
+            (&e.type_params, fields.filter(|f| !f.2).map(|f| &f.1).collect())
+        } else {
+            return false;
+        };
+        let Some(param) = params.get(index) else {
+            return false;
+        };
+        fields.into_iter().any(|t| self.type_holds_param(t, &param.name, seen))
+    }
+
+    fn type_holds_param(&self, ty: &Type, param: &str, seen: &mut Vec<(String, usize)>) -> bool {
+        match ty {
+            Type::Param(p) => p == param,
+            Type::Optional(t) if matches!(**t, Type::Class(_) | Type::GenericClass(_, _)) => false,
+            Type::Optional(t) => self.type_holds_param(t, param, seen),
+            Type::Tuple(ts) => ts.iter().any(|t| self.type_holds_param(t, param, seen)),
+            Type::GenericClass(n, ts) | Type::Enum(n, ts) => ts.iter().enumerate().any(|(i, t)| {
+                self.type_holds_param(t, param, seen) && self.holds_param(n, i, seen)
+            }),
+            _ => false,
         }
     }
 
@@ -1829,10 +1960,10 @@ impl<'a> Checker<'a> {
                 }
                 self.diags.push(d);
             }
-            // Update narrowing on reassignment.
-            if let Type::Optional(inner) = &re {
-                let inner_r = self.store.deep_resolve(inner);
-                if rn != Type::None && !matches!(rn, Type::Optional(_)) && (rn == inner_r || (inner_r == Type::Float && rn == Type::Int)) {
+            // Update narrowing on reassignment. The item type of a new `[]` is known only now.
+            if matches!(re, Type::Optional(_)) {
+                let rn = self.store.deep_resolve(&new_ty);
+                if !matches!(rn, Type::None | Type::Optional(_) | Type::Var(_)) {
                     self.cur_narrowed.insert((name.to_string(), Fact::NotNone));
                 } else {
                     self.cur_narrowed.remove(&(name.to_string(), Fact::NotNone));
@@ -7120,18 +7251,6 @@ fn is_condition_type(ty: &Type) -> bool {
             | Type::Unknown
             | Type::Var(_)
     )
-}
-
-fn collect_direct_class_deps(ty: &Type, out: &mut Vec<String>) {
-    match ty {
-        Type::Class(c) => out.push(c.clone()),
-        Type::Tuple(ts) => {
-            for t in ts {
-                collect_direct_class_deps(t, out);
-            }
-        }
-        _ => {}
-    }
 }
 
 fn collect_stmt_assigned_vars(stmt: &Stmt, out: &mut HashSet<String>) {

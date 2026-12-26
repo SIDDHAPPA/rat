@@ -1,0 +1,9 @@
+class E(Enum):
+    V(c: C)
+
+
+class C:
+    e: E
+
+
+print(1)

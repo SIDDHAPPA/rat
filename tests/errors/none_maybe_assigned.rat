@@ -1,0 +1,5 @@
+def f(xs: list[int] | None, k: bool) -> int:
+    if xs is None:
+        if k:
+            xs = []
+    return len(xs)

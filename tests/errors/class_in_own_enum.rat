@@ -1,0 +1,8 @@
+class Opt[T](Enum):
+    Has(v: T)
+    Nope
+
+
+class C:
+    o: Opt[C]
+    n: int

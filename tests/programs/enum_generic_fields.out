@@ -1,0 +1,3 @@
+Outer.Only(Inner.A) Inner.B
+Box(v=Opt.Has(3), k=Inner.A) Inner.A
+Box(v=Opt.Nope, k=Inner.B)

@@ -280,12 +280,17 @@ fn rust_item_error(proj: &CompiledProject, rustc_output: &str) -> Option<String>
     None
 }
 
-/// Leave the file (and its modification time) alone when it is already up to date.
+/// Leave the file (and its modification time) alone when it is already up to date. Otherwise
+/// replace it in one step, since another `rat` may be reading it.
 fn write_if_changed(path: &Path, content: &str) -> std::io::Result<()> {
     if fs::read_to_string(path).is_ok_and(|old| old == content) {
         return Ok(());
     }
-    fs::write(path, content)
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{}.tmp", std::process::id()));
+    let new = path.with_file_name(name);
+    fs::write(&new, content)?;
+    fs::rename(&new, path)
 }
 
 pub fn compile_rust_to_binary(rust_src: &str, out_path: Option<&Path>) -> Result<PathBuf, String> {
@@ -299,15 +304,69 @@ pub fn compile_rust_to_binary(rust_src: &str, out_path: Option<&Path>) -> Result
         .map_err(|e| format!("failed to create cache directory: {}", e))?;
 
     let rs_path = cache_dir.join("main.rs");
-    let bin_path = match out_path {
-        Some(p) => p.to_path_buf(),
-        None => cache_dir.join(if cfg!(windows) { "prog.exe" } else { "prog" }),
-    };
-
+    let bin_name = if cfg!(windows) { "prog.exe" } else { "prog" };
+    let bin_path = cache_dir.join(bin_name);
     if out_path.is_none() && bin_path.exists() {
         return Ok(bin_path);
     }
 
+    // Another `rat` may be compiling the same program right now, so work in a folder of our own
+    // and move the finished program into place.
+    let work_dir = new_work_dir(&cache_dir)
+        .map_err(|e| format!("failed to create cache directory: {}", e))?;
+    let built = compile_in(&work_dir, rust_src, bin_name, &rs_path);
+    // Kept to look at when something goes wrong.
+    let _ = fs::rename(work_dir.join("main.rs"), &rs_path);
+    let result = built.and_then(|bin| match out_path {
+        Some(p) => {
+            install(&bin, p)
+                .map_err(|e| format!("failed to write `{}`: {}", p.display(), e))?;
+            Ok(p.to_path_buf())
+        }
+        None => match fs::rename(&bin, &bin_path) {
+            Ok(()) => Ok(bin_path.clone()),
+            // Windows can't replace a program that is running, but that one is the same.
+            Err(_) if bin_path.exists() => Ok(bin_path.clone()),
+            Err(e) => Err(format!("failed to write `{}`: {}", bin_path.display(), e)),
+        },
+    });
+    let _ = fs::remove_dir_all(&work_dir);
+    result
+}
+
+/// Makes a new folder in `parent` that no other `rat` uses.
+fn new_work_dir(parent: &Path) -> std::io::Result<PathBuf> {
+    let mut n = 0;
+    loop {
+        let dir = parent.join(format!("work-{}-{}", std::process::id(), n));
+        match fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Puts the finished program at `to` in one step, so nobody sees half of it.
+fn install(bin: &Path, to: &Path) -> std::io::Result<()> {
+    if fs::rename(bin, to).is_ok() {
+        return Ok(());
+    }
+    // `to` may be on another disk.
+    let mut name = to.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{}.tmp", std::process::id()));
+    let near = to.with_file_name(name);
+    let done = fs::copy(bin, &near).and_then(|_| fs::rename(&near, to));
+    if done.is_err() {
+        let _ = fs::remove_file(&near);
+    }
+    done
+}
+
+/// Compiles `rust_src` in the folder `dir`. Errors name `kept`, where the Rust file ends up.
+fn compile_in(dir: &Path, rust_src: &str, bin_name: &str, kept: &Path) -> Result<PathBuf, String> {
+    let rs_path = dir.join("main.rs");
+    let bin_path = dir.join(bin_name);
     fs::write(&rs_path, rust_src)
         .map_err(|e| format!("failed to write generated Rust file: {}", e))?;
 
@@ -338,7 +397,7 @@ pub fn compile_rust_to_binary(rust_src: &str, out_path: Option<&Path>) -> Result
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(format!(
             "internal error: Rat generated Rust code that didn't compile — this is a Rat bug, please report it. Generated file: {}\n{}",
-            rs_path.display(),
+            kept.display(),
             stderr
         ));
     }

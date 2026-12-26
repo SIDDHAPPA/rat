@@ -2,7 +2,7 @@ pub mod expr;
 pub mod stmt;
 
 use crate::ast::*;
-use crate::check::order_methods;
+use crate::check::{holds_by_value, order_methods};
 use crate::check::{FuncSig, ParamMode, Typed, TOPLEVEL_ID};
 use crate::diagnostics::SourceMap;
 use crate::types::{escape_rust_ident, escape_rust_type_name, Type};
@@ -91,70 +91,13 @@ impl FnCtx {
     }
 }
 
-/// The types stored directly inside a value of type `ty`, as names of the Rust types.
-fn direct_parts(ty: &Type, typed: &Typed, out: &mut Vec<String>) {
-    match ty {
-        Type::Class(c) if typed.dyn_classes.contains(c) => out.push(format!("{}Dyn", c)),
-        Type::Protocol(p) => out.push(format!("{}ProtoDyn", p)),
-        Type::Class(c) => out.push(c.clone()),
-        Type::GenericClass(n, args) | Type::Enum(n, args) => {
-            out.push(n.clone());
-            args.iter().for_each(|t| direct_parts(t, typed, out));
-        }
-        Type::Tuple(ts) => ts.iter().for_each(|t| direct_parts(t, typed, out)),
-        Type::Optional(t) if !matches!(**t, Type::Class(_) | Type::GenericClass(_, _)) => {
-            direct_parts(t, typed, out)
-        }
-        _ => {}
-    }
-}
-
 /// Rust needs to know the size of every type, so an enum for "a class or its subclasses" can't
 /// directly hold a class with a field of that same enum.
 fn find_boxed_classes(typed: &Typed) -> HashSet<String> {
-    let mut parts: HashMap<String, Vec<String>> = HashMap::new();
-    for (name, class) in &typed.classes {
-        let out = parts.entry(name.clone()).or_default();
-        class.fields.iter().for_each(|f| direct_parts(&f.ty, typed, out));
-    }
-    for (name, e) in &typed.enums {
-        let out = parts.entry(name.clone()).or_default();
-        for (_, ty, is_boxed) in e.variants.iter().flat_map(|v| &v.fields) {
-            if !is_boxed {
-                direct_parts(ty, typed, out);
-            }
-        }
-    }
-    let mut holders: Vec<(String, Vec<String>)> = Vec::new();
-    for c in &typed.dyn_classes {
-        let mut classes = typed.class_descendants.get(c).cloned().unwrap_or_default();
-        classes.push(c.clone());
-        holders.push((format!("{}Dyn", c), classes));
-    }
-    for p in typed.protocols.keys() {
-        let classes = typed.protocol_impls.get(p).cloned().unwrap_or_default();
-        holders.push((format!("{}ProtoDyn", p), classes));
-    }
-    parts.extend(holders.iter().cloned());
-
-    let contains = |outer: &str, inner: &str| {
-        let mut seen = HashSet::new();
-        let mut todo = vec![outer];
-        while let Some(t) = todo.pop() {
-            for part in parts.get(t).into_iter().flatten() {
-                if part == inner {
-                    return true;
-                }
-                if seen.insert(part) {
-                    todo.push(part);
-                }
-            }
-        }
-        false
-    };
+    let parts = typed.by_value_parts();
     let mut boxed = HashSet::new();
-    for (holder, classes) in &holders {
-        boxed.extend(classes.iter().filter(|c| contains(c, holder)).cloned());
+    for (holder, classes) in typed.holders() {
+        boxed.extend(classes.into_iter().filter(|c| holds_by_value(&parts, c, &holder)));
     }
     boxed
 }
@@ -1148,13 +1091,8 @@ impl<'a> Codegen<'a> {
         self.line("}");
         self.out.push('\n');
 
-        // Manual Default using the first non-recursive variant.
-        let default_variant = einfo
-            .variants
-            .iter()
-            .find(|v| v.is_finite())
-            .or_else(|| einfo.variants.first());
-        if let Some(dv) = default_variant {
+        // Manual Default using a variant that doesn't need another value of this enum.
+        if let Some(dv) = einfo.variants.get(einfo.default_variant) {
             self.line(&format!(
                 "impl{} Default for {}{} {{",
                 tp_decl, ename, tp_use

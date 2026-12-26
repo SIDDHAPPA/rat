@@ -1,0 +1,98 @@
+class P:
+    x: int
+
+
+class Q(P):
+    y: int
+
+
+def make() -> list[int]:
+    return [7]
+
+
+def a(xs: list[int] | None = None, d: dict[str, int] | None = None) -> str:
+    if xs is None:
+        xs = []
+    if d is None:
+        d = {}
+    xs.append(len(d))
+    d["k"] = len(xs)
+    return f"{xs} {d}"
+
+
+def b(s: set[int] | None, f: float | None, p: P | None, t: str | None) -> str:
+    if s is None:
+        s = set()
+    if f is None:
+        f = 2
+    if p is None:
+        p = Q(1, 2)
+    if t is None:
+        t = "t"
+    s.add(3)
+    p.x += 1
+    return f"{s} {f + 0.5} {p.x} {t.upper()} {len(t)}"
+
+
+def c(xs: list[int] | None) -> int:
+    if xs is None:
+        xs = make()
+    elif len(xs) > 2:
+        xs = []
+    else:
+        xs = [x * 2 for x in xs]
+    return sum(xs) + len(xs)
+
+
+def d(xs: list[list[int]] | None) -> list[list[int]]:
+    if xs is None:
+        xs = [[]]
+    xs[0].append(1)
+    return xs
+
+
+def early(xs: list[int] | None) -> int:
+    if xs is None or len(xs) == 0:
+        return -1
+    return xs[0]
+
+
+def e(xs: list[int] | None, stop: bool) -> int:
+    if xs is None:
+        if stop:
+            return 0
+        xs = []
+    for i in range(3):
+        xs.append(i)
+    n = 0
+    while n < 2:
+        xs.append(n)
+        n += 1
+    return len(xs)
+
+
+class Node:
+    kids: list[Node]
+
+    def __init__(self, kids: list[Node] | None = None):
+        if kids is None:
+            kids = []
+        self.kids = kids
+
+
+print(a())
+print(a([1], {"z": 1}))
+print(b(None, None, None, None))
+print(b({1}, 1.5, P(5), "abc"))
+print(c(None), c([1, 2, 3]), c([1, 2]))
+print(d(None), d([[5]]))
+print(early(None), early([]), early([4]))
+print(e(None, True), e(None, False), e([1], False))
+print(len(Node().kids), len(Node([Node()]).kids))
+v: list[str] | None = None
+if v is None:
+    v = []
+v.append("x")
+print(v)
+mine = [1]
+print(a(mine), mine)

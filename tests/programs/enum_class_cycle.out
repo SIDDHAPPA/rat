@@ -1,0 +1,7 @@
+7 Expr.Call(FnCall(name='f', arg=Expr.Call(FnCall(name='g', arg=Expr.Num(5)))))
+10 0 7
+4 2 L7
+8
+f g FnCall(name='g', arg=Expr.Num(5))
+Expr.Call(FnCall(name='n2', arg=Expr.Call(FnCall(name='n1', arg=Expr.Call(FnCall(name='n0', arg=Expr.Num(0))))))) False
+Expr.Pair((Wrapper(e=Expr.Num(1)), 2))
