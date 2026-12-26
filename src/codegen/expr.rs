@@ -1,6 +1,7 @@
 use crate::ast::*;
 use crate::check::builtins::is_mutating_builtin_method;
 use crate::check::{AttrKind, CallKind, FormatPart, ParamMode};
+use crate::codegen::giving::version_suffix;
 use crate::codegen::raising::RETURNS_ERR;
 use crate::codegen::{Codegen, FnCtx};
 use crate::constants::constant_read;
@@ -63,6 +64,9 @@ impl<'a> Codegen<'a> {
     }
 
     fn is_narrowed(&self, expr: &Expr) -> bool {
+        if self.lent_raw == Some(expr.id) {
+            return false;
+        }
         self.typed.narrowed.contains(&expr.id) || self.typed.narrowed_class.contains_key(&expr.id)
     }
 
@@ -627,6 +631,15 @@ impl<'a> Codegen<'a> {
                     return format!("{}::from((*self).clone())", e);
                 }
                 let p = self.emit_place_name(n, ctx);
+                let is_moved = self.typed.moved_nodes.contains(&expr.id);
+                if is_moved || self.is_taken(expr) {
+                    let v = if is_moved { p } else { format!("std::mem::take(&mut {})", p) };
+                    return match (self.typed.narrowed.contains(&expr.id), &ty) {
+                        (false, _) => v,
+                        (true, Type::Class(_) | Type::GenericClass(_, _)) => format!("(*({}).unwrap())", v),
+                        (true, _) => format!("({}).unwrap()", v),
+                    };
+                }
                 if self.typed.narrowed_class.contains_key(&expr.id) {
                     format!("({}).clone()", self.narrowed_place(expr, p, false))
                 } else if self.typed.narrowed.contains(&expr.id) {
@@ -645,8 +658,6 @@ impl<'a> Codegen<'a> {
                         }
                     }
                     format!("({}).clone()", p)
-                } else if self.typed.moved_nodes.contains(&expr.id) {
-                    p
                 } else if !ty.is_copy() {
                     format!("({}).clone()", p)
                 } else {
@@ -669,9 +680,11 @@ impl<'a> Codegen<'a> {
                         escape_rust_ident(variant)
                     );
                 }
-                if self.taken == Some(expr.id) {
-                    let place = self.emit_mut_place_with_temps(expr, ctx, &mut Vec::new());
-                    let v = format!("std::mem::take(&mut {})", place);
+                if self.is_taken(expr) {
+                    self.lent_raw = Some(expr.id);
+                    let place = self.emit_mut_ref(expr, ctx);
+                    self.lent_raw = None;
+                    let v = format!("std::mem::take({})", place);
                     return match (self.typed.narrowed.contains(&expr.id), &ty) {
                         (false, _) => v,
                         (true, Type::Class(_) | Type::GenericClass(_, _)) => {
@@ -1502,6 +1515,7 @@ impl<'a> Codegen<'a> {
             CallKind::UserFn(fname) => {
                 let sig = self.typed.func_sigs.get(fname).unwrap();
                 let modes = lent_modes(sig);
+                self.lent_raw = self.given_arg(call_id, &cinfo.arg_map, args);
                 let mut call_args =
                     self.emit_mapped_args(&sig.params, &modes, &cinfo.arg_map, args, None, ctx);
                 for (arg, mode) in call_args.args.iter_mut().zip(&sig.param_modes) {
@@ -1583,7 +1597,13 @@ impl<'a> Codegen<'a> {
                 };
                 let key = format!("{}::{}", class_name, method);
                 if !self.typed.func_sigs[&key].self_mut {
-                    let recv_str = self.emit_receiver(recv, ctx);
+                    let mut recv_str = self.emit_receiver(recv, ctx);
+                    let modes = &self.typed.func_sigs[&key].param_modes;
+                    if let Some(copy) =
+                        self.receiver_copy(recv, &recv_str, &key, &cinfo.arg_map, args, modes)
+                    {
+                        recv_str = copy;
+                    }
                     return self.emit_method_on(call_id, &recv_str, None, &key, &cinfo.arg_map, args, ctx);
                 }
                 let root = self.typed.place_root(recv);
@@ -1625,7 +1645,10 @@ impl<'a> Codegen<'a> {
                 let recv_str = if pm.self_mut {
                     self.emit_mut_ref(recv, ctx)
                 } else {
-                    self.emit_ref(recv, ctx)
+                    let recv_str = self.emit_ref(recv, ctx);
+                    let key = format!("{}::{}", protocol, method);
+                    self.receiver_copy(recv, &recv_str, &key, &cinfo.arg_map, args, &pm.param_modes)
+                        .unwrap_or(recv_str)
                 };
                 let callee = format!("({}).{}", recv_str, escape_rust_ident(method));
                 let key = format!("{}::{}", protocol, method);
@@ -1953,11 +1976,19 @@ impl<'a> Codegen<'a> {
     /// Calls the user function or method `key` as `callee`. If the code here can return an
     /// exception, uses the version of the function that does too.
     fn call_or_return(&self, call_id: NodeId, key: &str, callee: &str, args: &MappedArgs) -> String {
+        let callee = match self.given_param(call_id) {
+            Some(param) => format!("{}{}", callee, version_suffix(param)),
+            None => callee.to_string(),
+        };
         if self.raising.fns.contains(key) && self.can_return_from(call_id) {
             self.or_return(&args.call(&format!("{}{}", callee, RETURNS_ERR)))
         } else {
-            args.call(callee)
+            args.call(&callee)
         }
+    }
+
+    fn given_arg(&self, call_id: NodeId, arg_map: &[Option<usize>], args: &[CallArg]) -> Option<NodeId> {
+        arg_map[self.given_param(call_id)?].map(|ai| args[ai].value.id)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1972,6 +2003,7 @@ impl<'a> Codegen<'a> {
         ctx: &FnCtx,
     ) -> String {
         let sig = self.typed.func_sigs.get(key).unwrap();
+        self.lent_raw = self.given_arg(call_id, arg_map, args);
         let call_args =
             self.emit_mapped_args(&sig.params, &sig.param_modes, arg_map, args, mut_root, ctx);
         let method = key.rsplit("::").next().unwrap_or(key);
@@ -2034,6 +2066,7 @@ impl<'a> Codegen<'a> {
         mut_recv_root: Option<&str>,
         ctx: &FnCtx,
     ) -> MappedArgs {
+        let lent_raw = self.lent_raw.take();
         let mut mut_roots: HashSet<String> = HashSet::new();
         if let Some(r) = mut_recv_root {
             mut_roots.insert(r.to_string());
@@ -2108,6 +2141,11 @@ impl<'a> Codegen<'a> {
                     } else {
                         out.args.push(self.emit_ref(expr_ref, ctx));
                     }
+                }
+                ParamMode::BorrowMut if lent_raw == Some(expr_ref.id) => {
+                    self.lent_raw = lent_raw;
+                    out.args.push(self.emit_mut_ref(expr_ref, ctx));
+                    self.lent_raw = None;
                 }
                 ParamMode::BorrowMut if converts || is_self => {
                     // `f(sub)` where `f` changes its `Base` parameter: pass a copy as the base

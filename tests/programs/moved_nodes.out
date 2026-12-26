@@ -1,0 +1,8 @@
+Node(val=3, next=Node(val=1, next=Node(val=0, next=None))) Node(val=3, next=Node(val=2, next=Node(val=1, next=Node(val=0, next=None))))
+Node(val=3, next=Node(val=1, next=Node(val=0, next=None))) Node(val=1, next=Node(val=0, next=None))
+Node(val=0, next=Node(val=1, next=Node(val=2, next=Node(val=3, next=None)))) Node(val=3, next=Node(val=2, next=Node(val=1, next=Node(val=0, next=None))))
+not found Node(val=4, next=Node(val=3, next=Node(val=2, next=Node(val=1, next=None))))
+Node(val=5, next=Node(val=3, next=Node(val=2, next=Node(val=1, next=None))))
+Stack(top=Node(val=2, next=Node(val=14, next=Node(val=10, next=None))), step=2, log=[2, 0, 2, 2])
+[1, 1, 2, 3] [1, 1, 2, 3] [1, 1]
+Node(val=1, next=Node(val=0, next=None))

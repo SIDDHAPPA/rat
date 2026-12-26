@@ -538,7 +538,12 @@ fn mark_block(
                 if let Some(r) = target_root_if_partial(typed, target) {
                     mutated.insert(r.to_string());
                 }
-                try_mark_owned_expr(value, candidates, live_after, &counts, &mutated, typed, moved);
+                // `head = Node(v, head)` replaces the old value.
+                let mut live_after = live_after.clone();
+                if let ExprKind::Name(n) = &target.kind {
+                    live_after.remove(n);
+                }
+                try_mark_owned_expr(value, candidates, &live_after, &counts, &mutated, typed, moved);
             }
             StmtKind::AugAssign { target, value, .. } => {
                 let mut counts: HashMap<String, usize> = HashMap::new();
@@ -623,7 +628,6 @@ fn can_move(
     candidates.contains(name)
         && !live_after.contains(name)
         && !mutated.contains(name)
-        && !typed.narrowed.contains(&node_id)
         && !typed.narrowed_class.contains_key(&node_id)
         && counts.get(name).copied().unwrap_or(0) == 1
 }

@@ -1,4 +1,5 @@
 use crate::ast::CrateSpec;
+use crate::cache;
 use crate::CompiledProject;
 use std::collections::hash_map::DefaultHasher;
 use std::fs;
@@ -168,7 +169,7 @@ pub fn compile_project_to_binary(
     }
     let key = format!("{:016x}", hasher.finish());
 
-    let cache_dir = std::env::temp_dir().join("rat-cargo-cache").join(key);
+    let cache_dir = cache::entry("crates", &key)?;
     let src_dir = cache_dir.join("src");
     fs::create_dir_all(&src_dir)
         .map_err(|e| format!("failed to create cargo cache directory: {}", e))?;
@@ -299,9 +300,7 @@ pub fn compile_rust_to_binary(rust_src: &str, out_path: Option<&Path>) -> Result
     env!("CARGO_PKG_VERSION").hash(&mut hasher);
     let key = format!("{:016x}", hasher.finish());
 
-    let cache_dir = std::env::temp_dir().join("rat-cache").join(key);
-    fs::create_dir_all(&cache_dir)
-        .map_err(|e| format!("failed to create cache directory: {}", e))?;
+    let cache_dir = cache::entry("programs", &key)?;
 
     let rs_path = cache_dir.join("main.rs");
     let bin_name = if cfg!(windows) { "prog.exe" } else { "prog" };

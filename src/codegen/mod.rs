@@ -1,7 +1,9 @@
 pub mod expr;
 pub mod stmt;
+mod giving;
 mod raising;
 
+use crate::codegen::giving::{find_giving, find_self_reads, version_suffix, Giving, Version};
 use crate::codegen::raising::{find_raising, Raising, RETURNS_ERR};
 use crate::ast::*;
 use crate::check::{holds_by_value, order_methods};
@@ -33,6 +35,14 @@ pub struct Codegen<'a> {
     pub rebound_params: HashSet<String>,
     /// The field being replaced by the current assignment that can be moved out of it.
     pub taken: Option<crate::ast::NodeId>,
+    /// What can be moved out of objects, and into which results.
+    pub giving: Giving,
+    /// The version of the current function, if it isn't the usual one.
+    pub version: Option<Version>,
+    /// The argument that is lent as it is declared, even if it is known not to be None.
+    pub lent_raw: Option<crate::ast::NodeId>,
+    /// The fields of `self` that methods read.
+    pub self_reads: HashMap<String, Option<HashSet<String>>>,
     /// Working out a constant doesn't change which line the program is at.
     pub in_constant: bool,
     /// Classes that enums hold in a `Box`, because objects of them contain that enum again.
@@ -138,11 +148,18 @@ pub fn generate_with_mode(
         exc_var_stack: Vec::new(),
         rebound_params: HashSet::new(),
         taken: None,
+        giving: Giving::default(),
+        version: None,
+        lent_raw: None,
+        self_reads: HashMap::new(),
         in_constant: false,
         boxed_classes: find_boxed_classes(typed),
         raising: find_raising(program, typed),
         returns_err: false,
     };
+
+    cg.giving = find_giving(&cg, program);
+    cg.self_reads = find_self_reads(&cg, program);
 
     cg.line("#![allow(warnings, arithmetic_overflow, unconditional_panic)]");
     // Long expressions become deeply nested macros.
@@ -1402,6 +1419,10 @@ impl<'a> Codegen<'a> {
         } else {
             Self::rust_fn_name(&f.name)
         };
+        let fn_name = match &self.version {
+            Some((_, param)) => fn_name + &version_suffix(*param),
+            None => fn_name,
+        };
         let fn_name = if self.returns_err { fn_name + RETURNS_ERR } else { fn_name };
         let generics = self.format_type_params_decl(&sig.type_params);
         let ret_str = if sig.is_async {
@@ -1488,6 +1509,16 @@ impl<'a> Codegen<'a> {
             self.returns_err = true;
             self.emit_func(f, sig_key, class_name);
             self.returns_err = false;
+        }
+        if self.version.is_none() && !self.returns_err {
+            for param in 0..sig.params.len() {
+                let version = (sig_key.to_string(), param);
+                if self.giving.versions.contains_key(&version) {
+                    self.version = Some(version);
+                    self.emit_func(f, sig_key, class_name);
+                    self.version = None;
+                }
+            }
         }
     }
 }

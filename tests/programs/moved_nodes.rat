@@ -1,0 +1,112 @@
+# Nodes are moved instead of copied where nobody can tell, and copied everywhere else.
+class Node:
+    val: int
+    next: Node | None = None
+
+
+class Stack:
+    top: Node | None = None
+    step: int = 2
+    log: list[int]
+
+    def add(self, node: Node | None, v: int) -> Node:
+        if node is None or node.val >= v:
+            return Node(v * self.step, node)
+        node.next = self.add(node.next, v)
+        return node
+
+    def push(self, v: int):
+        self.top = self.add(self.top, v)
+
+    def note(self, xs: list[int]):
+        xs.append(self.step)
+        xs.append(len(self.log))
+
+    def run(self):
+        self.note(self.log)
+
+
+def grow(xs: list[int]) -> list[int]:
+    xs.append(len(xs))
+    return xs
+
+
+def grow_twice(xs: list[int]):
+    # `xs` gets a new value, but the caller keeps the change that `grow` made.
+    xs = grow(xs)
+    xs.append(100)
+
+
+def drop(head: Node | None, v: int) -> Node | None:
+    if head is None:
+        return None
+    if head.val == v:
+        return head.next
+    head.next = drop(head.next, v)
+    return head
+
+
+def fail(head: Node | None, v: int) -> Node | None:
+    if head is None:
+        raise ValueError("not found")
+    head.val += 1
+    if head.val == v:
+        return head
+    head.next = fail(head.next, v)
+    return head
+
+
+def flip(head: Node | None) -> Node | None:
+    done: Node | None = None
+    cur = head
+    while cur is not None:
+        rest = cur.next
+        cur.next = done
+        done = cur
+        cur = rest
+    return done
+
+
+def first(xs: list[list[int]]) -> list[int]:
+    for x in xs:
+        y = x
+        y = grow(y)
+        if len(y) > 1:
+            return y
+    xs.append([])
+    return xs[0]
+
+
+head: Node | None = None
+for i in range(4):
+    head = Node(i, head)
+kept = head
+head = drop(head, 2)
+print(head, kept)
+other = drop(head, 3)
+print(head, other)
+print(flip(kept), kept)
+
+try:
+    kept = fail(kept, 50)
+except ValueError as e:
+    print(e, kept)
+kept = fail(kept, 5)
+print(kept)
+
+s = Stack(None, 2, [])
+for v in [5, 1, 7]:
+    s.push(v)
+s.run()
+s.note(s.log)
+print(s)
+
+nums = [1]
+grow_twice(nums)
+nums = grow(nums)
+more = grow(nums)
+print(nums, more, first([[1], [2, 3]]))
+
+if head is not None:
+    head = drop(head, head.val)
+print(head)
