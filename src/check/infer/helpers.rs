@@ -119,12 +119,6 @@ pub(super) fn subst_type_params(ty: &Type, subst: &HashMap<String, Type>) -> Typ
     }
 }
 
-pub(super) fn stmts_contain_await(stmts: &[Stmt]) -> bool {
-    let mut found = false;
-    walk_stmts(stmts, &mut |e| found |= matches!(e.kind, ExprKind::Await(_)));
-    found
-}
-
 pub(super) fn collect_free_vars_expr(e: &Expr, out: &mut HashSet<String>) {
     match &e.kind {
         ExprKind::Name(n) => {

@@ -103,6 +103,16 @@ pub struct Param {
     pub span: Span,
 }
 
+/// The name of the type of `*values: int`: a list of what is in the brackets.
+pub const REST_TYPE: &str = "__rat_rest";
+
+impl Param {
+    /// Is it `*values`, which gets all the arguments that are left?
+    pub fn is_rest(&self) -> bool {
+        matches!(&self.ann, Some(TypeAnn { kind: TypeAnnKind::Generic(name, _), .. }) if name == REST_TYPE)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct TypeParam {
     pub name: String,

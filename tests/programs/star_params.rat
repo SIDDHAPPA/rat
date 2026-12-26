@@ -1,0 +1,32 @@
+def total(*nums: int) -> int:
+    t = 0
+    for n in nums:
+        t += n
+    return t
+
+
+def show(name: str, *rest: str, sep: str = ",") -> str:
+    return name + ":" + sep.join(rest)
+
+
+class Bag:
+    items: list[int]
+    def __init__(self, *items: int):
+        self.items = list(items)
+    def add(self, *more: int) -> int:
+        for m in more:
+            self.items.append(m)
+        return len(self.items)
+
+print(total(), total(1), total(1, 2, 3))
+xs = [4, 5]
+t = (6, 7)
+print(total(*xs), total(1, *xs, 2, *t), total(*range(5)))
+print(show("a"), show("a", "b"), show("a", "b", "c", sep="-"), show("x", *["p", "q"], sep="+"))
+b = Bag(1, 2)
+print(b.items, b.add(3), b.add(), b.add(*xs, 9), b.items)
+
+
+def outer(*vals: int) -> int:
+    return total(*vals) * 2
+print(outer(1, 2, 3))

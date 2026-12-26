@@ -1,6 +1,7 @@
 //! Checking built-in functions and the methods of built-in types.
 
 use super::*;
+use crate::parser::{AT_LEAST, EXACTLY};
 
 impl<'a> Checker<'a> {
     /// Checks an argument that is stored in or looked up in a container of `want` items.
@@ -582,7 +583,7 @@ impl<'a> Checker<'a> {
             "zip" => (&["", ""], 2),
             "round" => (&["", "ndigits"], 1),
             "repr" => (&[""], 1),
-            "divmod" => (&["", ""], 2),
+            "divmod" | AT_LEAST | EXACTLY => (&["", ""], 2),
             "open" => (&["file", "mode"], 1),
             _ => return Type::Unknown,
         };
@@ -838,6 +839,8 @@ impl<'a> Checker<'a> {
                 }
                 Type::File
             }
+            // Made by the compiler, always with a list and a number.
+            AT_LEAST | EXACTLY => tys[0].clone(),
             "divmod" => {
                 for (a, t) in args.iter().zip(&tys) {
                     match t {

@@ -7,6 +7,7 @@ mod facts;
 mod functions;
 mod helpers;
 mod operators;
+mod star;
 mod stmts;
 mod system;
 
@@ -82,8 +83,9 @@ struct Checker<'a> {
     known_types: HashMap<NodeId, Type>,
     /// The last id given to an expression that isn't in the source.
     next_synthetic: u32,
+    /// The position and name of the `*values` parameter of each function that has one.
+    rest_params: HashMap<String, (usize, String)>,
     cur_except_depth: usize,
-    cur_finally_depth: usize,
     cur_type_params: HashSet<String>,
     cur_type_param_bounds: HashMap<String, String>,
     cur_is_async: bool,
@@ -179,8 +181,8 @@ fn infer_with(
         lost_facts: Vec::new(),
         known_types: HashMap::new(),
         next_synthetic: 1 << 31,
+        rest_params: HashMap::new(),
         cur_except_depth: 0,
-        cur_finally_depth: 0,
         cur_type_params: HashSet::new(),
         cur_type_param_bounds: HashMap::new(),
         cur_is_async: false,

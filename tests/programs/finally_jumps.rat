@@ -1,0 +1,100 @@
+def a() -> int:
+    try:
+        return 1
+    finally:
+        return 2
+
+
+def b() -> int:
+    try:
+        raise ValueError("lost")
+    finally:
+        return 3
+
+
+def c(n: int) -> str:
+    out = ""
+    for i in range(n):
+        try:
+            out += f"t{i}"
+            if i == 1:
+                raise KeyError("x")
+            if i == 2:
+                return "no"
+        finally:
+            out += "f"
+            if i < 3:
+                continue
+            break
+    return out
+
+
+def d(xs: list[int]) -> list[int]:
+    names = ["p", "q"]
+    while True:
+        try:
+            return xs
+        finally:
+            names.append("r")
+            break
+    print(names, xs)
+    return xs + [9]
+
+
+def e(x: int) -> str:
+    try:
+        try:
+            if x == 0:
+                raise ValueError("inner")
+            return "body"
+        finally:
+            for i in range(3):
+                if i == 1:
+                    break
+            if x == 1:
+                return "finally"
+    except ValueError as err:
+        return f"caught {err}"
+
+
+def f() -> int:
+    i = 0
+    while i < 5:
+        i += 1
+        try:
+            i += 1
+            try:
+                raise IndexError("a")
+            finally:
+                if i > 3:
+                    break
+                continue
+        except IndexError:
+            print("never")
+    return i
+
+
+def g(x: int) -> int:
+    try:
+        x = x // 0
+    except ZeroDivisionError:
+        raise ValueError("v")
+    finally:
+        if x > 1:
+            return x
+    return -1
+
+print(a(), b(), c(5), d([1, 2]), e(0), e(1), e(2), f(), g(5))
+try:
+    print(g(1))
+except ValueError as err:
+    print("got", err)
+for k in range(3):
+    try:
+        if k == 1:
+            raise ValueError("top")
+    finally:
+        print("k", k)
+        if k == 1:
+            continue
+    print("after", k)

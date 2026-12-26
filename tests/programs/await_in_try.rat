@@ -1,0 +1,73 @@
+log: list[str] = []
+
+
+class R:
+    n: int
+    def __init__(self, n: int):
+        self.n = n
+    def __enter__(self) -> R:
+        print("enter", self.n)
+        return self
+    def __exit__(self):
+        print("exit", self.n)
+
+
+async def bad(n: int) -> int:
+    if n % 2 == 1:
+        raise ValueError(f"odd {n}")
+    return n * 2
+
+
+async def one(n: int) -> str:
+    try:
+        v = await bad(n)
+        return f"ok {v}"
+    except ValueError as e:
+        w = await bad(n + 1)
+        return f"{e} then {w}"
+    finally:
+        print("done", await bad(4))
+
+
+async def loop() -> int:
+    total = 0
+    for i in range(6):
+        try:
+            if i == 4:
+                break
+            total += await bad(i)
+        except ValueError:
+            continue
+        else:
+            total += await bad(10)
+    return total
+
+
+async def nested(xs: list[int]) -> list[int]:
+    try:
+        try:
+            xs.append(await bad(6))
+            xs.append(await bad(7))
+        finally:
+            xs.append(await bad(8))
+    except ValueError as e:
+        print("outer", e)
+        return xs
+    return []
+
+
+async def withs(n: int) -> int:
+    with R(n) as r:
+        v = await bad(n)
+        return v + r.n
+
+
+async def main():
+    print(await one(2), await one(3))
+    print(await loop(), await nested([1]))
+    print(await withs(4))
+    try:
+        print(await withs(5))
+    except ValueError as e:
+        print("main", e)
+await main()

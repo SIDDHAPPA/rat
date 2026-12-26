@@ -50,7 +50,7 @@ impl<'a> Checker<'a> {
 
     pub(super) fn synthetic_id(&mut self) -> NodeId {
         self.next_synthetic += 1;
-        NodeId(self.next_synthetic)
+        NodeId(self.next_synthetic - 1)
     }
 
     /// Checks `recv.method(arg)` written as an operator. `known` are the operands' types.

@@ -140,23 +140,11 @@ impl<'a> Checker<'a> {
         match &stmt.kind {
             StmtKind::Pass => {}
             StmtKind::Break => {
-                if self.cur_finally_depth > 0 {
-                    self.diags.push(Diagnostic::new(
-                        "`break` isn't supported inside `finally` yet",
-                        stmt.span,
-                    ));
-                }
                 if let Some(l) = self.cur_loops.last_mut() {
                     l.breaks.push(self.cur_narrowed.clone());
                 }
             }
             StmtKind::Continue => {
-                if self.cur_finally_depth > 0 {
-                    self.diags.push(Diagnostic::new(
-                        "`continue` isn't supported inside `finally` yet",
-                        stmt.span,
-                    ));
-                }
                 if let Some(l) = self.cur_loops.last_mut() {
                     l.continues.push(self.cur_narrowed.clone());
                 }
@@ -284,17 +272,6 @@ impl<'a> Checker<'a> {
                 else_body,
                 finally_body,
             } => {
-                if self.cur_is_async
-                    && (stmts_contain_await(body)
-                        || else_body.as_ref().map(|b| stmts_contain_await(b)).unwrap_or(false)
-                        || handlers.iter().any(|h| stmts_contain_await(&h.body))
-                        || finally_body.as_ref().map(|b| stmts_contain_await(b)).unwrap_or(false))
-                {
-                    self.diags.push(Diagnostic::new(
-                        "cannot use `await` inside `try` directly; await inside a helper or catch around the caller",
-                        stmt.span,
-                    ));
-                }
                 let before = self.cur_narrowed.clone();
                 let loop_ends = self
                     .cur_loops
@@ -346,11 +323,9 @@ impl<'a> Checker<'a> {
                 if let Some(fb) = finally_body {
                     self.cur_narrowed = anywhere;
                     self.lost_facts.push(Facts::new());
-                    self.cur_finally_depth += 1;
                     for s in fb {
                         self.check_stmt(s);
                     }
-                    self.cur_finally_depth -= 1;
                     // The `finally` also runs on the way out of a `break` or `continue`.
                     let lost = self.lost_facts.pop().unwrap_or_default();
                     after.retain(|f| !lost.contains(f));
@@ -422,12 +397,6 @@ impl<'a> Checker<'a> {
                 var,
                 body,
             } => {
-                if self.cur_is_async && stmts_contain_await(body) {
-                    self.diags.push(Diagnostic::new(
-                        "`await` isn't supported directly inside `with` yet",
-                        stmt.span,
-                    ));
-                }
                 let ct = self.check_expr(ctx_expr, None, false);
                 let rc = self.store.deep_resolve(&ct);
                 let enter_ty = match &rc {
@@ -506,12 +475,6 @@ impl<'a> Checker<'a> {
                 self.check_expr(e, None, false);
             }
             StmtKind::Return(opt) => {
-                if self.cur_finally_depth > 0 {
-                    self.diags.push(Diagnostic::new(
-                        "`return` isn't supported inside `finally` yet",
-                        stmt.span,
-                    ));
-                }
                 if let Some(e) = opt {
                     self.cur_saw_return_value = true;
                     let ret_expected = self.store.deep_resolve(&self.cur_ret_ty);

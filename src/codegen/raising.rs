@@ -278,6 +278,7 @@ impl<'a> Scan<'a> {
                     Some(CallKind::Builtin(name)) => {
                         self.raises |= match name.as_str() {
                             "map" | "filter" | "int" | "float" | "open" | "round" | "divmod" => true,
+                            crate::parser::AT_LEAST | crate::parser::EXACTLY => true,
                             "min" | "max" => args.len() == 1 || has_key,
                             "sorted" => has_key,
                             "range" => args.len() == 3,

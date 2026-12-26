@@ -1,0 +1,9 @@
+import math
+for v in [0.0, 1.0, 1.5, 100.0, 123456789.0, 1e16, 1e-7, 2.0 / 3]:
+    print(f"{v:#.0f}|{v:#.3g}|{v:#g}|{v:#.0e}|{v:#.3}|{v:#.2f}|{v:n}|{v:.3n}|{v:#.0%}|{v:#10.0f}|{v:<#9.2g}|")
+for n in [65, 8364, 128512]:
+    print(f"[{n:c}][{n:5c}][{n:>4c}][{n:*^5c}][{n:n}][{n:>9n}][{n:+n}]")
+try:
+    print("{:c}".format(-1))
+except OverflowError:
+    print("overflow")

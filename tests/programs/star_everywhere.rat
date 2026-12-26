@@ -1,0 +1,68 @@
+def add(a: int, b: int, c: int) -> int:
+    return a * 100 + b * 10 + c
+
+
+class P:
+    x: int
+    y: int
+    def __init__(self, x: int, y: int):
+        self.x = x
+        self.y = y
+    def move(self, dx: int, dy: int) -> int:
+        self.x += dx
+        self.y += dy
+        return self.x * self.y
+
+
+def pick(name: str, n: int = 3, up: bool = False) -> str:
+    return f"{name} {n} {up}"
+
+(a, *b), c = [1, 2, 3], 4
+print(a, b, c)
+first, (x, *mid, y) = "f", (1, 2, 3, 4)
+print(first, x, mid, y)
+(p, *q) = [5, 6, 7]
+print(p, q)
+rows = [[1, 2, 3], [4, 5, 6, 7], [8]]
+print([h + sum(t) for h, *t in rows])
+print([(h, t) for h, *t in rows if len(t) > 1])
+print([t for *t, z in rows])
+print({z: t for *t, z in rows}[7])
+print([(i, m) for i, (h, *m) in enumerate(rows)])
+pairs = [(1, [2, 3]), (4, [5])]
+print([u + v + sum(w) for u, (v, *w) in pairs])
+print(sum(h * 2 for h, *t in rows for k in t))
+t3 = (1, 2, 3)
+print(add(*t3), add(1, *(2, 3)), add(*[4, 5, 6]))
+xs = [7, 8, 9]
+print(add(*xs))
+two = [5, 6]
+print(add(1, *two), add(*two, 7), add(*two, c=8))
+pt = (3, 4)
+o = P(*pt)
+print(o.x, o.y, o.move(*pt), o.move(*two))
+opts = ("bob", 5, True)
+print(pick(*opts))
+print(*xs)
+print("a", *xs, "b", sep="-", end="!\n")
+print(*["x", "y"], *(1, 2.5), sep=", ")
+print(*range(4), *{3: 1})
+print(max(*xs), min(3, *xs, 2), max(*[1.5, 2.5]), min(*xs, key=lambda v: -v))
+print([*xs, 1], [0, *two, *xs, 5], [*range(3)], [*"ab", "c"])
+
+
+def boom() -> str:
+    try:
+        ys = [1, 2]
+        return str(add(*ys))
+    except TypeError:
+        return "type error"
+print(boom())
+try:
+    *w, v1, v2, v3 = [1, 2]
+except ValueError as e:
+    print(e)
+try:
+    print([h for h, k, *t in rows])
+except ValueError as e:
+    print(e)

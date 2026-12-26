@@ -51,6 +51,30 @@ fn rat_try<R>(body: impl FnOnce() -> RatFlow<R>) -> Result<RatFlow<R>, RatPayloa
     }
 }
 
+/// The same for code with an `await` in it.
+struct RatTryAsync<F>(std::pin::Pin<std::boxed::Box<F>>);
+
+fn rat_try_async<R, F: std::future::Future<Output = RatFlow<R>>>(body: F) -> RatTryAsync<F> {
+    RatTryAsync(std::boxed::Box::pin(body))
+}
+
+impl<R, F: std::future::Future<Output = RatFlow<R>>> std::future::Future for RatTryAsync<F> {
+    type Output = Result<RatFlow<R>, RatPayload>;
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        let body = &mut self.0;
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body.as_mut().poll(cx))) {
+            Ok(std::task::Poll::Pending) => std::task::Poll::Pending,
+            Ok(std::task::Poll::Ready(RatFlow::Raise(payload))) | Err(payload) => {
+                std::task::Poll::Ready(Err(payload))
+            }
+            Ok(std::task::Poll::Ready(flow)) => std::task::Poll::Ready(Ok(flow)),
+        }
+    }
+}
+
 fn rat_builtin_exc_parent(kind: &str) -> Option<&'static str> {
     match kind {
         "ArithmeticError" | "LookupError" | "ValueError" | "TypeError" | "RuntimeError"
@@ -1059,6 +1083,12 @@ fn rat_format_int(n: i64, f: &RatFormat) -> String {
         'o' => ("0o", format!("{:o}", size)),
         'x' => ("0x", format!("{:x}", size)),
         'X' => ("0X", format!("{:X}", size)),
+        'c' => {
+            let c = u32::try_from(n).ok().and_then(char::from_u32).unwrap_or_else(|| {
+                rat_raise("OverflowError", format!("{} isn't the number of a character", n))
+            });
+            return rat_format_pad("", &c.to_string(), f);
+        }
         _ => ("", size.to_string()),
     };
     rat_format_number(n < 0, if f.prefix { prefix } else { "" }, &digits, "", f)
@@ -1072,11 +1102,13 @@ fn rat_format_exp(x: f64, digits: usize) -> (String, i32) {
 }
 
 /// The shortest of `1500` and `1.5e+07`, with up to `digits` digits in all.
-fn rat_format_general(x: f64, digits: usize, keep_point: bool) -> String {
+fn rat_format_general(x: f64, digits: usize, keep_point: bool, keep_zeros: bool) -> String {
     let digits = digits.max(1);
     let (number, exp) = rat_format_exp(x, digits - 1);
     let short = |s: &str| {
-        if s.contains('.') {
+        if keep_zeros {
+            if s.contains('.') { s.to_string() } else { format!("{}.", s) }
+        } else if s.contains('.') {
             s.trim_end_matches('0').trim_end_matches('.').to_string()
         } else {
             s.to_string()
@@ -1106,7 +1138,7 @@ fn rat_format_float(x: f64, f: &RatFormat) -> String {
                 format!("{}e{}{:02}", number, if exp < 0 { '-' } else { '+' }, exp.abs())
             }
             ('f' | 'F', digits) => format!("{:.*}", digits.unwrap_or(6), size),
-            ('g' | 'G', digits) => rat_format_general(size, digits.unwrap_or(6), false),
+            ('g' | 'G' | 'n', digits) => rat_format_general(size, digits.unwrap_or(6), false, f.prefix),
             ('%', digits) => {
                 let size = size * 100.0;
                 if size.is_infinite() {
@@ -1115,10 +1147,14 @@ fn rat_format_float(x: f64, f: &RatFormat) -> String {
                     format!("{:.*}", digits.unwrap_or(6), size)
                 }
             }
-            (_, Some(digits)) => rat_format_general(size, digits, true),
+            (_, Some(digits)) => rat_format_general(size, digits, true, f.prefix),
             (_, None) => size.rat_repr(),
         }
     };
+    let end = text.find('e').unwrap_or(text.len());
+    if f.prefix && size.is_finite() && !text[..end].contains('.') {
+        text.insert(end, '.');
+    }
     if f.kind == '%' {
         text.push('%');
     }
@@ -1340,6 +1376,32 @@ fn rat_mod_f_or(a: f64, b: f64) -> Result<f64, RatPayload> {
 
 fn rat_divmod(a: i64, b: i64) -> (i64, i64) {
     rat_ok(rat_divmod_or(a, b))
+}
+
+/// The items of `first, *rest = xs`, where `count` names need one each.
+fn rat_at_least<T>(xs: Vec<T>, count: i64) -> Vec<T> {
+    rat_ok(rat_at_least_or(xs, count))
+}
+
+fn rat_at_least_or<T>(xs: Vec<T>, count: i64) -> Result<Vec<T>, RatPayload> {
+    if xs.len() as i64 >= count {
+        return Ok(xs);
+    }
+    let text = format!("not enough values to unpack (expected at least {}, got {})", count, xs.len());
+    Err(rat_payload("ValueError", text))
+}
+
+/// The items of `f(*xs)`, where `f` takes `count` more arguments.
+fn rat_exactly<T>(xs: Vec<T>, count: i64) -> Vec<T> {
+    rat_ok(rat_exactly_or(xs, count))
+}
+
+fn rat_exactly_or<T>(xs: Vec<T>, count: i64) -> Result<Vec<T>, RatPayload> {
+    if xs.len() as i64 == count {
+        return Ok(xs);
+    }
+    let text = format!("wrong number of values after `*` (expected {}, got {})", count, xs.len());
+    Err(rat_payload("TypeError", text))
 }
 
 fn rat_divmod_or(a: i64, b: i64) -> Result<(i64, i64), RatPayload> {

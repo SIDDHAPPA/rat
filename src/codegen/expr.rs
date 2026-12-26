@@ -6,6 +6,7 @@ use crate::codegen::giving::{is_super_init_key, version_suffix};
 use crate::codegen::raising::RETURNS_ERR;
 use crate::codegen::{Codegen, FnCtx};
 use crate::constants::constant_read;
+use crate::parser::{AT_LEAST, EXACTLY};
 use crate::types::{escape_rust_ident, escape_rust_type_name, Type};
 use std::collections::HashSet;
 
@@ -2847,6 +2848,12 @@ impl<'a> Codegen<'a> {
                 None => "false".to_string(),
             },
             "repr" => format!("({}).rat_repr()", self.emit_ref(&args[0].value, ctx)),
+            AT_LEAST | EXACTLY => {
+                let function = if name == AT_LEAST { "rat_at_least" } else { "rat_exactly" };
+                let list = self.emit_expr_val(&args[0].value, ctx);
+                let count = self.emit_expr_val(&args[1].value, ctx);
+                self.emit_checked(call_id, function, &format!("{}, {}", list, count))
+            }
             "divmod" => {
                 let is_float = matches!(result, Type::Tuple(ts) if ts.contains(&Type::Float));
                 let (target, function) = if is_float {
@@ -3085,7 +3092,7 @@ impl<'a> Codegen<'a> {
             }
             "sleep_ms" => {
                 let ms = self.emit_expr_val(&args[0].value, ctx);
-                if ctx.is_async && !self.in_try_closure() {
+                if ctx.is_async {
                     format!("rat_sleep_ms_async({}).await", ms)
                 } else {
                     format!("rat_sleep_ms({})", ms)

@@ -1,6 +1,7 @@
 //! Checking calls of functions, constructors and methods.
 
 use super::*;
+use crate::parser::{AT_LEAST, EXACTLY};
 
 impl<'a> Checker<'a> {
     pub(super) fn check_call(
@@ -10,6 +11,12 @@ impl<'a> Checker<'a> {
         args: &[CallArg],
         span: Span,
     ) -> Type {
+        if args.iter().any(|a| star::operand(&a.value).is_some()) {
+            return self.check_star_call(call_id, callee, args, span);
+        }
+        if let Some(args) = self.collect_rest(callee, args) {
+            return self.check_changed_call(call_id, callee, args, span);
+        }
         let errors_before = self.diags.len();
         let needed = self.needed_fields(callee);
         let ty = self.check_call_kind(call_id, callee, args, span);
@@ -633,7 +640,7 @@ impl<'a> Checker<'a> {
             );
             return Type::List(Box::new(item_ty));
         }
-        if BUILTIN_NAMES.contains(&name.as_str()) {
+        if BUILTIN_NAMES.contains(&name.as_str()) || matches!(name.as_str(), AT_LEAST | EXACTLY) {
             return self.check_builtin_call(call_id, name, args, span);
         }
 

@@ -25,6 +25,7 @@ pub fn is_loop_else(cond: &Expr) -> bool {
 }
 
 /// What a `for` assigns its items to.
+#[derive(Clone)]
 enum Target {
     Name(String, NodeId, Span),
     Tuple(Vec<Target>, Span),
@@ -43,6 +44,13 @@ const MAX_EXPR_DEPTH: usize = 1000;
 
 /// Start of the name of the hidden variable that holds the value in `a = b = value`.
 pub const CHAIN_NAME: &str = "__rat_chain";
+
+/// Names of the functions that `*` stands for. `__rat_star(xs)` is the argument `*xs`.
+pub const STAR: &str = "__rat_star";
+/// `(xs, n)`: the list `xs`, if it has `n` items or more.
+pub const AT_LEAST: &str = "__rat_at_least";
+/// `(xs, n)`: the list `xs`, if it has just `n` items.
+pub const EXACTLY: &str = "__rat_exactly";
 
 /// `expr as name` in a `with` statement.
 type WithItem = (Expr, Option<(String, NodeId, Span)>);
@@ -466,11 +474,17 @@ impl Parser {
         let (name, name_span) = self.expect_ident("function name")?;
         let type_params = self.parse_type_params()?;
         self.expect(&TokenKind::LParen, "`(`")?;
-        let mut params = Vec::new();
+        let mut params: Vec<Param> = Vec::new();
         while !matches!(self.peek_kind(), TokenKind::RParen) {
+            if matches!(self.peek_kind(), TokenKind::StarStar) {
+                let message = "`**` parameters aren't supported in Rat yet";
+                return Err(Diagnostic::new(message, self.peek().span)
+                    .with_help("take a `dict[str, ...]` instead"));
+            }
+            let star = matches!(self.peek_kind(), TokenKind::Star).then(|| self.advance().span);
             let (p_name, p_span) = self.expect_ident("parameter name")?;
             let mut end_span = p_span;
-            let ann = if matches!(self.peek_kind(), TokenKind::Colon) {
+            let mut ann = if matches!(self.peek_kind(), TokenKind::Colon) {
                 self.advance();
                 let a = self.parse_type_ann()?;
                 end_span = a.span;
@@ -478,6 +492,34 @@ impl Parser {
             } else {
                 None
             };
+            if let Some(star) = star {
+                if params.iter().any(Param::is_rest) {
+                    return Err(Diagnostic::new("only one parameter can have a `*`", star));
+                }
+                ann = ann.map(|a| TypeAnn {
+                    span: a.span,
+                    kind: TypeAnnKind::Generic(REST_TYPE.to_string(), vec![a]),
+                });
+                if matches!(self.peek_kind(), TokenKind::Eq) {
+                    return Err(Diagnostic::new("a `*` parameter can't have a default", self.peek().span));
+                }
+                params.push(Param {
+                    id: self.fresh_id(),
+                    name: p_name,
+                    ann,
+                    default: Some(Expr {
+                        id: self.fresh_id(),
+                        kind: ExprKind::List(Vec::new()),
+                        span: p_span,
+                    }),
+                    span: star.merge(end_span),
+                });
+                if !matches!(self.peek_kind(), TokenKind::Comma) {
+                    break;
+                }
+                self.advance();
+                continue;
+            }
             let default = if matches!(self.peek_kind(), TokenKind::Eq) {
                 self.advance();
                 let d = self.parse_expr()?;
@@ -897,6 +939,7 @@ impl Parser {
             let mut stmts = Vec::new();
             loop {
                 stmts.push(self.parse_simple_stmt()?);
+                self.no_star()?;
                 stmts.append(&mut self.more_stmts);
                 let after_semicolon = matches!(self.tokens[self.pos - 1].kind, TokenKind::Semicolon);
                 if !after_semicolon {
@@ -932,6 +975,12 @@ impl Parser {
         if let Some(err) = self.reserved_error(self.peek()) {
             return Err(err);
         }
+        let stmt = self.parse_any_stmt()?;
+        self.no_star()?;
+        Ok(stmt)
+    }
+
+    fn parse_any_stmt(&mut self) -> Result<Stmt, Diagnostic> {
         if self.is_match_stmt_start() {
             return self.parse_match_stmt();
         }
@@ -1556,23 +1605,99 @@ impl Parser {
     /// `target = value`, where the target may be a tuple with a `*rest` in it.
     fn assign(&mut self, target: Expr, value: Expr) -> Result<Vec<Stmt>, Diagnostic> {
         let starred = std::mem::take(&mut self.starred);
+        let mut stmts = Vec::new();
+        self.assign_parts(target, value, &starred, &mut stmts)?;
+        Ok(stmts)
+    }
+
+    fn assign_parts(
+        &mut self,
+        target: Expr,
+        value: Expr,
+        starred: &[(NodeId, Span)],
+        out: &mut Vec<Stmt>,
+    ) -> Result<(), Diagnostic> {
         let star = |e: &Expr| starred.iter().find(|(id, _)| *id == e.id).map(|(_, span)| *span);
-        if starred.is_empty() {
-            return Ok(vec![self.plain_assign(target, value)]);
-        }
-        let stars: Vec<usize> = match &target.kind {
-            ExprKind::Tuple(items) => (0..items.len()).filter(|i| star(&items[*i]).is_some()).collect(),
-            _ => Vec::new(),
+        let has_star = |e: &Expr| {
+            let mut found = false;
+            e.walk(&mut |e| found |= star(e).is_some());
+            found
         };
-        let (ExprKind::Tuple(items), [at]) = (target.kind, stars.as_slice()) else {
-            let message = "only one `*name` can be used in an assignment, next to the other names";
-            return Err(Diagnostic::new(message, starred.last().unwrap().1));
-        };
-        if starred.len() > 1 {
-            let message = "only one `*name` can be used in an assignment, next to the other names";
-            return Err(Diagnostic::new(message, starred.last().unwrap().1));
+        if !has_star(&target) {
+            out.push(self.plain_assign(target, value));
+            return Ok(());
         }
-        let (at, span, count) = (*at, value.span, items.len());
+        let ExprKind::Tuple(items) = target.kind else {
+            return Err(star_needs_list(star(&target).unwrap_or(target.span)));
+        };
+        let stars: Vec<usize> = (0..items.len()).filter(|i| star(&items[*i]).is_some()).collect();
+        if let [_, second, ..] = stars[..] {
+            let message = "only one `*name` can be used in an assignment, next to the other names";
+            return Err(Diagnostic::new(message, star(&items[second]).unwrap_or(value.span)));
+        }
+        let values = match stars.first() {
+            Some(at) => {
+                let list = self.hidden_var(value.span);
+                let unpacked = self.at_least(value, items.len() - 1);
+                let target = self.again(&list);
+                out.push(self.plain_assign(target, unpacked));
+                self.star_parts(&list, *at, items.len())
+            }
+            None => {
+                let parts: Vec<Expr> = items.iter().map(|e| self.hidden_var(e.span)).collect();
+                let copies = parts.iter().map(|p| self.again(p)).collect();
+                let kind = ExprKind::Tuple(copies);
+                let target = Expr { id: self.fresh_id(), kind, span: target.span };
+                out.push(self.plain_assign(target, value));
+                parts
+            }
+        };
+        for (item, value) in items.into_iter().zip(values) {
+            if star(&item).is_some() {
+                out.push(self.plain_assign(item, value));
+            } else {
+                self.assign_parts(item, value, starred, out)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The list of what `value` gives, which must be `count` items or more.
+    fn at_least(&mut self, value: Expr, count: usize) -> Expr {
+        let span = value.span;
+        let list = self.list_of(value);
+        if count == 0 {
+            return list;
+        }
+        let count = Expr { id: self.fresh_id(), kind: ExprKind::Int(count as i64), span };
+        self.hidden_call(AT_LEAST, vec![list, count], span)
+    }
+
+    /// `[x for x in value]`
+    fn list_of(&mut self, value: Expr) -> Expr {
+        let span = value.span;
+        let item = self.hidden_var(span);
+        let ExprKind::Name(name) = item.kind.clone() else {
+            unreachable!("a hidden variable is a name");
+        };
+        let kind = ExprKind::ListComp {
+            elt: Box::new(item),
+            target: ForTarget::Name(name, self.fresh_id(), span),
+            iter: Box::new(value),
+            cond: None,
+        };
+        Expr { id: self.fresh_id(), kind, span }
+    }
+
+    fn hidden_call(&mut self, name: &str, args: Vec<Expr>, span: Span) -> Expr {
+        let callee = Expr { id: self.fresh_id(), kind: ExprKind::Name(name.to_string()), span };
+        let args = args.into_iter().map(|value| CallArg { name: None, value, span }).collect();
+        Expr { id: self.fresh_id(), kind: ExprKind::Call { callee: Box::new(callee), args }, span }
+    }
+
+    /// The parts of `list` for `count` targets, of which number `at` gets all that is left.
+    fn star_parts(&mut self, list: &Expr, at: usize, count: usize) -> Vec<Expr> {
+        let span = list.span;
         let int = |this: &mut Self, n: usize| Expr {
             id: this.fresh_id(),
             kind: ExprKind::Int(n as i64),
@@ -1584,56 +1709,9 @@ impl Parser {
             kind: ExprKind::Unary { op: UnaryOp::Neg, expr: Box::new(int(this, n)) },
             span,
         };
-        let call = |this: &mut Self, name: &str, arg: Expr| {
-            let callee = Expr { id: this.fresh_id(), kind: ExprKind::Name(name.to_string()), span };
-            let args = vec![CallArg { name: None, value: arg, span }];
-            Expr { id: this.fresh_id(), kind: ExprKind::Call { callee: Box::new(callee), args }, span }
-        };
-        let list = self.hidden_var(span);
-        let item = self.hidden_var(span);
-        let ExprKind::Name(name) = item.kind.clone() else {
-            unreachable!("a hidden variable is a name");
-        };
-        let items_list = Expr {
-            id: self.fresh_id(),
-            kind: ExprKind::ListComp {
-                elt: Box::new(item),
-                target: ForTarget::Name(name, self.fresh_id(), span),
-                iter: Box::new(value),
-                cond: None,
-            },
-            span,
-        };
-        let first = self.again(&list);
-        let mut stmts = vec![self.plain_assign(first, items_list)];
-        if count > 1 {
-            let read = self.again(&list);
-            let len = call(self, "len", read.clone());
-            let needed = int(self, count - 1);
-            let cond = Expr {
-                id: self.fresh_id(),
-                kind: ExprKind::Compare { left: Box::new(len), ops: vec![(CmpOp::Lt, needed)] },
-                span,
-            };
-            let read = self.again(&list);
-            let len = call(self, "len", read);
-            let text = format!("not enough values to unpack (expected at least {}, got ", count - 1);
-            let parts = vec![
-                FStringPart::Text(text),
-                FStringPart::Expr { expr: Box::new(len), format_spec: None, spec_span: None },
-                FStringPart::Text(")".to_string()),
-            ];
-            let message = Expr { id: self.fresh_id(), kind: ExprKind::FString(parts), span };
-            let error = call(self, "ValueError", message);
-            let raise = Stmt { id: self.fresh_id(), kind: StmtKind::Raise(Some(error)), span };
-            stmts.push(Stmt {
-                id: self.fresh_id(),
-                kind: StmtKind::If { branches: vec![(cond, vec![raise])], else_body: None },
-                span,
-            });
-        }
-        for (i, item) in items.into_iter().enumerate() {
-            let value = Box::new(self.again(&list));
+        let mut parts = Vec::new();
+        for i in 0..count {
+            let value = Box::new(self.again(list));
             let kind = if i == at {
                 let stop = count - 1 - at;
                 ExprKind::Slice {
@@ -1646,10 +1724,9 @@ impl Parser {
                 let index = if i < at { int(self, i) } else { from_end(self, count - i) };
                 ExprKind::Index { value, index: Box::new(index) }
             };
-            let value = Expr { id: self.fresh_id(), kind, span };
-            stmts.push(self.plain_assign(item, value));
+            parts.push(Expr { id: self.fresh_id(), kind, span });
         }
-        Ok(stmts)
+        parts
     }
 
     fn parse_dotted_name(&mut self, what: &str) -> Result<(String, Span), Diagnostic> {
@@ -1874,7 +1951,6 @@ impl Parser {
                 })
             }
             _ => {
-                self.starred.clear();
                 let target = self.parse_expr_or_tuple()?;
                 if !matches!(self.peek_kind(), TokenKind::Eq) {
                     self.no_star()?;
@@ -1987,6 +2063,34 @@ impl Parser {
         let item = self.parse_expr()?;
         self.starred.push((item.id, star.span.merge(item.span)));
         Ok(item)
+    }
+
+    /// `[a, *b]` is `[a] + [x for x in b]`.
+    fn join_lists(&mut self, items: Vec<Expr>, starred: &[(NodeId, Span)], span: Span) -> Expr {
+        let mut lists: Vec<Expr> = Vec::new();
+        let mut plain = Vec::new();
+        let count = items.len();
+        for (i, item) in items.into_iter().enumerate() {
+            let is_star = starred.iter().any(|(id, _)| *id == item.id);
+            let star = if is_star {
+                Some(self.list_of(item))
+            } else {
+                plain.push(item);
+                None
+            };
+            if !plain.is_empty() && (star.is_some() || i + 1 == count) {
+                let kind = ExprKind::List(std::mem::take(&mut plain));
+                lists.push(Expr { id: self.fresh_id(), kind, span });
+            }
+            lists.extend(star);
+        }
+        let mut lists = lists.into_iter();
+        let first = lists.next().unwrap();
+        lists.fold(first, |left, right| Expr {
+            id: self.fresh_id(),
+            kind: ExprKind::Binary { op: BinOp::Add, left: Box::new(left), right: Box::new(right) },
+            span,
+        })
     }
 
     /// Reports a `*name` that isn't on the left side of a `=`.
@@ -2119,18 +2223,58 @@ impl Parser {
         iter: Expr,
         clauses: &mut Vec<Clause>,
     ) -> Result<(), Diagnostic> {
-        if let Some(span) = target.star() {
-            return Err(Diagnostic::new("`*` isn't supported in a comprehension", span)
-                .with_help("use slices, such as `row[0]` and `row[1:]`"));
-        }
         let (target, parts) = self.plain_target(target);
         clauses.push((target, iter, None));
         for (hidden, part) in parts {
             let span = hidden.span;
-            let one = Expr { id: self.fresh_id(), kind: ExprKind::List(vec![hidden]), span };
-            self.add_clause(part, one, clauses)?;
+            let one = |this: &mut Self, item| Expr {
+                id: this.fresh_id(),
+                kind: ExprKind::List(vec![item]),
+                span,
+            };
+            let Some((items, at)) = self.star_items(&part)? else {
+                let one = one(self, hidden);
+                self.add_clause(part, one, clauses)?;
+                continue;
+            };
+            // `for a, *b in x` is `for hidden in x for list in [hidden] for a in [list[0]] ...`.
+            let list = self.hidden_var(span);
+            let ExprKind::Name(name) = list.kind.clone() else {
+                unreachable!("a hidden variable is a name");
+            };
+            let unpacked = self.at_least(hidden, items.len() - 1);
+            let unpacked = one(self, unpacked);
+            clauses.push((ForTarget::Name(name, self.fresh_id(), span), unpacked, None));
+            let values = self.star_parts(&list, at, items.len());
+            for (item, value) in items.into_iter().zip(values) {
+                let value = one(self, value);
+                self.add_clause(item, value, clauses)?;
+            }
         }
         Ok(())
+    }
+
+    /// The parts of a target such as `first, *rest`, with the star taken off, and which it was.
+    fn star_items(&mut self, target: &Target) -> Result<Option<(Vec<Target>, usize)>, Diagnostic> {
+        let Target::Tuple(items, _) = target else {
+            return Ok(None);
+        };
+        let mut at = None;
+        let mut out = Vec::new();
+        for (i, item) in items.iter().enumerate() {
+            out.push(match item {
+                Target::Star(_, span) if at.is_some() => {
+                    let message = "only one `*name` can be used in an assignment, next to the other names";
+                    return Err(Diagnostic::new(message, *span));
+                }
+                Target::Star(name, span) => {
+                    at = Some(i);
+                    Target::Name(name.clone(), self.fresh_id(), *span)
+                }
+                item => item.clone(),
+            });
+        }
+        Ok(at.map(|at| (out, at)))
     }
 
     fn parse_lambda(&mut self) -> Result<Expr, Diagnostic> {
@@ -2492,6 +2636,12 @@ impl Parser {
                                 value: val,
                                 span,
                             });
+                        } else if matches!(self.peek_kind(), TokenKind::Star) {
+                            let star = self.advance().span;
+                            let value = self.parse_expr()?;
+                            let span = star.merge(value.span);
+                            let value = self.hidden_call(STAR, vec![value], span);
+                            args.push(CallArg { name: None, value, span });
                         } else {
                             let mut val = self.parse_expr()?;
                             if matches!(self.peek_kind(), TokenKind::For) {
@@ -2735,7 +2885,7 @@ impl Parser {
                         span: tok.span.merge(rp.span),
                     });
                 }
-                let first = self.parse_expr()?;
+                let first = self.parse_tuple_item()?;
                 if matches!(self.peek_kind(), TokenKind::For) {
                     let span = tok.span.merge(first.span);
                     return Err(Diagnostic::new("a generator isn't supported here", span)
@@ -2748,7 +2898,7 @@ impl Parser {
                         if matches!(self.peek_kind(), TokenKind::RParen) {
                             break;
                         }
-                        elts.push(self.parse_expr()?);
+                        elts.push(self.parse_tuple_item()?);
                     }
                     let rp = self.expect(&TokenKind::RParen, "`)`")?;
                     Ok(Expr {
@@ -2757,6 +2907,9 @@ impl Parser {
                         span: tok.span.merge(rp.span),
                     })
                 } else {
+                    if self.starred.last().is_some_and(|(id, _)| *id == first.id) {
+                        self.no_star()?;
+                    }
                     self.expect(&TokenKind::RParen, "`)`")?;
                     Ok(first)
                 }
@@ -2771,7 +2924,8 @@ impl Parser {
                         span: tok.span.merge(rb.span),
                     });
                 }
-                let first = self.parse_expr()?;
+                let stars = self.starred.len();
+                let first = self.parse_tuple_item()?;
                 if matches!(self.peek_kind(), TokenKind::For) {
                     let (elt, target, iter, cond) = self.parse_comp_for(first)?;
                     let rb = self.expect(&TokenKind::RBracket, "`]`")?;
@@ -2792,14 +2946,11 @@ impl Parser {
                     if matches!(self.peek_kind(), TokenKind::RBracket) {
                         break;
                     }
-                    elts.push(self.parse_expr()?);
+                    elts.push(self.parse_tuple_item()?);
                 }
                 let rb = self.expect(&TokenKind::RBracket, "`]`")?;
-                Ok(Expr {
-                    id: self.fresh_id(),
-                    kind: ExprKind::List(elts),
-                    span: tok.span.merge(rb.span),
-                })
+                let starred = self.starred.split_off(stars);
+                Ok(self.join_lists(elts, &starred, tok.span.merge(rb.span)))
             }
             TokenKind::LBrace => {
                 self.advance();
@@ -2898,15 +3049,6 @@ impl Target {
     fn span(&self) -> Span {
         match self {
             Target::Name(_, _, span) | Target::Tuple(_, span) | Target::Star(_, span) => *span,
-        }
-    }
-
-    /// Where the first `*name` is.
-    fn star(&self) -> Option<Span> {
-        match self {
-            Target::Name(..) => None,
-            Target::Star(_, span) => Some(*span),
-            Target::Tuple(items, _) => items.iter().find_map(Target::star),
         }
     }
 }

@@ -766,6 +766,10 @@ impl<'a> Checker<'a> {
                 extern_rust_path: None,
             },
         );
+        if let Some(i) = f.params.iter().position(Param::is_rest) {
+            let at = if has_self { i - 1 } else { i };
+            self.rest_params.insert(key.to_string(), (at, f.params[i].name.clone()));
+        }
         self.fn_defs.insert(key.to_string(), f);
         self.fn_state.insert(key.to_string(), VisitState::Unvisited);
     }
@@ -1130,6 +1134,7 @@ impl<'a> Checker<'a> {
                 }
             },
             TypeAnnKind::Generic(name, args) => match name.as_str() {
+                REST_TYPE => Type::List(Box::new(self.resolve_type_ann(&args[0]))),
                 "Callable" => {
                     if args.len() != 2 {
                         self.diags.push(Diagnostic::new(

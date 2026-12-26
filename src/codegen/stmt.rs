@@ -1,12 +1,32 @@
 use crate::ast::*;
 use crate::check::changes::{field_path, is_inside};
-use crate::check::{AttrKind, ParamMode};
+use crate::check::{AttrKind, CallKind, ParamMode};
 use crate::codegen::expr::{literal_index, tuple_position};
 use crate::codegen::giving::{Guard, Guarded, How, Waiting};
 use crate::codegen::{Codegen, FnCtx, Frame};
 use crate::types::{escape_rust_ident, escape_rust_type_name, Type};
 
 impl<'a> Codegen<'a> {
+    /// How to run `body` so that its exceptions are caught: the code before and after it.
+    fn protect(&self, body: &[Stmt], ctx: &FnCtx) -> (String, &'static str) {
+        if ctx.is_async && self.contains_wait(body) {
+            ("rat_try_async(async {".to_string(), "}).await")
+        } else {
+            (format!("rat_try(|| -> RatFlow<{}> {{", self.rt(&ctx.ret_ty)), "})")
+        }
+    }
+
+    /// Does `body` wait for something that lets other tasks run?
+    fn contains_wait(&self, body: &[Stmt]) -> bool {
+        let mut found = false;
+        walk_stmts(body, &mut |e| {
+            found |= matches!(e.kind, ExprKind::Await(_))
+                || matches!(self.typed.call_info.get(&e.id).map(|c| &c.kind),
+                    Some(CallKind::Builtin(f)) if f == "sleep_ms");
+        });
+        found
+    }
+
     pub(super) fn in_try_closure(&self) -> bool {
         self.frames.contains(&Frame::TryClosure)
     }
@@ -474,17 +494,15 @@ impl<'a> Codegen<'a> {
         self.indent += 1;
 
         // Run try body inside catch_unwind closure.
-        self.line(&format!(
-            "let {}: Result<RatFlow<{}>, RatPayload> = rat_try(|| -> RatFlow<{}> {{",
-            r_var, ret_r, ret_r
-        ));
+        let (open, close) = self.protect(body, ctx);
+        self.line(&format!("let {}: Result<RatFlow<{}>, RatPayload> = {}", r_var, ret_r, open));
         self.indent += 1;
         self.frames.push(Frame::TryClosure);
         self.emit_block(body, ctx);
         self.frames.pop();
         self.line("RatFlow::Normal");
         self.indent -= 1;
-        self.line("});");
+        self.line(&format!("{};", close));
 
         // Match result to run else or except handlers.
         self.line(&format!(
@@ -494,17 +512,15 @@ impl<'a> Codegen<'a> {
         self.indent += 1;
 
         if let Some(eb) = else_body {
-            self.line(&format!(
-                "Ok(RatFlow::Normal) => rat_try(|| -> RatFlow<{}> {{",
-                ret_r
-            ));
+            let (open, close) = self.protect(eb, ctx);
+            self.line(&format!("Ok(RatFlow::Normal) => {}", open));
             self.indent += 1;
             self.frames.push(Frame::TryClosure);
             self.emit_block(eb, ctx);
             self.frames.pop();
             self.line("RatFlow::Normal");
             self.indent -= 1;
-            self.line("}),");
+            self.line(&format!("{},", close));
         } else {
             self.line("Ok(RatFlow::Normal) => Ok(RatFlow::Normal),");
         }
@@ -538,10 +554,8 @@ impl<'a> Codegen<'a> {
                 if let Some((n, _, _)) = &h.name {
                     self.line(&format!("{} = {}.clone();", self.bind_place(n), e_var));
                 }
-                self.line(&format!(
-                    "rat_try(|| -> RatFlow<{}> {{",
-                    ret_r
-                ));
+                let (open, close) = self.protect(&h.body, ctx);
+                self.line(&open);
                 self.indent += 1;
                 self.frames.push(Frame::TryClosure);
                 self.exc_var_stack.push(e_var.clone());
@@ -550,7 +564,7 @@ impl<'a> Codegen<'a> {
                 self.frames.pop();
                 self.line("RatFlow::Normal");
                 self.indent -= 1;
-                self.line("})");
+                self.line(close);
                 self.indent -= 1;
             }
             if has_bare {
@@ -950,18 +964,16 @@ impl<'a> Codegen<'a> {
             self.line(&format!("let _ = {}.__enter__();", ctx_tmp));
         }
 
+        let (open, close) = self.protect(body, ctx);
         let ret_r = self.rt(&ctx.ret_ty);
-        self.line(&format!(
-            "let {} = rat_try(|| -> RatFlow<{}> {{",
-            res_tmp, ret_r
-        ));
+        self.line(&format!("let {}: Result<RatFlow<{}>, RatPayload> = {}", res_tmp, ret_r, open));
         self.indent += 1;
         self.frames.push(Frame::TryClosure);
         self.emit_block(body, ctx);
         self.frames.pop();
         self.line("RatFlow::Normal");
         self.indent -= 1;
-        self.line("});");
+        self.line(&format!("{};", close));
 
         if is_file {
             self.line(&format!("rat_file_close(&{});", ctx_tmp));

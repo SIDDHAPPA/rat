@@ -72,8 +72,8 @@ impl FormatSpec {
         }
         let fits = match self.kind {
             None => true,
-            Some('d' | 'b' | 'o' | 'x' | 'X') => is_whole,
-            Some('e' | 'E' | 'f' | 'F' | 'g' | 'G' | '%') => is_number,
+            Some('d' | 'b' | 'o' | 'x' | 'X' | 'c') => is_whole,
+            Some('n' | 'e' | 'E' | 'f' | 'F' | 'g' | 'G' | '%') => is_number,
             Some('s') => *ty == Type::Str,
             Some(_) => return Err("unsupported format spec `{}`".to_string()),
         };
@@ -83,7 +83,7 @@ impl FormatSpec {
         if !fits {
             let what = match self.kind {
                 Some('s') => "a `str`",
-                Some('d' | 'b' | 'o' | 'x' | 'X') => "an `int`",
+                Some('d' | 'b' | 'o' | 'x' | 'X' | 'c') => "an `int`",
                 _ => "a number",
             };
             return Err(format!("format spec `{{}}` requires {}, not `{}`", what, ty.display()));
@@ -101,11 +101,13 @@ impl FormatSpec {
                 return Err(format!("format spec `{{}}` needs `<`, `>` or `^` for `{}`", ty));
             }
         }
-        let as_int = is_whole && matches!(self.kind, None | Some('d' | 'b' | 'o' | 'x' | 'X'));
+        let as_int = is_whole && matches!(self.kind, None | Some('d' | 'b' | 'o' | 'x' | 'X' | 'c' | 'n'));
         let based = matches!(self.kind, Some('b' | 'o' | 'x' | 'X'));
+        let is_char = self.kind == Some('c');
         let is_bad = as_int && self.precision.is_some()
-            || self.prefix && !as_int
-            || based && self.group == Some(',');
+            || based && self.group == Some(',')
+            || self.kind == Some('n') && self.group.is_some()
+            || is_char && (self.sign.is_some() || self.group.is_some() || self.prefix);
         if is_bad {
             return Err("these parts of the format spec `{}` can't be used together".to_string());
         }
@@ -117,7 +119,7 @@ impl FormatSpec {
 
     /// Emits the text of the value behind the reference `r` of type `ty`.
     pub fn emit(self, r: &str, ty: &Type) -> String {
-        let is_plain = self.width == 0 && self.sign.is_none() && self.group.is_none();
+        let is_plain = self.width == 0 && self.sign.is_none() && self.group.is_none() && !self.prefix;
         if let (Some('f'), Some(digits), Type::Int | Type::Float, true) =
             (self.kind, self.precision, ty, is_plain)
         {
