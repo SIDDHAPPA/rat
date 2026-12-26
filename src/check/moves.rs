@@ -661,7 +661,8 @@ fn try_mark_owned_subexprs(
                 }
                 CallKind::ClassFieldInit(_)
                 | CallKind::ExternFn { .. }
-                | CallKind::EnumVariant { .. } => {
+                | CallKind::EnumVariant { .. }
+                | CallKind::CallableValue => {
                     for a in args {
                         try_mark_owned_expr(
                             &a.value, candidates, live_after, counts, mutated, typed, moved,
@@ -866,6 +867,14 @@ fn collect_reads_expr(e: &Expr, out: &mut HashSet<String>) {
         | ExprKind::Await(expr) => {
             collect_reads_expr(expr, out);
         }
+        ExprKind::Lambda { params, body } => {
+            let mut inner = HashSet::new();
+            collect_reads_expr(body, &mut inner);
+            for p in params {
+                inner.remove(&p.name);
+            }
+            out.extend(inner);
+        }
         ExprKind::Binary { left, right, .. }
         | ExprKind::Index {
             value: left,
@@ -958,6 +967,16 @@ fn count_reads_expr(e: &Expr, counts: &mut HashMap<String, usize>) {
         | ExprKind::Attr { value: expr, .. }
         | ExprKind::Await(expr) => {
             count_reads_expr(expr, counts);
+        }
+        ExprKind::Lambda { params, body } => {
+            let mut inner: HashMap<String, usize> = HashMap::new();
+            count_reads_expr(body, &mut inner);
+            for p in params {
+                inner.remove(&p.name);
+            }
+            for (k, v) in inner {
+                *counts.entry(k).or_insert(0) += v;
+            }
         }
         ExprKind::Binary { left, right, .. }
         | ExprKind::Index {

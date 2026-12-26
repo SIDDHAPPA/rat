@@ -17,6 +17,7 @@ pub enum Type {
     Optional(Box<Type>),
     Task(Box<Type>),
     Mutex(Box<Type>),
+    Fn(Vec<Type>, Box<Type>),
     Param(String),
     Exception,
     Range,
@@ -62,6 +63,7 @@ impl Type {
                 k.has_unresolved_var() || v.has_unresolved_var()
             }
             Type::Tuple(ts) => ts.iter().any(|t| t.has_unresolved_var()),
+            Type::Fn(ps, r) => ps.iter().any(|t| t.has_unresolved_var()) || r.has_unresolved_var(),
             Type::GenericClass(_, ts) | Type::Enum(_, ts) => {
                 ts.iter().any(|t| t.has_unresolved_var())
             }
@@ -95,6 +97,10 @@ impl Type {
             Type::Optional(inner) => format!("{} | None", inner.display()),
             Type::Task(inner) => format!("Task[{}]", inner.display()),
             Type::Mutex(inner) => format!("Mutex[{}]", inner.display()),
+            Type::Fn(ps, r) => {
+                let inner: Vec<String> = ps.iter().map(|t| t.display()).collect();
+                format!("Callable[[{}], {}]", inner.join(", "), r.display())
+            }
             Type::Param(name) => name.clone(),
             Type::Exception => "Exception".into(),
             Type::Range => "range".into(),
@@ -174,6 +180,18 @@ impl Type {
             },
             Type::Task(inner) => format!("RatTask<{}>", inner.to_rust_with(dyn_classes)),
             Type::Mutex(inner) => format!("RatMutex<{}>", inner.to_rust_with(dyn_classes)),
+            Type::Fn(ps, r) => {
+                let args_ty = if ps.is_empty() {
+                    "()".to_string()
+                } else if ps.len() == 1 {
+                    format!("({},)", ps[0].to_rust_with(dyn_classes))
+                } else {
+                    let inner: Vec<String> =
+                        ps.iter().map(|t| t.to_rust_with(dyn_classes)).collect();
+                    format!("({})", inner.join(", "))
+                };
+                format!("RatFn<{}, {}>", args_ty, r.to_rust_with(dyn_classes))
+            }
             Type::Param(name) => name.clone(),
             Type::Exception => "RatException".into(),
             Type::Range => "RatRange".into(),
@@ -233,6 +251,10 @@ pub fn subst_type_params_pub(ty: &Type, subst: &HashMap<String, Type>) -> Type {
         Type::Optional(t) => Type::Optional(Box::new(subst_type_params_pub(t, subst))),
         Type::Task(t) => Type::Task(Box::new(subst_type_params_pub(t, subst))),
         Type::Mutex(t) => Type::Mutex(Box::new(subst_type_params_pub(t, subst))),
+        Type::Fn(ps, r) => Type::Fn(
+            ps.iter().map(|t| subst_type_params_pub(t, subst)).collect(),
+            Box::new(subst_type_params_pub(r, subst)),
+        ),
         other => other.clone(),
     }
 }
@@ -350,6 +372,10 @@ impl TypeStore {
             Type::Optional(t) => Type::Optional(Box::new(self.deep_resolve(&t))),
             Type::Task(t) => Type::Task(Box::new(self.deep_resolve(&t))),
             Type::Mutex(t) => Type::Mutex(Box::new(self.deep_resolve(&t))),
+            Type::Fn(ps, r) => Type::Fn(
+                ps.iter().map(|t| self.deep_resolve(t)).collect(),
+                Box::new(self.deep_resolve(&r)),
+            ),
             Type::Dict(k, v) => {
                 Type::Dict(Box::new(self.deep_resolve(&k)), Box::new(self.deep_resolve(&v)))
             }
@@ -390,6 +416,7 @@ impl TypeStore {
             Type::Tuple(ts) | Type::GenericClass(_, ts) | Type::Enum(_, ts) => {
                 ts.iter().any(|t| self.occurs(var, t))
             }
+            Type::Fn(ps, r) => ps.iter().any(|t| self.occurs(var, t)) || self.occurs(var, &r),
             _ => false,
         }
     }
@@ -460,6 +487,14 @@ impl TypeStore {
                     out.push(self.unify(x, y)?);
                 }
                 Ok(Type::Tuple(out))
+            }
+            (Type::Fn(p1, r1), Type::Fn(p2, r2)) if p1.len() == p2.len() => {
+                let mut out = Vec::with_capacity(p1.len());
+                for (x, y) in p1.iter().zip(p2.iter()) {
+                    out.push(self.unify(x, y)?);
+                }
+                let r = self.unify(r1, r2)?;
+                Ok(Type::Fn(out, Box::new(r)))
             }
             _ => Err((ra, rb)),
         }

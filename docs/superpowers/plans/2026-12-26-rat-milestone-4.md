@@ -5,7 +5,7 @@
 ## Phases
 - [x] Phase 0 — Milestone 4 design spec and implementation plan
 - [x] Phase A — Algebraic enums (`Enum`) and exhaustive pattern matching (`match` / `case`)
-- [ ] Phase B — First-class `Callable`, closures, `lambda`, `map`, and `filter`
+- [x] Phase B — First-class `Callable`, closures, `lambda`, `map`, and `filter`
 - [ ] Phase C — `set[T]`, set literals/comprehensions, tuple keys, and `del`
 - [ ] Phase D — `with` context managers, `File`/`open` I/O, and `os`/`sys` modules
 - [ ] Phase E — Developer toolchain: `rat test`, `rat fmt`, and LSP `completion` + `inlayHint`

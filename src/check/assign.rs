@@ -389,6 +389,13 @@ fn check_expr(
                 check_expr(value, assigned, if_only, diags);
             }
         }
+        ExprKind::Lambda { params, body } => {
+            let mut inner = assigned.clone();
+            for p in params {
+                inner.insert(p.name.clone());
+            }
+            check_expr(body, &inner, if_only, diags);
+        }
         ExprKind::Index { value, index } => {
             check_expr(value, assigned, if_only, diags);
             check_expr(index, assigned, if_only, diags);

@@ -126,7 +126,7 @@ impl<'a> Codegen<'a> {
     }
 
     pub fn emit_ref(&mut self, expr: &Expr, ctx: &FnCtx) -> String {
-        if is_place_expr(expr) {
+        if is_place_expr(expr) && !self.typed.fn_values.contains_key(&expr.id) {
             let p = self.emit_place(expr, ctx);
             format!("&({})", p)
         } else {
@@ -369,6 +369,54 @@ impl<'a> Codegen<'a> {
                         return math_const_rust(mc).to_string();
                     }
                 }
+                if let Some(fname) = self.typed.fn_values.get(&expr.id).cloned() {
+                    let sig = self.typed.func_sigs.get(&fname).unwrap().clone();
+                    let arg_binds: Vec<String> = (0..sig.params.len())
+                        .map(|i| format!("__a{}", i))
+                        .collect();
+                    let param_tys: Vec<String> =
+                        sig.params.iter().map(|p| self.rt(&p.ty)).collect();
+                    let pat = if arg_binds.is_empty() {
+                        "()".to_string()
+                    } else if arg_binds.len() == 1 {
+                        format!("({},)", arg_binds[0])
+                    } else {
+                        format!("({})", arg_binds.join(", "))
+                    };
+                    let pty_tup = if param_tys.is_empty() {
+                        "()".to_string()
+                    } else if param_tys.len() == 1 {
+                        format!("({},)", param_tys[0])
+                    } else {
+                        format!("({})", param_tys.join(", "))
+                    };
+                    let mut pre = String::new();
+                    let mut pass = Vec::new();
+                    for (i, ab) in arg_binds.iter().enumerate() {
+                        let mode = sig.param_modes.get(i).copied().unwrap_or(ParamMode::Owned);
+                        match mode {
+                            ParamMode::Owned => pass.push(ab.clone()),
+                            ParamMode::Borrow => pass.push(format!("&{}", ab)),
+                            ParamMode::BorrowMut => {
+                                let m = format!("__m{}", i);
+                                pre.push_str(&format!("let mut {} = {}; ", m, ab));
+                                pass.push(format!("&mut {}", m));
+                            }
+                        }
+                    }
+                    let rname = match &sig.extern_rust_path {
+                        Some(rp) => rp.clone(),
+                        None => Self::rust_fn_name(&fname),
+                    };
+                    return format!(
+                        "RatFn::new(|{}: {}| {{ {}{}({}) }})",
+                        pat,
+                        pty_tup,
+                        pre,
+                        rname,
+                        pass.join(", ")
+                    );
+                }
                 let p = self.emit_place_name(n, ctx);
                 if self.typed.narrowed.contains(&expr.id) {
                     if matches!(ty, Type::Class(_) | Type::GenericClass(_, _)) {
@@ -482,6 +530,78 @@ impl<'a> Codegen<'a> {
                 } else {
                     format!("({}).wait()", v)
                 }
+            }
+            ExprKind::Lambda { params, body } => {
+                let caps = self
+                    .typed
+                    .lambda_captures
+                    .get(&expr.id)
+                    .cloned()
+                    .unwrap_or_default();
+                let mut pre = String::new();
+                let mut inner_binds = String::new();
+                let mut child_ctx = FnCtx::empty();
+                for (cname, cty) in &caps {
+                    let cap_tmp = self.fresh_tmp();
+                    let cv = self.emit_place_name(cname, ctx);
+                    let cap_expr = if cty.is_copy() {
+                        cv
+                    } else {
+                        format!("({}).clone()", cv)
+                    };
+                    pre.push_str(&format!("let {} = {}; ", cap_tmp, cap_expr));
+                    let rident = escape_rust_ident(cname);
+                    if cty.is_copy() {
+                        inner_binds.push_str(&format!("let {} = {}; ", rident, cap_tmp));
+                    } else {
+                        inner_binds.push_str(&format!("let {} = ({}).clone(); ", rident, cap_tmp));
+                    }
+                    child_ctx.param_modes.insert(cname.clone(), ParamMode::Owned);
+                    child_ctx.param_types.insert(cname.clone(), cty.clone());
+                }
+                let mut pat_names = Vec::new();
+                let mut pat_tys = Vec::new();
+                for p in params {
+                    let pty = self
+                        .typed
+                        .node_types
+                        .get(&p.id)
+                        .cloned()
+                        .unwrap_or(Type::Unknown);
+                    let rident = escape_rust_ident(&p.name);
+                    pat_names.push(rident);
+                    pat_tys.push(self.rt(&pty));
+                    child_ctx.param_modes.insert(p.name.clone(), ParamMode::Owned);
+                    child_ctx.param_types.insert(p.name.clone(), pty);
+                }
+                let pat = if pat_names.is_empty() {
+                    "()".to_string()
+                } else if pat_names.len() == 1 {
+                    format!("({},)", pat_names[0])
+                } else {
+                    format!("({})", pat_names.join(", "))
+                };
+                let pty_tup = if pat_tys.is_empty() {
+                    "()".to_string()
+                } else if pat_tys.len() == 1 {
+                    format!("({},)", pat_tys[0])
+                } else {
+                    format!("({})", pat_tys.join(", "))
+                };
+                let ret_ty = match &ty {
+                    Type::Fn(_, r) => (**r).clone(),
+                    _ => Type::Unknown,
+                };
+                let body_s = self.emit_value_coerced(body, Some(&ret_ty), &child_ctx);
+                format!(
+                    "{{ {}RatFn::new(move |{}: {}| -> {} {{ {}{} }}) }}",
+                    pre,
+                    pat,
+                    pty_tup,
+                    self.rt(&ret_ty),
+                    inner_binds,
+                    body_s
+                )
             }
             ExprKind::Unary { op, expr: inner } => {
                 let iv = self.emit_expr_val(inner, ctx);
@@ -992,6 +1112,21 @@ impl<'a> Codegen<'a> {
                 self.emit_builtin_method(recv, method, args, ctx)
             }
             CallKind::Builtin(bname) => self.emit_builtin(bname, args, ctx),
+            CallKind::CallableValue => {
+                let callee_v = self.emit_expr_val(callee, ctx);
+                let mut rendered = Vec::new();
+                for a in args {
+                    rendered.push(self.emit_expr_val(&a.value, ctx));
+                }
+                let tup = if rendered.is_empty() {
+                    "()".to_string()
+                } else if rendered.len() == 1 {
+                    format!("({},)", rendered[0])
+                } else {
+                    format!("({})", rendered.join(", "))
+                };
+                format!("({}).call({})", callee_v, tup)
+            }
             CallKind::IsInstance { target_class } => {
                 let val_expr = &args[0].value;
                 let vt = self
@@ -1598,6 +1733,22 @@ impl<'a> Codegen<'a> {
             "sleep_ms" => {
                 let ms = self.emit_expr_val(&args[0].value, ctx);
                 format!("rat_sleep_ms({})", ms)
+            }
+            "map" => {
+                let f = self.emit_expr_val(&args[0].value, ctx);
+                let it = self.emit_for_iter(&args[1].value, ctx);
+                format!(
+                    "{{ let __rat_f = {}; ({}).into_iter().map(|__rat_x| __rat_f.call((__rat_x,))).collect::<Vec<_>>() }}",
+                    f, it
+                )
+            }
+            "filter" => {
+                let f = self.emit_expr_val(&args[0].value, ctx);
+                let it = self.emit_for_iter(&args[1].value, ctx);
+                format!(
+                    "{{ let __rat_f = {}; ({}).into_iter().filter(|__rat_x| __rat_f.call(((__rat_x).clone(),))).collect::<Vec<_>>() }}",
+                    f, it
+                )
             }
             _ => "()".to_string(),
         }

@@ -1,0 +1,29 @@
+from typing import Callable
+
+def double(x: int) -> int:
+    return x * 2
+
+def apply(f: Callable[[int], int], x: int) -> int:
+    return f(x)
+
+def make_adder(n: int) -> Callable[[int], int]:
+    return lambda x: x + n
+
+print(apply(double, 5))
+print(apply(lambda x: x + 10, 5))
+
+add3 = make_adder(3)
+print(add3(7))
+print(make_adder(10)(2))
+
+ops: list[Callable[[int], int]] = [double, lambda x: x - 1, make_adder(100)]
+for op in ops:
+    print(op(4))
+
+xs = [1, 2, 3, 4, 5]
+print(map(lambda x: x * x, xs))
+print(filter(lambda x: x % 2 == 0, xs))
+print(map(double, filter(lambda x: x > 2, xs)))
+
+zero = lambda: 42
+print(zero())

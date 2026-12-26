@@ -89,7 +89,6 @@ impl Parser {
     fn reserved_error(&self, tok: &Token) -> Option<Diagnostic> {
         let name = match tok.kind {
             TokenKind::With => "with",
-            TokenKind::Lambda => "lambda",
             TokenKind::Yield => "yield",
             TokenKind::Global => "global",
             TokenKind::Nonlocal => "nonlocal",
@@ -721,6 +720,23 @@ impl Parser {
     fn parse_single_type_ann(&mut self) -> Result<TypeAnn, Diagnostic> {
         let tok = self.peek().clone();
         match tok.kind {
+            TokenKind::LBracket => {
+                self.advance();
+                let mut items = Vec::new();
+                while !matches!(self.peek_kind(), TokenKind::RBracket) {
+                    items.push(self.parse_type_ann()?);
+                    if matches!(self.peek_kind(), TokenKind::Comma) {
+                        self.advance();
+                    } else {
+                        break;
+                    }
+                }
+                let rb = self.expect(&TokenKind::RBracket, "`]`")?;
+                Ok(TypeAnn {
+                    kind: TypeAnnKind::ParamList(items),
+                    span: tok.span.merge(rb.span),
+                })
+            }
             TokenKind::None => {
                 self.advance();
                 Ok(TypeAnn {
@@ -1520,7 +1536,80 @@ impl Parser {
     }
 
     fn parse_expr(&mut self) -> Result<Expr, Diagnostic> {
+        if matches!(self.peek_kind(), TokenKind::Lambda) {
+            return self.parse_lambda();
+        }
         self.parse_or()
+    }
+
+    fn parse_lambda(&mut self) -> Result<Expr, Diagnostic> {
+        let tok = self.expect(&TokenKind::Lambda, "`lambda`")?;
+        let mut params = Vec::new();
+        if matches!(self.peek_kind(), TokenKind::LParen) {
+            self.advance();
+            while !matches!(self.peek_kind(), TokenKind::RParen) {
+                let (p_name, p_span) = self.expect_ident("parameter name")?;
+                let mut end = p_span;
+                let ann = if matches!(self.peek_kind(), TokenKind::Colon) {
+                    self.advance();
+                    let a = self.parse_type_ann()?;
+                    end = a.span;
+                    Some(a)
+                } else {
+                    None
+                };
+                params.push(Param {
+                    id: self.fresh_id(),
+                    name: p_name,
+                    ann,
+                    default: None,
+                    span: p_span.merge(end),
+                });
+                if matches!(self.peek_kind(), TokenKind::Comma) {
+                    self.advance();
+                } else {
+                    break;
+                }
+            }
+            self.expect(&TokenKind::RParen, "`)`")?;
+        } else {
+            while !matches!(self.peek_kind(), TokenKind::Colon) {
+                let (p_name, p_span) = self.expect_ident("parameter name")?;
+                let mut end = p_span;
+                let ann = if matches!(self.peek_kind(), TokenKind::Colon)
+                    && !matches!(self.peek_at(1), Some(TokenKind::Newline | TokenKind::Eof))
+                {
+                    // Plain `lambda x: body` uses `:` to start the body, not a type annotation.
+                    None
+                } else {
+                    None
+                };
+                let _ = &mut end;
+                params.push(Param {
+                    id: self.fresh_id(),
+                    name: p_name,
+                    ann,
+                    default: None,
+                    span: p_span,
+                });
+                if matches!(self.peek_kind(), TokenKind::Comma) {
+                    self.advance();
+                } else {
+                    break;
+                }
+            }
+        }
+        self.expect(&TokenKind::Colon, "`:`")?;
+        let body = self.parse_expr()?;
+        let span = tok.span.merge(body.span);
+        Ok(Expr {
+            id: self.fresh_id(),
+            kind: ExprKind::Lambda {
+                params,
+                body: Box::new(body),
+            },
+            span,
+        })
     }
 
     fn parse_or(&mut self) -> Result<Expr, Diagnostic> {

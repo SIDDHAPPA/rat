@@ -912,3 +912,60 @@ impl<T: Clone> RatMutex<T> {
         *self.0.lock().unwrap() = v;
     }
 }
+
+struct RatFn<Args, R>(Option<std::sync::Arc<dyn Fn(Args) -> R + Send + Sync>>);
+
+impl<Args, R> Clone for RatFn<Args, R> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<Args, R> Default for RatFn<Args, R> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<Args, R> std::fmt::Debug for RatFn<Args, R> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<function>")
+    }
+}
+
+impl<Args, R> PartialEq for RatFn<Args, R> {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+}
+
+impl<Args, R> PartialOrd for RatFn<Args, R> {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        let a = self.0.as_ref().map(|p| std::sync::Arc::as_ptr(p) as *const () as usize).unwrap_or(0);
+        let b = other.0.as_ref().map(|p| std::sync::Arc::as_ptr(p) as *const () as usize).unwrap_or(0);
+        a.partial_cmp(&b)
+    }
+}
+
+impl<Args, R> RatShow for RatFn<Args, R> {
+    fn rat_repr(&self) -> String {
+        "<function>".to_string()
+    }
+}
+
+impl<Args, R> RatFn<Args, R> {
+    fn new<F: Fn(Args) -> R + Send + Sync + 'static>(f: F) -> Self {
+        Self(Some(std::sync::Arc::new(f)))
+    }
+
+    fn call(&self, args: Args) -> R {
+        match &self.0 {
+            Some(f) => f(args),
+            None => rat_raise("TypeError", "called uninitialized function".to_string()),
+        }
+    }
+}

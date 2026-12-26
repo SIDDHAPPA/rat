@@ -632,6 +632,7 @@ fn visit_expr(
                     CallKind::ClassFieldInit(_)
                     | CallKind::EnumVariant { .. }
                     | CallKind::ExternFn { .. }
+                    | CallKind::CallableValue
                     | CallKind::Builtin(_)
                     | CallKind::IsInstance { .. }
                     | CallKind::Spawn(_)
@@ -651,5 +652,8 @@ fn visit_expr(
         | ExprKind::Bool(_)
         | ExprKind::None
         | ExprKind::Name(_) => {}
+        ExprKind::Lambda { body, .. } => {
+            visit_expr(body, sigs, typed, rebound, mutated);
+        }
     }
 }

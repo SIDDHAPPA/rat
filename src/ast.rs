@@ -90,6 +90,7 @@ pub enum TypeAnnKind {
     Named(String),
     Generic(String, Vec<TypeAnn>),
     Union(Vec<TypeAnn>),
+    ParamList(Vec<TypeAnn>),
     None,
 }
 
@@ -335,6 +336,10 @@ pub enum ExprKind {
         expr: Box<Expr>,
     },
     Await(Box<Expr>),
+    Lambda {
+        params: Vec<Param>,
+        body: Box<Expr>,
+    },
     Binary {
         op: BinOp,
         left: Box<Expr>,

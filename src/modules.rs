@@ -385,7 +385,7 @@ fn rewrite_type_ann(
                 rewrite_type_ann(a, own, from, aliases);
             }
         }
-        TypeAnnKind::Union(ms) => {
+        TypeAnnKind::Union(ms) | TypeAnnKind::ParamList(ms) => {
             for m in ms {
                 rewrite_type_ann(m, own, from, aliases);
             }
@@ -795,6 +795,16 @@ fn rewrite_expr(
         | ExprKind::Attr { value: expr, .. }
         | ExprKind::Await(expr) => {
             rewrite_expr(expr, shadowed, own, from, aliases);
+        }
+        ExprKind::Lambda { params, body } => {
+            let mut inner = shadowed.clone();
+            for p in params {
+                inner.insert(p.name.clone());
+                if let Some(a) = &mut p.ann {
+                    rewrite_type_ann(a, own, from, aliases);
+                }
+            }
+            rewrite_expr(body, &inner, own, from, aliases);
         }
         ExprKind::Binary { left, right, .. } | ExprKind::Index { value: left, index: right } => {
             rewrite_expr(left, shadowed, own, from, aliases);

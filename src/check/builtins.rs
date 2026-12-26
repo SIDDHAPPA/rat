@@ -22,6 +22,8 @@ pub const BUILTIN_NAMES: &[&str] = &[
     "gather",
     "sleep_ms",
     "Mutex",
+    "map",
+    "filter",
 ];
 
 pub const LIST_METHODS: &[&str] = &[

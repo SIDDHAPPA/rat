@@ -335,6 +335,7 @@ fn check_no_super_in_expr(expr: &Expr, diags: &mut Vec<Diagnostic>) {
         ExprKind::Unary { expr: e, .. }
         | ExprKind::Attr { value: e, .. }
         | ExprKind::Await(e) => check_no_super_in_expr(e, diags),
+        ExprKind::Lambda { body, .. } => check_no_super_in_expr(body, diags),
         ExprKind::Binary { left, right, .. } | ExprKind::Index { value: left, index: right } => {
             check_no_super_in_expr(left, diags);
             check_no_super_in_expr(right, diags);
@@ -851,6 +852,19 @@ fn clone_expr_fresh(e: &Expr, next_id: &mut u32) -> Expr {
             target: clone_for_target_fresh(target, next_id),
             iter: Box::new(clone_expr_fresh(iter, next_id)),
             cond: cond.as_ref().map(|c| Box::new(clone_expr_fresh(c, next_id))),
+        },
+        ExprKind::Lambda { params, body } => ExprKind::Lambda {
+            params: params
+                .iter()
+                .map(|p| Param {
+                    id: fresh(next_id),
+                    name: p.name.clone(),
+                    ann: p.ann.clone(),
+                    default: p.default.as_ref().map(|d| clone_expr_fresh(d, next_id)),
+                    span: p.span,
+                })
+                .collect(),
+            body: Box::new(clone_expr_fresh(body, next_id)),
         },
     };
     Expr {

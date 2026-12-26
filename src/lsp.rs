@@ -604,6 +604,7 @@ fn find_expr_at(expr: &Expr, offset: usize) -> Option<&Expr> {
     }
     let child = match &expr.kind {
         ExprKind::Unary { expr: e, .. } | ExprKind::Await(e) => find_expr_at(e, offset),
+        ExprKind::Lambda { body, .. } => find_expr_at(body, offset),
         ExprKind::Binary { left, right, .. } => {
             find_expr_at(left, offset).or_else(|| find_expr_at(right, offset))
         }

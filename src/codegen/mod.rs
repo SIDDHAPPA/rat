@@ -493,13 +493,13 @@ impl<'a> Codegen<'a> {
             .map(|tp| {
                 if let Some((b, _)) = &tp.bound {
                     format!(
-                        "{}: Clone + Default + PartialEq + PartialOrd + RatShow + std::fmt::Debug + {}_Trait",
+                        "{}: Clone + Default + PartialEq + PartialOrd + RatShow + std::fmt::Debug + Send + Sync + 'static + {}_Trait",
                         tp.name,
                         escape_rust_type_name(b)
                     )
                 } else {
                     format!(
-                        "{}: Clone + Default + PartialEq + PartialOrd + RatShow + std::fmt::Debug",
+                        "{}: Clone + Default + PartialEq + PartialOrd + RatShow + std::fmt::Debug + Send + Sync + 'static",
                         tp.name
                     )
                 }

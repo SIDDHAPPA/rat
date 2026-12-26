@@ -52,6 +52,8 @@ pub fn infer_program(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
             attr_info: HashMap::new(),
             narrowed: HashSet::new(),
             moved_nodes: HashSet::new(),
+            fn_values: HashMap::new(),
+            lambda_captures: HashMap::new(),
             user_exceptions: Vec::new(),
             dyn_classes: HashSet::new(),
             class_descendants: HashMap::new(),
@@ -149,6 +151,24 @@ pub fn infer_program(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
     for locals in checker.typed.locals.values_mut() {
         for v in locals.values_mut() {
             *v = checker.store.deep_resolve(v);
+        }
+    }
+
+    for caps in checker.typed.lambda_captures.values_mut() {
+        for (_, ty) in caps.iter_mut() {
+            *ty = checker.store.deep_resolve(ty);
+        }
+    }
+
+    // Verify all lambda expressions resolved their parameter & return types.
+    for (nid, _) in checker.typed.lambda_captures.iter() {
+        if let Some(ty) = checker.typed.node_types.get(nid) {
+            if ty.has_unresolved_var() && !matches!(ty, Type::Unknown) {
+                checker.diags.push(Diagnostic::new(
+                    "cannot infer parameter types for `lambda`; add a type annotation or pass to a typed `Callable`",
+                    Span::dummy(),
+                ));
+            }
         }
     }
 
@@ -988,6 +1008,13 @@ impl<'a> Checker<'a> {
     fn resolve_type_ann(&mut self, ann: &TypeAnn) -> Type {
         match &ann.kind {
             TypeAnnKind::None => Type::None,
+            TypeAnnKind::ParamList(_) => {
+                self.diags.push(Diagnostic::new(
+                    "type list `[...]` is only allowed inside `Callable[[...], R]`",
+                    ann.span,
+                ));
+                Type::Unknown
+            }
             TypeAnnKind::Union(members) => {
                 let mut non_none = Vec::new();
                 let mut has_none = false;
@@ -1092,9 +1119,16 @@ impl<'a> Checker<'a> {
                     ));
                     Type::Unknown
                 }
-                "Union" | "Any" | "Callable" => {
+                "Union" | "Any" => {
                     self.diags.push(Diagnostic::new(
                         format!("`{}` isn't supported in Rat yet", name),
+                        ann.span,
+                    ));
+                    Type::Unknown
+                }
+                "Callable" => {
+                    self.diags.push(Diagnostic::new(
+                        "`Callable` needs parameter and return types, e.g. `Callable[[int], int]`",
                         ann.span,
                     ));
                     Type::Unknown
@@ -1108,6 +1142,29 @@ impl<'a> Checker<'a> {
                 }
             },
             TypeAnnKind::Generic(name, args) => match name.as_str() {
+                "Callable" => {
+                    if args.len() != 2 {
+                        self.diags.push(Diagnostic::new(
+                            "`Callable` expects 2 arguments, e.g. `Callable[[int, str], bool]`",
+                            ann.span,
+                        ));
+                        return Type::Unknown;
+                    }
+                    let param_tys = match &args[0].kind {
+                        TypeAnnKind::ParamList(ps) => {
+                            ps.iter().map(|a| self.resolve_type_ann(a)).collect()
+                        }
+                        _ => {
+                            self.diags.push(Diagnostic::new(
+                                "first argument to `Callable` must be a type list, e.g. `[int, str]`",
+                                args[0].span,
+                            ));
+                            return Type::Unknown;
+                        }
+                    };
+                    let ret_ty = self.resolve_type_ann(&args[1]);
+                    Type::Fn(param_tys, Box::new(ret_ty))
+                }
                 "Optional" => {
                     if args.len() != 1 {
                         self.diags.push(Diagnostic::new(
@@ -2329,6 +2386,72 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
+            ExprKind::Lambda { params, body } => {
+                let (hint_ps, hint_ret) = match expected.map(|h| self.store.deep_resolve(h)) {
+                    Some(Type::Fn(ps, r)) if ps.len() == params.len() => (Some(ps), Some(*r)),
+                    _ => (None, None),
+                };
+                let mut saved_entries: Vec<(String, Option<Type>)> = Vec::new();
+                let mut param_tys = Vec::new();
+                for (i, p) in params.iter().enumerate() {
+                    let pty = if let Some(ann) = &p.ann {
+                        self.resolve_type_ann(ann)
+                    } else if let Some(hps) = &hint_ps {
+                        hps[i].clone()
+                    } else {
+                        self.store.fresh_var()
+                    };
+                    self.record_type(p.id, pty.clone());
+                    let prev = self.cur_locals.insert(p.name.clone(), pty.clone());
+                    saved_entries.push((p.name.clone(), prev));
+                    param_tys.push(pty);
+                }
+                let ret_ty = self.check_expr(body, hint_ret.as_ref(), false);
+                if let Some(hr) = &hint_ret {
+                    if let Err((a, b)) = self.compat(hr, &ret_ty) {
+                        self.diags.push(Diagnostic::new(
+                            format!(
+                                "expected lambda return type `{}`, got `{}`",
+                                self.store.deep_resolve(&a).display(),
+                                self.store.deep_resolve(&b).display()
+                            ),
+                            body.span,
+                        ));
+                    }
+                }
+                for (name, prev) in saved_entries {
+                    match prev {
+                        Some(t) => {
+                            self.cur_locals.insert(name, t);
+                        }
+                        None => {
+                            self.cur_locals.remove(&name);
+                        }
+                    }
+                }
+                let mut free = HashSet::new();
+                collect_free_vars_expr(body, &mut free);
+                for p in params {
+                    free.remove(&p.name);
+                }
+                let mut captures: Vec<(String, Type)> = Vec::new();
+                let mut free_sorted: Vec<String> = free.into_iter().collect();
+                free_sorted.sort();
+                for fname in free_sorted {
+                    if fname == "self" && self.cur_class.is_some() {
+                        self.diags.push(Diagnostic::new(
+                            "cannot capture `self` inside `lambda`; bind needed fields to local variables first",
+                            expr.span,
+                        ));
+                        continue;
+                    }
+                    if let Some(t) = self.lookup_declared(&fname) {
+                        captures.push((fname, self.store.deep_resolve(&t)));
+                    }
+                }
+                self.typed.lambda_captures.insert(expr.id, captures);
+                Type::Fn(param_tys, Box::new(ret_ty))
+            }
             ExprKind::Unary { op, expr: inner } => {
                 let it = self.check_expr(inner, None, *op == UnaryOp::Not && in_cond);
                 let ri = self.store.deep_resolve(&it);
@@ -2495,8 +2618,13 @@ impl<'a> Checker<'a> {
                     let elem = elem_hint.unwrap_or_else(|| self.store.fresh_var());
                     let mut saw_float = false;
                     let mut all_num = true;
+                    let pass_hint = if has_elem_hint && matches!(elem, Type::Fn(_, _)) {
+                        Some(elem.clone())
+                    } else {
+                        None
+                    };
                     for e in elts {
-                        let et = self.check_expr(e, None, false);
+                        let et = self.check_expr(e, pass_hint.as_ref(), false);
                         let re = self.store.deep_resolve(&et);
                         if re == Type::Float {
                             saw_float = true;
@@ -2890,6 +3018,35 @@ impl<'a> Checker<'a> {
                 return Type::Float;
             }
         }
+        if let Some(sig) = self.typed.func_sigs.get(name).cloned() {
+            if !sig.is_method {
+                if !sig.type_params.is_empty() {
+                    self.diags.push(Diagnostic::new(
+                        format!(
+                            "generic function `{}` cannot be used as a value directly; wrap it in a `lambda`",
+                            name
+                        ),
+                        span,
+                    ));
+                    return Type::Unknown;
+                }
+                self.ensure_checked(name, span);
+                let sig = self.typed.func_sigs.get(name).unwrap().clone();
+                let ptys: Vec<Type> = sig
+                    .params
+                    .iter()
+                    .map(|p| self.store.deep_resolve(&p.ty))
+                    .collect();
+                let rt = self.store.deep_resolve(&sig.ret);
+                let eff_ret = if sig.is_async {
+                    Type::Task(Box::new(rt))
+                } else {
+                    rt
+                };
+                self.typed.fn_values.insert(node_id, name.to_string());
+                return Type::Fn(ptys, Box::new(eff_ret));
+            }
+        }
         if self.cur_fn_id != TOPLEVEL_ID && self.typed.toplevel_vars.contains(name) {
             self.diags.push(Diagnostic::new(
                 "globals aren't supported yet; pass it as a parameter",
@@ -3276,14 +3433,22 @@ impl<'a> Checker<'a> {
             }
         }
 
-        // Direct call by name
-        let ExprKind::Name(name) = &callee.kind else {
-            self.diags.push(Diagnostic::new(
-                "only calling named functions, classes, and methods is supported",
-                callee.span,
-            ));
-            return Type::Unknown;
+        // Direct call by name (or calling a local/param Callable value or arbitrary Fn expression)
+        let name = match &callee.kind {
+            ExprKind::Name(n) => {
+                if let Some(decl_ty) = self.lookup_declared(n) {
+                    let rd = self.store.deep_resolve(&decl_ty);
+                    return self.check_callable_value_call(call_id, callee, rd, args, span);
+                }
+                n.clone()
+            }
+            _ => {
+                let ct = self.check_expr(callee, None, false);
+                let rc = self.store.deep_resolve(&ct);
+                return self.check_callable_value_call(call_id, callee, rc, args, span);
+            }
         };
+        let name = &name;
 
         // 1. `from math import fn`
         if let Some(math_name) = self.typed.imports.math_from.get(name).cloned() {
@@ -3504,6 +3669,87 @@ impl<'a> Checker<'a> {
                 },
             );
             return Type::None;
+        }
+        if name == "map" {
+            if args.len() != 2 {
+                self.diags.push(Diagnostic::new(
+                    "`map` expects 2 arguments: `map(fn, iterable)`",
+                    span,
+                ));
+                return Type::Unknown;
+            }
+            let iter_ty = self.check_expr(&args[1].value, None, false);
+            let ri = self.store.deep_resolve(&iter_ty);
+            let Some(item_ty) = ri.iter_item_type() else {
+                if ri != Type::Unknown {
+                    self.diags.push(Diagnostic::new(
+                        format!("`{}` is not iterable", ri.display()),
+                        args[1].span,
+                    ));
+                }
+                return Type::Unknown;
+            };
+            let ret_var = self.store.fresh_var();
+            let hint = Type::Fn(vec![item_ty], Box::new(ret_var.clone()));
+            let ft = self.check_expr(&args[0].value, Some(&hint), false);
+            if let Err((a, b)) = self.compat(&hint, &ft) {
+                self.diags.push(Diagnostic::new(
+                    format!(
+                        "`map` expected `{}`, got `{}`",
+                        self.store.deep_resolve(&a).display(),
+                        self.store.deep_resolve(&b).display()
+                    ),
+                    args[0].span,
+                ));
+            }
+            self.typed.call_info.insert(
+                call_id,
+                CallInfo {
+                    kind: CallKind::Builtin("map".into()),
+                    arg_map: vec![Some(0), Some(1)],
+                },
+            );
+            return Type::List(Box::new(self.store.deep_resolve(&ret_var)));
+        }
+        if name == "filter" {
+            if args.len() != 2 {
+                self.diags.push(Diagnostic::new(
+                    "`filter` expects 2 arguments: `filter(pred, iterable)`",
+                    span,
+                ));
+                return Type::Unknown;
+            }
+            let iter_ty = self.check_expr(&args[1].value, None, false);
+            let ri = self.store.deep_resolve(&iter_ty);
+            let Some(item_ty) = ri.iter_item_type() else {
+                if ri != Type::Unknown {
+                    self.diags.push(Diagnostic::new(
+                        format!("`{}` is not iterable", ri.display()),
+                        args[1].span,
+                    ));
+                }
+                return Type::Unknown;
+            };
+            let hint = Type::Fn(vec![item_ty.clone()], Box::new(Type::Bool));
+            let ft = self.check_expr(&args[0].value, Some(&hint), false);
+            if let Err((a, b)) = self.compat(&hint, &ft) {
+                self.diags.push(Diagnostic::new(
+                    format!(
+                        "`filter` expected `{}`, got `{}`",
+                        self.store.deep_resolve(&a).display(),
+                        self.store.deep_resolve(&b).display()
+                    ),
+                    args[0].span,
+                ));
+            }
+            self.typed.call_info.insert(
+                call_id,
+                CallInfo {
+                    kind: CallKind::Builtin("filter".into()),
+                    arg_map: vec![Some(0), Some(1)],
+                },
+            );
+            return Type::List(Box::new(item_ty));
         }
         if BUILTIN_NAMES.contains(&name.as_str()) {
             return self.check_builtin_call(call_id, name, args, span);
@@ -4420,6 +4666,54 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn check_callable_value_call(
+        &mut self,
+        call_id: NodeId,
+        callee: &Expr,
+        callee_ty: Type,
+        args: &[CallArg],
+        span: Span,
+    ) -> Type {
+        let Type::Fn(ptys, rty) = callee_ty else {
+            if callee_ty != Type::Unknown {
+                self.diags.push(Diagnostic::new(
+                    format!("`{}` is not callable", callee_ty.display()),
+                    callee.span,
+                ));
+            }
+            return Type::Unknown;
+        };
+        if args.len() != ptys.len() {
+            self.diags.push(Diagnostic::new(
+                format!("expected {} argument(s), got {}", ptys.len(), args.len()),
+                span,
+            ));
+        }
+        let mut arg_map = Vec::with_capacity(ptys.len());
+        for (i, a) in args.iter().enumerate() {
+            if a.name.is_some() {
+                self.diags.push(Diagnostic::new(
+                    "keyword arguments aren't supported when calling a `Callable` value",
+                    a.span,
+                ));
+            }
+            let expected = ptys.get(i).cloned();
+            let got = self.check_expr(&a.value, expected.as_ref(), false);
+            if let Some(exp) = &expected {
+                self.check_assign_compat(exp, &got, &a.value, None);
+            }
+            arg_map.push(Some(i));
+        }
+        self.typed.call_info.insert(
+            call_id,
+            CallInfo {
+                kind: CallKind::CallableValue,
+                arg_map,
+            },
+        );
+        self.store.deep_resolve(&rty)
+    }
+
     fn expr_to_type(&mut self, expr: &Expr) -> Type {
         match &expr.kind {
             ExprKind::None => Type::None,
@@ -5010,6 +5304,10 @@ fn subst_type_params(ty: &Type, subst: &HashMap<String, Type>) -> Type {
             n.clone(),
             ts.iter().map(|t| subst_type_params(t, subst)).collect(),
         ),
+        Type::Fn(ps, r) => Type::Fn(
+            ps.iter().map(|t| subst_type_params(t, subst)).collect(),
+            Box::new(subst_type_params(r, subst)),
+        ),
         Type::Optional(t) => Type::Optional(Box::new(subst_type_params(t, subst))),
         other => other.clone(),
     }
@@ -5085,6 +5383,109 @@ fn stmts_contain_await(stmts: &[Stmt]) -> bool {
         }
     }
     false
+}
+
+fn collect_free_vars_expr(e: &Expr, out: &mut HashSet<String>) {
+    match &e.kind {
+        ExprKind::Name(n) => {
+            out.insert(n.clone());
+        }
+        ExprKind::Unary { expr, .. }
+        | ExprKind::Attr { value: expr, .. }
+        | ExprKind::Await(expr) => collect_free_vars_expr(expr, out),
+        ExprKind::Lambda { params, body } => {
+            let mut inner = HashSet::new();
+            collect_free_vars_expr(body, &mut inner);
+            for p in params {
+                inner.remove(&p.name);
+            }
+            out.extend(inner);
+        }
+        ExprKind::Binary { left, right, .. }
+        | ExprKind::Index {
+            value: left,
+            index: right,
+        } => {
+            collect_free_vars_expr(left, out);
+            collect_free_vars_expr(right, out);
+        }
+        ExprKind::Compare { left, ops } => {
+            collect_free_vars_expr(left, out);
+            for (_, r) in ops {
+                collect_free_vars_expr(r, out);
+            }
+        }
+        ExprKind::Call { callee, args } => {
+            collect_free_vars_expr(callee, out);
+            for a in args {
+                collect_free_vars_expr(&a.value, out);
+            }
+        }
+        ExprKind::Slice {
+            value,
+            start,
+            stop,
+            step,
+        } => {
+            collect_free_vars_expr(value, out);
+            if let Some(s) = start {
+                collect_free_vars_expr(s, out);
+            }
+            if let Some(s) = stop {
+                collect_free_vars_expr(s, out);
+            }
+            if let Some(s) = step {
+                collect_free_vars_expr(s, out);
+            }
+        }
+        ExprKind::List(es) | ExprKind::Tuple(es) => {
+            for x in es {
+                collect_free_vars_expr(x, out);
+            }
+        }
+        ExprKind::Dict(pairs) => {
+            for (k, v) in pairs {
+                collect_free_vars_expr(k, out);
+                collect_free_vars_expr(v, out);
+            }
+        }
+        ExprKind::ListComp {
+            elt,
+            target,
+            iter,
+            cond,
+        } => {
+            collect_free_vars_expr(iter, out);
+            let mut inner = HashSet::new();
+            collect_free_vars_expr(elt, &mut inner);
+            if let Some(c) = cond {
+                collect_free_vars_expr(c, &mut inner);
+            }
+            match target {
+                ForTarget::Name(n, _, _) => {
+                    inner.remove(n);
+                }
+                ForTarget::Tuple(items) => {
+                    for (n, _, _) in items {
+                        inner.remove(n);
+                    }
+                }
+            }
+            out.extend(inner);
+        }
+        ExprKind::FString(parts) => {
+            for p in parts {
+                if let FStringPart::Expr { expr: sub, .. } = p {
+                    collect_free_vars_expr(sub, out);
+                }
+            }
+        }
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Str(_)
+        | ExprKind::Bool(_)
+        | ExprKind::None => {}
+    }
 }
 
 fn expr_contains_await(e: &Expr) -> bool {
