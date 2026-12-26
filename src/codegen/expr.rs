@@ -49,6 +49,9 @@ impl<'a> Codegen<'a> {
                 if let Some(AttrKind::MathConst(mc)) = self.typed.attr_info.get(&expr.id) {
                     return math_const_rust(mc).to_string();
                 }
+                if let Some(AttrKind::SysArgv) = self.typed.attr_info.get(&expr.id) {
+                    return "rat_sys_argv()".to_string();
+                }
                 if let Some(AttrKind::EnumUnitVariant { enum_name, variant }) =
                     self.typed.attr_info.get(&expr.id)
                 {
@@ -338,6 +341,10 @@ impl<'a> Codegen<'a> {
                 let r = self.emit_ref(expr, ctx);
                 format!("({}).keys().cloned().collect::<Vec<_>>()", r)
             }
+            Type::File => {
+                let r = self.emit_ref(expr, ctx);
+                format!("rat_file_readlines({})", r)
+            }
             Type::Enumerate(_)
             | Type::Zip(_, _)
             | Type::Reversed(_)
@@ -371,6 +378,11 @@ impl<'a> Codegen<'a> {
                 if let Some(mc) = self.typed.imports.math_from.get(n) {
                     if matches!(mc.as_str(), "pi" | "e" | "inf") {
                         return math_const_rust(mc).to_string();
+                    }
+                }
+                if let Some(si) = self.typed.imports.sys_from.get(n) {
+                    if si == "argv" {
+                        return "rat_sys_argv()".to_string();
                     }
                 }
                 if let Some(fname) = self.typed.fn_values.get(&expr.id).cloned() {
@@ -449,6 +461,9 @@ impl<'a> Codegen<'a> {
             ExprKind::Attr { .. } => {
                 if let Some(AttrKind::MathConst(mc)) = self.typed.attr_info.get(&expr.id) {
                     return math_const_rust(mc).to_string();
+                }
+                if let Some(AttrKind::SysArgv) = self.typed.attr_info.get(&expr.id) {
+                    return "rat_sys_argv()".to_string();
                 }
                 if let Some(AttrKind::EnumUnitVariant { enum_name, variant }) =
                     self.typed.attr_info.get(&expr.id)
@@ -1222,6 +1237,61 @@ impl<'a> Codegen<'a> {
                 self.emit_builtin_method(recv, method, args, ctx)
             }
             CallKind::Builtin(bname) => self.emit_builtin(bname, args, ctx),
+            CallKind::FileMethod(method) => {
+                let ExprKind::Attr { value: recv, .. } = &callee.kind else {
+                    return "()".to_string();
+                };
+                let r = self.emit_ref(recv, ctx);
+                match method.as_str() {
+                    "read" => format!("rat_file_read({})", r),
+                    "readlines" => format!("rat_file_readlines({})", r),
+                    "readline" => format!("rat_file_readline({})", r),
+                    "write" => format!("rat_file_write({}, {})", r, self.emit_ref(&args[0].value, ctx)),
+                    "close" => format!("rat_file_close({})", r),
+                    _ => "()".to_string(),
+                }
+            }
+            CallKind::OsFn(func) => match func.as_str() {
+                "getenv" => {
+                    let k = self.emit_ref(&args[0].value, ctx);
+                    if args.len() == 2 {
+                        let d_ty = self.typed.node_types.get(&args[1].value.id).cloned().unwrap_or(Type::Unknown);
+                        if d_ty == Type::None {
+                            format!("rat_os_getenv({})", k)
+                        } else {
+                            format!("rat_os_getenv({}).unwrap_or_else(|| {})", k, self.emit_expr_val(&args[1].value, ctx))
+                        }
+                    } else {
+                        format!("rat_os_getenv({})", k)
+                    }
+                }
+                "exists" => format!("rat_os_exists({})", self.emit_ref(&args[0].value, ctx)),
+                "read_text" => format!("rat_os_read_text({})", self.emit_ref(&args[0].value, ctx)),
+                "write_text" => format!(
+                    "rat_os_write_text({}, {})",
+                    self.emit_ref(&args[0].value, ctx),
+                    self.emit_ref(&args[1].value, ctx)
+                ),
+                "remove" => format!("rat_os_remove({})", self.emit_ref(&args[0].value, ctx)),
+                "listdir" => {
+                    if args.is_empty() {
+                        "rat_os_listdir(\".\")".to_string()
+                    } else {
+                        format!("rat_os_listdir({})", self.emit_ref(&args[0].value, ctx))
+                    }
+                }
+                _ => "()".to_string(),
+            },
+            CallKind::SysFn(func) => match func.as_str() {
+                "exit" => {
+                    if args.is_empty() {
+                        "rat_sys_exit(0)".to_string()
+                    } else {
+                        format!("rat_sys_exit({})", self.emit_expr_val(&args[0].value, ctx))
+                    }
+                }
+                _ => "()".to_string(),
+            },
             CallKind::CallableValue => {
                 let callee_v = self.emit_expr_val(callee, ctx);
                 let mut rendered = Vec::new();
@@ -1881,6 +1951,15 @@ impl<'a> Codegen<'a> {
                     let it = self.emit_for_iter(&args[0].value, ctx);
                     format!("({}).into_iter().collect::<std::collections::BTreeSet<_>>()", it)
                 }
+            }
+            "open" => {
+                let p = self.emit_ref(&args[0].value, ctx);
+                let m = if args.len() == 2 {
+                    self.emit_ref(&args[1].value, ctx)
+                } else {
+                    "\"r\"".to_string()
+                };
+                format!("rat_open({}, {})", p, m)
             }
             "round" => {
                 let x = self.emit_expr_val(&args[0].value, ctx);

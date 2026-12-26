@@ -172,6 +172,19 @@ fn collect_vars_in_try(stmt: &Stmt, out: &mut HashSet<String>) {
                 collect_vars_in_try(s, out);
             }
         }
+        StmtKind::With {
+            ctx_expr,
+            var,
+            body,
+        } => {
+            collect_reads_expr(ctx_expr, out);
+            if let Some((n, _, _)) = var {
+                out.insert(n.clone());
+            }
+            for s in body {
+                collect_all_vars_in_stmt(s, out);
+            }
+        }
         _ => {}
     }
 }
@@ -212,6 +225,24 @@ fn collect_all_vars_in_stmt(stmt: &Stmt, out: &mut HashSet<String>) {
             collect_reads_expr(cond, out);
             if let Some(m) = msg {
                 collect_reads_expr(m, out);
+            }
+        }
+        StmtKind::Delete(targets) => {
+            for t in targets {
+                collect_reads_expr(t, out);
+            }
+        }
+        StmtKind::With {
+            ctx_expr,
+            var,
+            body,
+        } => {
+            collect_reads_expr(ctx_expr, out);
+            if let Some((n, _, _)) = var {
+                out.insert(n.clone());
+            }
+            for s in body {
+                collect_all_vars_in_stmt(s, out);
             }
         }
         StmtKind::If {
@@ -395,29 +426,47 @@ fn liveness_stmt(
             }
             out
         }
-        StmtKind::Match { subject, arms } => {
-            let mut out = HashSet::new();
-            for arm in arms {
-                let mut a_in = liveness_block(
-                    &arm.body,
+            StmtKind::Match { subject, arms } => {
+                let mut out = HashSet::new();
+                for arm in arms {
+                    let mut a_in = liveness_block(
+                        &arm.body,
+                        live_after,
+                        break_live,
+                        continue_live,
+                        stmt_live_after,
+                    );
+                    if let Some(g) = &arm.guard {
+                        collect_reads_expr(g, &mut a_in);
+                    }
+                    let mut binds = HashSet::new();
+                    collect_pat_binds_moves(&arm.pattern, &mut binds);
+                    for b in binds {
+                        a_in.remove(&b);
+                    }
+                    out.extend(a_in);
+                }
+                collect_reads_expr(subject, &mut out);
+                out
+            }
+            StmtKind::With {
+                ctx_expr,
+                var,
+                body,
+            } => {
+                let mut l = liveness_block(
+                    body,
                     live_after,
                     break_live,
                     continue_live,
                     stmt_live_after,
                 );
-                if let Some(g) = &arm.guard {
-                    collect_reads_expr(g, &mut a_in);
+                if let Some((n, _, _)) = var {
+                    l.remove(n);
                 }
-                let mut binds = HashSet::new();
-                collect_pat_binds_moves(&arm.pattern, &mut binds);
-                for b in binds {
-                    a_in.remove(&b);
-                }
-                out.extend(a_in);
+                collect_reads_expr(ctx_expr, &mut l);
+                l
             }
-            collect_reads_expr(subject, &mut out);
-            out
-        }
         StmtKind::While { cond, body } => {
             let mut cond_reads = HashSet::new();
             collect_reads_expr(cond, &mut cond_reads);
@@ -550,6 +599,7 @@ fn mark_block(
                 mark_block(body, candidates, stmt_live_after, typed, moved);
             }
             StmtKind::Try { .. }
+            | StmtKind::With { .. }
             | StmtKind::Delete(_)
             | StmtKind::Pass
             | StmtKind::Break
@@ -769,7 +819,10 @@ fn try_mark_owned_subexprs(
                 | CallKind::MutexNew
                 | CallKind::MutexGet
                 | CallKind::MutexSet
-                | CallKind::MathFn(_) => {}
+                | CallKind::MathFn(_)
+                | CallKind::FileMethod(_)
+                | CallKind::OsFn(_)
+                | CallKind::SysFn(_) => {}
             }
         }
         ExprKind::Binary {

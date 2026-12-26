@@ -1,0 +1,44 @@
+import os
+import sys
+
+class Guard:
+    label: str
+    log: list[str]
+
+    def __enter__(self) -> str:
+        self.log.append(f"enter:{self.label}")
+        return self.label
+
+    def __exit__(self):
+        self.log.append(f"exit:{self.label}")
+
+events: list[str] = []
+g = Guard("db", events)
+try:
+    with g as name:
+        print(name)
+        raise ValueError("boom")
+except ValueError as e:
+    print(f"caught:{e}")
+print(g.log)
+
+tmp = "/tmp/rat_phase_d_io_test.txt"
+with open(tmp, "w") as f:
+    f.write("alpha\n")
+    f.write("beta\n")
+
+print(os.exists(tmp))
+with open(tmp) as f:
+    for line in f:
+        print(line.strip())
+
+os.remove(tmp)
+print(os.exists(tmp))
+
+try:
+    os.read_text(tmp)
+except FileNotFoundError:
+    print("missing")
+
+print(os.getenv("RAT_DEFINITELY_UNSET_ENV_VAR", "fallback"))
+print(len(sys.argv) >= 1)

@@ -83,6 +83,20 @@ fn check_stmt(
             }
             flow
         }
+        StmtKind::With {
+            ctx_expr,
+            var,
+            body,
+        } => {
+            check_expr(ctx_expr, &flow.assigned, if_only, diags);
+            if let Some((n, _, _)) = var {
+                flow.assigned.insert(n.clone());
+            }
+            for s in body {
+                flow = check_stmt(s, flow, if_only, diags, saw_break);
+            }
+            flow
+        }
         StmtKind::Try {
             body,
             handlers,

@@ -351,6 +351,22 @@ fn visit_stmt(
                 visit_stmt(s, sigs, typed, rebound, mutated);
             }
         }
+        StmtKind::With {
+            ctx_expr,
+            var,
+            body,
+        } => {
+            visit_expr(ctx_expr, sigs, typed, rebound, mutated);
+            if let Some(r) = root_name(ctx_expr) {
+                mutated.insert(r.to_string());
+            }
+            if let Some((n, _, _)) = var {
+                rebound.insert(n.clone());
+            }
+            for s in body {
+                visit_stmt(s, sigs, typed, rebound, mutated);
+            }
+        }
         StmtKind::For { target, iter, body } => {
             visit_expr(iter, sigs, typed, rebound, mutated);
             match target {
@@ -654,7 +670,10 @@ fn visit_expr(
                     | CallKind::MutexNew
                     | CallKind::MutexGet
                     | CallKind::MutexSet
-                    | CallKind::MathFn(_) => {}
+                    | CallKind::MathFn(_)
+                    | CallKind::FileMethod(_)
+                    | CallKind::OsFn(_)
+                    | CallKind::SysFn(_) => {}
                 }
             } else {
                 visit_expr(callee, sigs, typed, rebound, mutated);

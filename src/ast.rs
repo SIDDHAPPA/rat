@@ -238,6 +238,11 @@ pub enum StmtKind {
         subject: Expr,
         arms: Vec<MatchArm>,
     },
+    With {
+        ctx_expr: Expr,
+        var: Option<(String, NodeId, Span)>,
+        body: Vec<Stmt>,
+    },
     Raise(Option<Expr>),
     Assert {
         cond: Expr,

@@ -45,7 +45,8 @@ enum RatFlow<R> {
 fn rat_builtin_exc_parent(kind: &str) -> Option<&'static str> {
     match kind {
         "ArithmeticError" | "LookupError" | "ValueError" | "TypeError" | "RuntimeError"
-        | "AssertionError" | "NotImplementedError" => Some("Exception"),
+        | "AssertionError" | "NotImplementedError" | "OSError" => Some("Exception"),
+        "IOError" | "FileNotFoundError" => Some("OSError"),
         "ZeroDivisionError" | "OverflowError" => Some("ArithmeticError"),
         "IndexError" | "KeyError" => Some("LookupError"),
         _ => None,
@@ -1006,4 +1007,202 @@ impl<Args, R> RatFn<Args, R> {
             None => rat_raise("TypeError", "called uninitialized function".to_string()),
         }
     }
+}
+
+#[derive(Clone)]
+struct RatFile {
+    inner: std::sync::Arc<std::sync::Mutex<Option<std::fs::File>>>,
+    path: String,
+}
+
+impl Default for RatFile {
+    fn default() -> Self {
+        Self {
+            inner: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            path: String::new(),
+        }
+    }
+}
+
+impl std::fmt::Debug for RatFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "<file '{}'>", self.path)
+    }
+}
+
+impl PartialEq for RatFile {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.inner, &other.inner)
+    }
+}
+
+impl PartialOrd for RatFile {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        let a = std::sync::Arc::as_ptr(&self.inner) as usize;
+        let b = std::sync::Arc::as_ptr(&other.inner) as usize;
+        a.partial_cmp(&b)
+    }
+}
+
+impl RatShow for RatFile {
+    fn rat_repr(&self) -> String {
+        format!("<file '{}'>", self.path)
+    }
+}
+
+fn rat_io_err(e: std::io::Error, path: &str) -> ! {
+    if e.kind() == std::io::ErrorKind::NotFound {
+        rat_raise("FileNotFoundError", format!("{}: {}", path, e));
+    } else {
+        rat_raise("OSError", format!("{}: {}", path, e));
+    }
+}
+
+fn rat_open(path: &str, mode: &str) -> RatFile {
+    let mut opts = std::fs::OpenOptions::new();
+    match mode {
+        "r" | "rt" | "rb" => {
+            opts.read(true);
+        }
+        "w" | "wt" | "wb" => {
+            opts.write(true).create(true).truncate(true);
+        }
+        "a" | "at" | "ab" => {
+            opts.write(true).create(true).append(true);
+        }
+        "r+" | "w+" => {
+            opts.read(true).write(true).create(mode == "w+").truncate(mode == "w+");
+        }
+        _ => rat_raise("ValueError", format!("unsupported file mode: {}", mode)),
+    }
+    let file = match opts.open(path) {
+        Ok(f) => f,
+        Err(e) => rat_io_err(e, path),
+    };
+    RatFile {
+        inner: std::sync::Arc::new(std::sync::Mutex::new(Some(file))),
+        path: path.to_string(),
+    }
+}
+
+fn rat_file_read(f: &RatFile) -> String {
+    use std::io::Read;
+    let mut guard = f.inner.lock().unwrap();
+    let Some(file) = guard.as_mut() else {
+        rat_raise("ValueError", "I/O operation on closed file".to_string());
+    };
+    let mut buf = String::new();
+    if let Err(e) = file.read_to_string(&mut buf) {
+        rat_io_err(e, &f.path);
+    }
+    buf
+}
+
+fn rat_file_readlines(f: &RatFile) -> Vec<String> {
+    let s = rat_file_read(f);
+    if s.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    for (i, ch) in s.char_indices() {
+        if ch == '\n' {
+            out.push(s[start..=i].to_string());
+            start = i + 1;
+        }
+    }
+    if start < s.len() {
+        out.push(s[start..].to_string());
+    }
+    out
+}
+
+fn rat_file_readline(f: &RatFile) -> String {
+    use std::io::Read;
+    let mut guard = f.inner.lock().unwrap();
+    let Some(file) = guard.as_mut() else {
+        rat_raise("ValueError", "I/O operation on closed file".to_string());
+    };
+    let mut bytes = Vec::new();
+    let mut b = [0u8; 1];
+    loop {
+        match file.read(&mut b) {
+            Ok(0) => break,
+            Ok(_) => {
+                bytes.push(b[0]);
+                if b[0] == b'\n' {
+                    break;
+                }
+            }
+            Err(e) => rat_io_err(e, &f.path),
+        }
+    }
+    String::from_utf8_lossy(&bytes).to_string()
+}
+
+fn rat_file_write(f: &RatFile, s: &str) -> i64 {
+    use std::io::Write;
+    let mut guard = f.inner.lock().unwrap();
+    let Some(file) = guard.as_mut() else {
+        rat_raise("ValueError", "I/O operation on closed file".to_string());
+    };
+    if let Err(e) = file.write_all(s.as_bytes()) {
+        rat_io_err(e, &f.path);
+    }
+    s.chars().count() as i64
+}
+
+fn rat_file_close(f: &RatFile) {
+    let mut guard = f.inner.lock().unwrap();
+    *guard = None;
+}
+
+fn rat_sys_argv() -> Vec<String> {
+    std::env::args().collect()
+}
+
+fn rat_sys_exit(code: i64) -> ! {
+    std::process::exit((code & 0xff) as i32);
+}
+
+fn rat_os_getenv(key: &str) -> Option<String> {
+    std::env::var(key).ok()
+}
+
+fn rat_os_exists(path: &str) -> bool {
+    std::path::Path::new(path).exists()
+}
+
+fn rat_os_read_text(path: &str) -> String {
+    match std::fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) => rat_io_err(e, path),
+    }
+}
+
+fn rat_os_write_text(path: &str, content: &str) {
+    if let Err(e) = std::fs::write(path, content) {
+        rat_io_err(e, path);
+    }
+}
+
+fn rat_os_remove(path: &str) {
+    if let Err(e) = std::fs::remove_file(path) {
+        rat_io_err(e, path);
+    }
+}
+
+fn rat_os_listdir(path: &str) -> Vec<String> {
+    let rd = match std::fs::read_dir(path) {
+        Ok(r) => r,
+        Err(e) => rat_io_err(e, path),
+    };
+    let mut out = Vec::new();
+    for entry in rd {
+        if let Ok(e) = entry {
+            out.push(e.file_name().to_string_lossy().to_string());
+        }
+    }
+    out.sort();
+    out
 }

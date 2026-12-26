@@ -293,6 +293,10 @@ fn check_no_super_in_stmts(stmts: &[Stmt], diags: &mut Vec<Diagnostic>) {
                 check_no_super_in_expr(cond, diags);
                 check_no_super_in_stmts(body, diags);
             }
+            StmtKind::With { ctx_expr, body, .. } => {
+                check_no_super_in_expr(ctx_expr, diags);
+                check_no_super_in_stmts(body, diags);
+            }
             StmtKind::For { iter, body, .. } => {
                 check_no_super_in_expr(iter, diags);
                 check_no_super_in_stmts(body, diags);
@@ -712,6 +716,15 @@ fn clone_stmt_fresh(s: &Stmt, next_id: &mut u32) -> Stmt {
         StmtKind::Break => StmtKind::Break,
         StmtKind::Continue => StmtKind::Continue,
         StmtKind::Pass => StmtKind::Pass,
+        StmtKind::With {
+            ctx_expr,
+            var,
+            body,
+        } => StmtKind::With {
+            ctx_expr: clone_expr_fresh(ctx_expr, next_id),
+            var: var.as_ref().map(|(n, _, sp)| (n.clone(), fresh(next_id), *sp)),
+            body: body.iter().map(|st| clone_stmt_fresh(st, next_id)).collect(),
+        },
         StmtKind::Match { subject, arms } => StmtKind::Match {
             subject: clone_expr_fresh(subject, next_id),
             arms: arms

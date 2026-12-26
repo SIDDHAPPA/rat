@@ -206,6 +206,12 @@ impl<'a> Checker<'a> {
                         if module == "math" {
                             let local = alias.clone().unwrap_or_else(|| "math".into());
                             self.typed.imports.math_alias = Some(local);
+                        } else if module == "os" {
+                            let local = alias.clone().unwrap_or_else(|| "os".into());
+                            self.typed.imports.os_alias = Some(local);
+                        } else if module == "sys" {
+                            let local = alias.clone().unwrap_or_else(|| "sys".into());
+                            self.typed.imports.sys_alias = Some(local);
                         } else if module == "typing" {
                             // Ignored.
                         } else {
@@ -235,6 +241,30 @@ impl<'a> Checker<'a> {
                                 }
                                 let local = alias.clone().unwrap_or_else(|| name.clone());
                                 self.typed.imports.math_from.insert(local, name.clone());
+                            }
+                        } else if module == "os" {
+                            for (name, alias) in names {
+                                if !OS_FUNCTIONS.contains(&name.as_str()) {
+                                    self.diags.push(Diagnostic::new(
+                                        format!("`os` has no `{}`", name),
+                                        *span,
+                                    ));
+                                    continue;
+                                }
+                                let local = alias.clone().unwrap_or_else(|| name.clone());
+                                self.typed.imports.os_from.insert(local, name.clone());
+                            }
+                        } else if module == "sys" {
+                            for (name, alias) in names {
+                                if name != "argv" && !SYS_FUNCTIONS.contains(&name.as_str()) {
+                                    self.diags.push(Diagnostic::new(
+                                        format!("`sys` has no `{}`", name),
+                                        *span,
+                                    ));
+                                    continue;
+                                }
+                                let local = alias.clone().unwrap_or_else(|| name.clone());
+                                self.typed.imports.sys_from.insert(local, name.clone());
                             }
                         } else {
                             self.diags.push(Diagnostic::new(
@@ -1046,6 +1076,7 @@ impl<'a> Checker<'a> {
                 "float" => Type::Float,
                 "bool" => Type::Bool,
                 "str" => Type::Str,
+                "File" => Type::File,
                 "None" => Type::None,
                 "list" | "List" => {
                     self.diags.push(Diagnostic::new(
@@ -1894,6 +1925,78 @@ impl<'a> Checker<'a> {
                     }
                 }
                 self.check_match_exhaustive(&subj_resolved, arms, stmt.span);
+            }
+            StmtKind::With {
+                ctx_expr,
+                var,
+                body,
+            } => {
+                if self.cur_is_async && stmts_contain_await(body) {
+                    self.diags.push(Diagnostic::new(
+                        "`await` isn't supported directly inside `with` yet",
+                        stmt.span,
+                    ));
+                }
+                let ct = self.check_expr(ctx_expr, None, false);
+                let rc = self.store.deep_resolve(&ct);
+                let enter_ty = match &rc {
+                    Type::File => Type::File,
+                    Type::Class(cn) | Type::GenericClass(cn, _) => {
+                        let ek = format!("{}::__enter__", cn);
+                        let xk = format!("{}::__exit__", cn);
+                        if !self.typed.func_sigs.contains_key(&ek)
+                            || !self.typed.func_sigs.contains_key(&xk)
+                        {
+                            self.diags.push(Diagnostic::new(
+                                format!(
+                                    "class `{}` used in `with` must define `__enter__(self)` and `__exit__(self)`",
+                                    cn
+                                ),
+                                ctx_expr.span,
+                            ));
+                            Type::Unknown
+                        } else {
+                            self.ensure_checked(&ek, ctx_expr.span);
+                            self.ensure_checked(&xk, ctx_expr.span);
+                            let esig = self.typed.func_sigs.get(&ek).unwrap().clone();
+                            let xsig = self.typed.func_sigs.get(&xk).unwrap().clone();
+                            if !esig.params.is_empty() || !xsig.params.is_empty() {
+                                self.diags.push(Diagnostic::new(
+                                    "`__enter__` and `__exit__` must take only `self`",
+                                    ctx_expr.span,
+                                ));
+                            }
+                            let mut ret = self.store.deep_resolve(&esig.ret);
+                            if let Type::GenericClass(_, targs) = &rc {
+                                if let Some(ci) = self.typed.classes.get(cn) {
+                                    let subst: HashMap<String, Type> = ci
+                                        .type_params
+                                        .iter()
+                                        .zip(targs.iter())
+                                        .map(|(tp, t)| (tp.name.clone(), t.clone()))
+                                        .collect();
+                                    ret = subst_type_params(&ret, &subst);
+                                }
+                            }
+                            ret
+                        }
+                    }
+                    Type::Unknown => Type::Unknown,
+                    other => {
+                        self.diags.push(Diagnostic::new(
+                            format!("cannot use `{}` in `with` statement", other.display()),
+                            ctx_expr.span,
+                        ));
+                        Type::Unknown
+                    }
+                };
+                if let Some((vname, vid, vspan)) = var {
+                    self.typed.node_types.insert(*vid, enter_ty.clone());
+                    self.bind_var(vname, enter_ty, *vspan, false);
+                }
+                for s in body {
+                    self.check_stmt(s);
+                }
             }
             StmtKind::Expr(e) => {
                 // Bare string literal is a docstring and ignored.
@@ -3036,6 +3139,17 @@ impl<'a> Checker<'a> {
                         ));
                         return self.record_type(expr.id, Type::Unknown);
                     }
+                    if self.typed.imports.sys_alias.as_deref() == Some(obj_name.as_str()) {
+                        if name == "argv" {
+                            self.typed.attr_info.insert(expr.id, AttrKind::SysArgv);
+                            return self.record_type(expr.id, Type::List(Box::new(Type::Str)));
+                        }
+                        self.diags.push(Diagnostic::new(
+                            format!("`sys` has no attribute `{}`", name),
+                            expr.span,
+                        ));
+                        return self.record_type(expr.id, Type::Unknown);
+                    }
                     if self.lookup_declared(obj_name).is_none() {
                         if let Some(ei) = self.typed.enums.get(obj_name).cloned() {
                             return self.check_enum_unit_variant(expr.id, &ei, None, name, expr.span);
@@ -3167,6 +3281,11 @@ impl<'a> Checker<'a> {
         if let Some(math_item) = self.typed.imports.math_from.get(name) {
             if MATH_CONSTANTS.contains(&math_item.as_str()) {
                 return Type::Float;
+            }
+        }
+        if let Some(sys_item) = self.typed.imports.sys_from.get(name) {
+            if sys_item == "argv" {
+                return Type::List(Box::new(Type::Str));
             }
         }
         if let Some(sig) = self.typed.func_sigs.get(name).cloned() {
@@ -3426,6 +3545,12 @@ impl<'a> Checker<'a> {
                 if self.typed.imports.math_alias.as_deref() == Some(obj_name.as_str()) {
                     return self.check_math_call(call_id, name, args, span);
                 }
+                if self.typed.imports.os_alias.as_deref() == Some(obj_name.as_str()) {
+                    return self.check_os_call(call_id, name, args, span);
+                }
+                if self.typed.imports.sys_alias.as_deref() == Some(obj_name.as_str()) {
+                    return self.check_sys_call(call_id, name, args, span);
+                }
                 if self.lookup_declared(obj_name).is_none() {
                     if let Some(ei) = self.typed.enums.get(obj_name).cloned() {
                         return self.check_enum_variant_call(call_id, &ei, None, name, args, span);
@@ -3487,6 +3612,9 @@ impl<'a> Checker<'a> {
                 }
                 Type::List(_) | Type::Set(_) | Type::Str | Type::Dict(_, _) => {
                     return self.check_builtin_method_call(call_id, &rr, name, args, span);
+                }
+                Type::File => {
+                    return self.check_file_method_call(call_id, name, args, span);
                 }
                 Type::Task(inner) => {
                     if name == "join" {
@@ -3631,9 +3759,15 @@ impl<'a> Checker<'a> {
         };
         let name = &name;
 
-        // 1. `from math import fn`
+        // 1. `from math|os|sys import fn`
         if let Some(math_name) = self.typed.imports.math_from.get(name).cloned() {
             return self.check_math_call(call_id, &math_name, args, span);
+        }
+        if let Some(os_name) = self.typed.imports.os_from.get(name).cloned() {
+            return self.check_os_call(call_id, &os_name, args, span);
+        }
+        if let Some(sys_name) = self.typed.imports.sys_from.get(name).cloned() {
+            return self.check_sys_call(call_id, &sys_name, args, span);
         }
 
         // 2. User function
@@ -4847,6 +4981,179 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn check_file_method_call(
+        &mut self,
+        call_id: NodeId,
+        method: &str,
+        args: &[CallArg],
+        span: Span,
+    ) -> Type {
+        for a in args {
+            self.check_expr(&a.value, None, false);
+        }
+        let ret = match method {
+            "read" | "readline" => {
+                if !args.is_empty() {
+                    self.diags.push(Diagnostic::new(
+                        format!("`{}` takes no arguments", method),
+                        span,
+                    ));
+                }
+                Type::Str
+            }
+            "readlines" => {
+                if !args.is_empty() {
+                    self.diags.push(Diagnostic::new("`readlines` takes no arguments", span));
+                }
+                Type::List(Box::new(Type::Str))
+            }
+            "write" => {
+                if args.len() != 1 {
+                    self.diags.push(Diagnostic::new("`write` expects 1 `str` argument", span));
+                } else {
+                    let t = self.typed.node_types.get(&args[0].value.id).cloned().unwrap_or(Type::Unknown);
+                    if t != Type::Str && t != Type::Unknown {
+                        self.diags.push(Diagnostic::new(
+                            format!("`write` expects `str`, not `{}`", t.display()),
+                            args[0].span,
+                        ));
+                    }
+                }
+                Type::Int
+            }
+            "close" => {
+                if !args.is_empty() {
+                    self.diags.push(Diagnostic::new("`close` takes no arguments", span));
+                }
+                Type::None
+            }
+            other => {
+                self.diags.push(
+                    Diagnostic::new(format!("`File` has no method `{}`", other), span)
+                        .with_help(format!("supported File methods: {}", FILE_METHODS.join(", "))),
+                );
+                return Type::Unknown;
+            }
+        };
+        self.typed.call_info.insert(
+            call_id,
+            CallInfo {
+                kind: CallKind::FileMethod(method.to_string()),
+                arg_map: (0..args.len()).map(Some).collect(),
+            },
+        );
+        ret
+    }
+
+    fn check_os_call(
+        &mut self,
+        call_id: NodeId,
+        func: &str,
+        args: &[CallArg],
+        span: Span,
+    ) -> Type {
+        for a in args {
+            self.check_expr(&a.value, None, false);
+        }
+        let ret = match func {
+            "getenv" => {
+                if args.len() == 1 {
+                    Type::Optional(Box::new(Type::Str))
+                } else if args.len() == 2 {
+                    let dt = self.typed.node_types.get(&args[1].value.id).cloned().unwrap_or(Type::Unknown);
+                    if dt == Type::None {
+                        Type::Optional(Box::new(Type::Str))
+                    } else {
+                        Type::Str
+                    }
+                } else {
+                    self.diags.push(Diagnostic::new("`os.getenv` expects 1 or 2 arguments", span));
+                    Type::Optional(Box::new(Type::Str))
+                }
+            }
+            "exists" => {
+                if args.len() != 1 {
+                    self.diags.push(Diagnostic::new("`os.exists` expects 1 argument", span));
+                }
+                Type::Bool
+            }
+            "read_text" => {
+                if args.len() != 1 {
+                    self.diags.push(Diagnostic::new("`os.read_text` expects 1 argument", span));
+                }
+                Type::Str
+            }
+            "write_text" => {
+                if args.len() != 2 {
+                    self.diags.push(Diagnostic::new("`os.write_text` expects 2 arguments", span));
+                }
+                Type::None
+            }
+            "remove" => {
+                if args.len() != 1 {
+                    self.diags.push(Diagnostic::new("`os.remove` expects 1 argument", span));
+                }
+                Type::None
+            }
+            "listdir" => {
+                if args.len() > 1 {
+                    self.diags.push(Diagnostic::new("`os.listdir` expects 0 or 1 argument", span));
+                }
+                Type::List(Box::new(Type::Str))
+            }
+            other => {
+                self.diags.push(
+                    Diagnostic::new(format!("`os` has no function `{}`", other), span)
+                        .with_help(format!("supported os functions: {}", OS_FUNCTIONS.join(", "))),
+                );
+                return Type::Unknown;
+            }
+        };
+        self.typed.call_info.insert(
+            call_id,
+            CallInfo {
+                kind: CallKind::OsFn(func.to_string()),
+                arg_map: (0..args.len()).map(Some).collect(),
+            },
+        );
+        ret
+    }
+
+    fn check_sys_call(
+        &mut self,
+        call_id: NodeId,
+        func: &str,
+        args: &[CallArg],
+        span: Span,
+    ) -> Type {
+        for a in args {
+            self.check_expr(&a.value, None, false);
+        }
+        let ret = match func {
+            "exit" => {
+                if args.len() > 1 {
+                    self.diags.push(Diagnostic::new("`sys.exit` expects 0 or 1 argument", span));
+                }
+                Type::None
+            }
+            other => {
+                self.diags.push(
+                    Diagnostic::new(format!("`sys` has no function `{}`", other), span)
+                        .with_help(format!("supported sys functions: {}", SYS_FUNCTIONS.join(", "))),
+                );
+                return Type::Unknown;
+            }
+        };
+        self.typed.call_info.insert(
+            call_id,
+            CallInfo {
+                kind: CallKind::SysFn(func.to_string()),
+                arg_map: (0..args.len()).map(Some).collect(),
+            },
+        );
+        ret
+    }
+
     fn check_callable_value_call(
         &mut self,
         call_id: NodeId,
@@ -5460,6 +5767,32 @@ impl<'a> Checker<'a> {
                     Type::Set(Box::new(item))
                 }
             }
+            "open" => {
+                if args.is_empty() || args.len() > 2 {
+                    self.diags.push(Diagnostic::new(
+                        "`open` expects 1 or 2 arguments: `open(path, mode=\"r\")`",
+                        span,
+                    ));
+                } else {
+                    let pt = arg_ty(0, self);
+                    if pt != Type::Str && pt != Type::Unknown {
+                        self.diags.push(Diagnostic::new(
+                            format!("`open` path must be `str`, not `{}`", pt.display()),
+                            args[0].span,
+                        ));
+                    }
+                    if args.len() == 2 {
+                        let mt = arg_ty(1, self);
+                        if mt != Type::Str && mt != Type::Unknown {
+                            self.diags.push(Diagnostic::new(
+                                format!("`open` mode must be `str`, not `{}`", mt.display()),
+                                args[1].span,
+                            ));
+                        }
+                    }
+                }
+                Type::File
+            }
             "round" => {
                 if args.len() == 2 {
                     Type::Float
@@ -5581,6 +5914,11 @@ fn stmts_contain_await(stmts: &[Stmt]) -> bool {
             }
             StmtKind::Delete(targets) => {
                 if targets.iter().any(expr_contains_await) {
+                    return true;
+                }
+            }
+            StmtKind::With { ctx_expr, body, .. } => {
+                if expr_contains_await(ctx_expr) || stmts_contain_await(body) {
                     return true;
                 }
             }

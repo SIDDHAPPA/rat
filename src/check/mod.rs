@@ -24,6 +24,9 @@ pub const BUILTIN_EXCEPTIONS: &[&str] = &[
     "RuntimeError",
     "AssertionError",
     "NotImplementedError",
+    "OSError",
+    "IOError",
+    "FileNotFoundError",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,6 +128,9 @@ pub enum CallKind {
     MutexGet,
     MutexSet,
     MathFn(String),
+    FileMethod(String),
+    OsFn(String),
+    SysFn(String),
 }
 
 #[derive(Clone, Debug)]
@@ -138,6 +144,7 @@ pub struct CallInfo {
 pub enum AttrKind {
     Field,
     MathConst(String),
+    SysArgv,
     EnumUnitVariant { enum_name: String, variant: String },
 }
 
@@ -145,6 +152,10 @@ pub enum AttrKind {
 pub struct ImportInfo {
     pub math_alias: Option<String>,
     pub math_from: HashMap<String, String>, // local name -> math item name
+    pub os_alias: Option<String>,
+    pub os_from: HashMap<String, String>,
+    pub sys_alias: Option<String>,
+    pub sys_from: HashMap<String, String>,
 }
 
 #[derive(Clone, Debug)]

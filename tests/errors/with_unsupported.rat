@@ -1,3 +1,0 @@
-def main():
-    with open("a") as f:
-        print(1)

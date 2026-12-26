@@ -18,6 +18,7 @@ pub enum Type {
     Optional(Box<Type>),
     Task(Box<Type>),
     Mutex(Box<Type>),
+    File,
     Fn(Vec<Type>, Box<Type>),
     Param(String),
     Exception,
@@ -104,6 +105,7 @@ impl Type {
             Type::Optional(inner) => format!("{} | None", inner.display()),
             Type::Task(inner) => format!("Task[{}]", inner.display()),
             Type::Mutex(inner) => format!("Mutex[{}]", inner.display()),
+            Type::File => "File".into(),
             Type::Fn(ps, r) => {
                 let inner: Vec<String> = ps.iter().map(|t| t.display()).collect();
                 format!("Callable[[{}], {}]", inner.join(", "), r.display())
@@ -188,6 +190,7 @@ impl Type {
             },
             Type::Task(inner) => format!("RatTask<{}>", inner.to_rust_with(dyn_classes)),
             Type::Mutex(inner) => format!("RatMutex<{}>", inner.to_rust_with(dyn_classes)),
+            Type::File => "RatFile".into(),
             Type::Fn(ps, r) => {
                 let args_ty = if ps.is_empty() {
                     "()".to_string()
@@ -230,7 +233,7 @@ impl Type {
             | Type::DictValues(t) => {
                 Some((**t).clone())
             }
-            Type::Str => Some(Type::Str),
+            Type::Str | Type::File => Some(Type::Str),
             Type::Range => Some(Type::Int),
             Type::Dict(k, _) => Some((**k).clone()),
             Type::Enumerate(t) => Some(Type::Tuple(vec![Type::Int, (**t).clone()])),

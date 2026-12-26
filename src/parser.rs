@@ -88,7 +88,6 @@ impl Parser {
 
     fn reserved_error(&self, tok: &Token) -> Option<Diagnostic> {
         let name = match tok.kind {
-            TokenKind::With => "with",
             TokenKind::Yield => "yield",
             TokenKind::Global => "global",
             TokenKind::Nonlocal => "nonlocal",
@@ -828,6 +827,7 @@ impl Parser {
             TokenKind::While => self.parse_while(),
             TokenKind::For => self.parse_for(),
             TokenKind::Try => self.parse_try(),
+            TokenKind::With => self.parse_with(),
             TokenKind::Def => Err(Diagnostic::new(
                 "nested `def` isn't supported in Rat yet",
                 self.peek().span,
@@ -838,6 +838,44 @@ impl Parser {
             )),
             _ => self.parse_simple_stmt(),
         }
+    }
+
+    fn parse_with(&mut self) -> Result<Stmt, Diagnostic> {
+        let with_tok = self.expect(&TokenKind::With, "`with`")?;
+        let mut items: Vec<(Expr, Option<(String, NodeId, Span)>)> = Vec::new();
+        loop {
+            let ctx_expr = self.parse_expr()?;
+            let var = if matches!(self.peek_kind(), TokenKind::As) {
+                self.advance();
+                let (vname, vspan) = self.expect_ident("variable name")?;
+                Some((vname, self.fresh_id(), vspan))
+            } else {
+                None
+            };
+            items.push((ctx_expr, var));
+            if matches!(self.peek_kind(), TokenKind::Comma) {
+                self.advance();
+            } else {
+                break;
+            }
+        }
+        self.expect(&TokenKind::Colon, "`:`")?;
+        let mut body = self.parse_suite()?;
+        let end_span = body.last().map(|s| s.span).unwrap_or(with_tok.span);
+        // Desugar multi-item `with a as x, b as y:` right-to-left into nested With nodes.
+        while let Some((ctx_expr, var)) = items.pop() {
+            let sp = with_tok.span.merge(end_span);
+            body = vec![Stmt {
+                id: self.fresh_id(),
+                kind: StmtKind::With {
+                    ctx_expr,
+                    var,
+                    body,
+                },
+                span: sp,
+            }];
+        }
+        Ok(body.pop().unwrap())
     }
 
     fn is_match_stmt_start(&self) -> bool {
@@ -2379,8 +2417,8 @@ class Point:
 
     #[test]
     fn reserved_keyword_error() {
-        let err = parse(lex("with open('a') as f:\n    pass\n").unwrap()).unwrap_err();
-        assert!(err.message.contains("`with` isn't supported in Rat yet"));
+        let err = parse(lex("yield 1\n").unwrap()).unwrap_err();
+        assert!(err.message.contains("`yield` isn't supported in Rat yet"));
     }
 
     #[test]

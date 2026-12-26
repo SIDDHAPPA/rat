@@ -1,0 +1,10 @@
+db
+caught:boom
+['enter:db', 'exit:db']
+True
+alpha
+beta
+False
+missing
+fallback
+True

@@ -142,6 +142,13 @@ impl<'a> Codegen<'a> {
             StmtKind::Match { subject, arms } => {
                 self.emit_match(subject, arms, ctx);
             }
+            StmtKind::With {
+                ctx_expr,
+                var,
+                body,
+            } => {
+                self.emit_with(ctx_expr, var.as_ref(), body, ctx);
+            }
             StmtKind::Assign { target, value, .. } => {
                 self.emit_assign(target, value, ctx);
             }
@@ -612,6 +619,95 @@ impl<'a> Codegen<'a> {
             }
             _ => self.emit_expr_val(expr, ctx),
         }
+    }
+
+    fn emit_with(
+        &mut self,
+        ctx_expr: &Expr,
+        var: Option<&(String, NodeId, crate::diagnostics::Span)>,
+        body: &[Stmt],
+        ctx: &FnCtx,
+    ) {
+        let ct = self
+            .typed
+            .node_types
+            .get(&ctx_expr.id)
+            .cloned()
+            .unwrap_or(Type::Unknown);
+        let is_file = matches!(ct, Type::File);
+        let direct_place = if !is_file && matches!(&ctx_expr.kind, ExprKind::Name(n) if !(n == "self" && ctx.has_self)) {
+            let ExprKind::Name(n) = &ctx_expr.kind else {
+                unreachable!()
+            };
+            Some(escape_rust_ident(n))
+        } else {
+            None
+        };
+        let ctx_tmp = if let Some(ref p) = direct_place {
+            p.clone()
+        } else {
+            let t = self.fresh_tmp();
+            let cv = self.emit_expr_val(ctx_expr, ctx);
+            self.line(&format!("let mut {} = {};", t, cv));
+            t
+        };
+        let res_tmp = self.fresh_tmp();
+        if is_file {
+            if let Some((vname, _, _)) = var {
+                self.line(&format!("{} = {}.clone();", escape_rust_ident(vname), ctx_tmp));
+            }
+        } else if let Some((vname, _, _)) = var {
+            self.line(&format!(
+                "{} = {}.__enter__();",
+                escape_rust_ident(vname),
+                ctx_tmp
+            ));
+        } else {
+            self.line(&format!("let _ = {}.__enter__();", ctx_tmp));
+        }
+
+        let ret_r = self.rt(&ctx.ret_ty);
+        self.line(&format!(
+            "let {} = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> RatFlow<{}> {{",
+            res_tmp, ret_r
+        ));
+        self.indent += 1;
+        self.frames.push(Frame::TryClosure);
+        for s in body {
+            self.emit_stmt(s, ctx);
+        }
+        self.frames.pop();
+        self.line("RatFlow::Normal");
+        self.indent -= 1;
+        self.line("}));");
+
+        if is_file {
+            self.line(&format!("rat_file_close(&{});", ctx_tmp));
+        } else {
+            self.line(&format!("{}.__exit__();", ctx_tmp));
+        }
+
+        self.line(&format!("match {} {{", res_tmp));
+        self.indent += 1;
+        self.line("Ok(RatFlow::Normal) => {}");
+        if self.in_try_closure() {
+            self.line("Ok(__rat_f) => return __rat_f,");
+        } else {
+            if ctx.is_async {
+                self.line("Ok(RatFlow::Return(__rat_v)) => break 'rat_body __rat_v,");
+            } else {
+                self.line("Ok(RatFlow::Return(__rat_v)) => return __rat_v,");
+            }
+            if self.frames.contains(&Frame::Loop) {
+                self.line("Ok(RatFlow::Break) => break,");
+                self.line("Ok(RatFlow::Continue) => continue,");
+            } else {
+                self.line("Ok(RatFlow::Break | RatFlow::Continue) => unreachable!(),");
+            }
+        }
+        self.line("Err(__rat_p) => std::panic::resume_unwind(__rat_p),");
+        self.indent -= 1;
+        self.line("}");
     }
 
     fn emit_match(&mut self, subject: &Expr, arms: &[MatchArm], ctx: &FnCtx) {

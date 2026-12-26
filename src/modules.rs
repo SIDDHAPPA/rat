@@ -47,7 +47,7 @@ pub fn load_project(
                     alias,
                     span,
                 } => {
-                    if module == "math" || module == "typing" {
+                    if matches!(module.as_str(), "math" | "typing" | "os" | "sys") {
                         kept_main_items.push(TopItem::Import(imp));
                     } else {
                         let prefix = module.replace('.', "__");
@@ -71,7 +71,7 @@ pub fn load_project(
                     names,
                     span,
                 } => {
-                    if module == "math" || module == "typing" {
+                    if matches!(module.as_str(), "math" | "typing" | "os" | "sys") {
                         kept_main_items.push(TopItem::Import(imp));
                     } else {
                         let prefix = module.replace('.', "__");
@@ -230,7 +230,7 @@ fn load_module(
                     alias,
                     span,
                 } => {
-                    if sub == "math" || sub == "typing" {
+                    if matches!(sub.as_str(), "math" | "typing" | "os" | "sys") {
                         own_items.push(TopItem::Import(imp));
                     } else {
                         let sprefix = sub.replace('.', "__");
@@ -254,7 +254,7 @@ fn load_module(
                     names,
                     span,
                 } => {
-                    if sub == "math" || sub == "typing" {
+                    if matches!(sub.as_str(), "math" | "typing" | "os" | "sys") {
                         own_items.push(TopItem::Import(imp));
                     } else {
                         let sprefix = sub.replace('.', "__");
@@ -565,6 +565,14 @@ fn collect_assigned_names_stmt(s: &Stmt, out: &mut HashSet<String>) {
                 }
             }
         }
+        StmtKind::With { var, body, .. } => {
+            if let Some((n, _, _)) = var {
+                out.insert(n.clone());
+            }
+            for st in body {
+                collect_assigned_names_stmt(st, out);
+            }
+        }
         _ => {}
     }
 }
@@ -661,6 +669,20 @@ fn rewrite_stmt(
             rewrite_expr(cond, shadowed, own, from, aliases);
             for st in body {
                 rewrite_stmt(st, shadowed, own, from, aliases);
+            }
+        }
+        StmtKind::With {
+            ctx_expr,
+            var,
+            body,
+        } => {
+            rewrite_expr(ctx_expr, shadowed, own, from, aliases);
+            let mut inner = shadowed.clone();
+            if let Some((n, _, _)) = var {
+                inner.insert(n.clone());
+            }
+            for st in body {
+                rewrite_stmt(st, &inner, own, from, aliases);
             }
         }
         StmtKind::Match { subject, arms } => {

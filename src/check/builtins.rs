@@ -25,6 +25,7 @@ pub const BUILTIN_NAMES: &[&str] = &[
     "Mutex",
     "map",
     "filter",
+    "open",
 ];
 
 pub const LIST_METHODS: &[&str] = &[
@@ -74,6 +75,19 @@ pub const SET_MUTATING_METHODS: &[&str] = &["add", "remove", "discard", "pop", "
 pub const MATH_FUNCTIONS: &[&str] = &["sqrt", "floor", "ceil", "sin", "cos", "tan", "log", "exp", "pow"];
 
 pub const MATH_CONSTANTS: &[&str] = &["pi", "e", "inf"];
+
+pub const FILE_METHODS: &[&str] = &["read", "readlines", "readline", "write", "close"];
+
+pub const OS_FUNCTIONS: &[&str] = &[
+    "getenv",
+    "exists",
+    "read_text",
+    "write_text",
+    "remove",
+    "listdir",
+];
+
+pub const SYS_FUNCTIONS: &[&str] = &["exit"];
 
 pub fn is_mutating_builtin_method(is_list: bool, is_dict: bool, method: &str) -> bool {
     if is_list {

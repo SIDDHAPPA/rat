@@ -704,6 +704,9 @@ fn find_in_stmt(stmt: &Stmt, offset: usize) -> Option<&Expr> {
                     .and_then(|b| find_in_stmts(b, offset))
             }),
         StmtKind::Delete(targets) => targets.iter().find_map(|t| find_expr_at(t, offset)),
+        StmtKind::With { ctx_expr, body, .. } => {
+            find_expr_at(ctx_expr, offset).or_else(|| find_in_stmts(body, offset))
+        }
         StmtKind::Match { subject, arms } => find_expr_at(subject, offset).or_else(|| {
             arms.iter().find_map(|a| {
                 a.guard
