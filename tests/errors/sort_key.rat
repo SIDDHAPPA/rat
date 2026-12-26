@@ -1,0 +1,8 @@
+def two(a: int, b: int) -> int:
+    return a
+
+
+print(max([1, 2], key=two))
+print(min(1, 2, reverse=True))
+print(sorted([1, 2], key=lambda n: {n: n}))
+print(sorted([1, 2], key=lambda s: s.upper()))

@@ -607,6 +607,286 @@ impl<T: RatShow> RatShow for Vec<T> {
     }
 }
 
+/// The operations that `dict` and `hashdict` share.
+trait RatMap {
+    type Key: RatShow;
+    type Value;
+    fn find(&self, k: &Self::Key) -> Option<&Self::Value>;
+    fn find_mut(&mut self, k: &Self::Key) -> Option<&mut Self::Value>;
+    fn take(&mut self, k: &Self::Key) -> Option<Self::Value>;
+}
+
+impl<K: Ord + RatShow, V> RatMap for std::collections::BTreeMap<K, V> {
+    type Key = K;
+    type Value = V;
+
+    fn find(&self, k: &K) -> Option<&V> {
+        self.get(k)
+    }
+
+    fn find_mut(&mut self, k: &K) -> Option<&mut V> {
+        self.get_mut(k)
+    }
+
+    fn take(&mut self, k: &K) -> Option<V> {
+        self.remove(k)
+    }
+}
+
+impl<K: std::hash::Hash + Eq + RatShow, V> RatMap for RatHashDict<K, V> {
+    type Key = K;
+    type Value = V;
+
+    fn find(&self, k: &K) -> Option<&V> {
+        self.get(k)
+    }
+
+    fn find_mut(&mut self, k: &K) -> Option<&mut V> {
+        self.get_mut(k)
+    }
+
+    fn take(&mut self, k: &K) -> Option<V> {
+        self.remove(k)
+    }
+}
+
+/// A `hashdict`: finds keys by hash, and keeps them in the order they were added.
+#[derive(Clone)]
+struct RatHashDict<K, V> {
+    /// `None` marks a removed entry, so that the others don't have to move.
+    entries: Vec<Option<(K, V)>>,
+    /// For each slot, part of the key's hash and the entry's position plus one. 0 is empty.
+    /// The length is a power of two, and a key is in the first free slot from its own one on.
+    slots: Vec<(u32, u32)>,
+    len: usize,
+}
+
+/// Hashes keys quickly. The seed differs in every run, so input can't be made to collide.
+struct RatHasher(u64);
+
+fn rat_hash_mix(a: u64, b: u64) -> u64 {
+    let r = (a as u128).wrapping_mul(b as u128);
+    (r as u64) ^ ((r >> 64) as u64)
+}
+
+impl std::hash::Hasher for RatHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for chunk in bytes.chunks(8) {
+            let mut word = [0u8; 8];
+            word[..chunk.len()].copy_from_slice(chunk);
+            self.write_u64(u64::from_le_bytes(word));
+        }
+        self.write_u64(bytes.len() as u64);
+    }
+
+    fn write_u8(&mut self, n: u8) {
+        self.write_u64(n as u64);
+    }
+
+    fn write_i64(&mut self, n: i64) {
+        self.write_u64(n as u64);
+    }
+
+    fn write_u64(&mut self, n: u64) {
+        self.0 = rat_hash_mix(self.0 ^ n, 0x9e37_79b9_7f4a_7c15);
+    }
+
+    fn finish(&self) -> u64 {
+        rat_hash_mix(self.0, 0xd6e8_feb8_6659_fd93)
+    }
+}
+
+fn rat_hash<K: std::hash::Hash>(k: &K) -> u32 {
+    static SEED: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let seed = *SEED.get_or_init(|| {
+        use std::hash::{BuildHasher, Hasher};
+        std::collections::hash_map::RandomState::new().build_hasher().finish()
+    });
+    let mut h = RatHasher(seed);
+    k.hash(&mut h);
+    std::hash::Hasher::finish(&h) as u32
+}
+
+impl<K, V> RatHashDict<K, V> {
+    fn new() -> Self {
+        Self { entries: Vec::new(), slots: Vec::new(), len: 0 }
+    }
+
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    fn clear(&mut self) {
+        *self = Self::new();
+    }
+
+    fn iter(&self) -> impl DoubleEndedIterator<Item = (&K, &V)> {
+        self.entries.iter().flatten().map(|(k, v)| (k, v))
+    }
+
+    fn keys(&self) -> impl DoubleEndedIterator<Item = &K> {
+        self.iter().map(|(k, _)| k)
+    }
+
+    fn values(&self) -> impl DoubleEndedIterator<Item = &V> {
+        self.iter().map(|(_, v)| v)
+    }
+
+    /// Puts entry number `at` in the first free slot for `hash`.
+    fn fill_slot(&mut self, hash: u32, at: usize) {
+        let mask = self.slots.len() - 1;
+        let mut i = hash as usize & mask;
+        while self.slots[i].1 != 0 {
+            i = (i + 1) & mask;
+        }
+        self.slots[i] = (hash, at as u32 + 1);
+    }
+}
+
+impl<K: std::hash::Hash + Eq, V> RatHashDict<K, V> {
+    /// The slot and the entry number of `k`.
+    fn position(&self, k: &K, hash: u32) -> Option<(usize, usize)> {
+        if self.slots.is_empty() {
+            return None;
+        }
+        let mask = self.slots.len() - 1;
+        let mut i = hash as usize & mask;
+        loop {
+            let (h, at) = self.slots[i];
+            if at == 0 {
+                return None;
+            }
+            let at = at as usize - 1;
+            if h == hash && self.entries[at].as_ref().is_some_and(|e| e.0 == *k) {
+                return Some((i, at));
+            }
+            i = (i + 1) & mask;
+        }
+    }
+
+    fn get(&self, k: &K) -> Option<&V> {
+        let (_, at) = self.position(k, rat_hash(k))?;
+        self.entries[at].as_ref().map(|e| &e.1)
+    }
+
+    fn get_mut(&mut self, k: &K) -> Option<&mut V> {
+        let (_, at) = self.position(k, rat_hash(k))?;
+        self.entries[at].as_mut().map(|e| &mut e.1)
+    }
+
+    fn contains_key(&self, k: &K) -> bool {
+        self.position(k, rat_hash(k)).is_some()
+    }
+
+    fn insert(&mut self, k: K, v: V) -> Option<V> {
+        let hash = rat_hash(&k);
+        if let Some((_, at)) = self.position(&k, hash) {
+            return self.entries[at].as_mut().map(|e| std::mem::replace(&mut e.1, v));
+        }
+        // At least a quarter of the slots stay free, so searches are short.
+        if (self.entries.len() + 1) * 4 > self.slots.len() * 3 {
+            self.rebuild();
+        }
+        self.fill_slot(hash, self.entries.len());
+        self.entries.push(Some((k, v)));
+        self.len += 1;
+        None
+    }
+
+    /// Drops the removed entries and makes room for more.
+    fn rebuild(&mut self) {
+        self.entries.retain(|e| e.is_some());
+        let slots = ((self.len + 1) * 2).next_power_of_two().max(8);
+        if slots > u32::MAX as usize {
+            panic!("MemoryError: too many keys in a hashdict");
+        }
+        self.slots.clear();
+        self.slots.resize(slots, (0, 0));
+        for at in 0..self.entries.len() {
+            if let Some((k, _)) = &self.entries[at] {
+                let hash = rat_hash(k);
+                self.fill_slot(hash, at);
+            }
+        }
+    }
+
+    fn remove(&mut self, k: &K) -> Option<V> {
+        let (mut hole, at) = self.position(k, rat_hash(k))?;
+        let (_, v) = self.entries[at].take()?;
+        self.len -= 1;
+        // Move later keys back, so that no search stops at the hole before it finds them.
+        let mask = self.slots.len() - 1;
+        let mut i = hole;
+        loop {
+            i = (i + 1) & mask;
+            let (hash, at) = self.slots[i];
+            if at == 0 {
+                break;
+            }
+            let from_home = i.wrapping_sub(hash as usize) & mask;
+            if from_home >= i.wrapping_sub(hole) & mask {
+                self.slots[hole] = self.slots[i];
+                hole = i;
+            }
+        }
+        self.slots[hole] = (0, 0);
+        if self.entries.len() > 2 * self.len + 16 {
+            self.rebuild();
+        }
+        Some(v)
+    }
+}
+
+impl<K, V> Default for RatHashDict<K, V> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<K: std::hash::Hash + Eq, V> FromIterator<(K, V)> for RatHashDict<K, V> {
+    fn from_iter<I: IntoIterator<Item = (K, V)>>(items: I) -> Self {
+        let mut d = Self::new();
+        for (k, v) in items {
+            d.insert(k, v);
+        }
+        d
+    }
+}
+
+/// Equal keys and values make equal dicts, whatever their order.
+impl<K: std::hash::Hash + Eq, V: PartialEq> PartialEq for RatHashDict<K, V> {
+    fn eq(&self, other: &Self) -> bool {
+        self.len == other.len && self.iter().all(|(k, v)| other.get(k) == Some(v))
+    }
+}
+
+/// Classes with a `hashdict` field need this; the checker rejects `<` on dicts.
+impl<K: std::hash::Hash + Eq + PartialOrd, V: PartialOrd> PartialOrd for RatHashDict<K, V> {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        self.iter().partial_cmp(other.iter())
+    }
+}
+
+impl<K: std::fmt::Debug, V: std::fmt::Debug> std::fmt::Debug for RatHashDict<K, V> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_map().entries(self.iter()).finish()
+    }
+}
+
+impl<K: RatShow, V: RatShow> RatShow for RatHashDict<K, V> {
+    fn rat_repr(&self) -> String {
+        let items: Vec<String> = self
+            .iter()
+            .map(|(k, v)| format!("{}: {}", k.rat_repr(), v.rat_repr()))
+            .collect();
+        format!("{{{}}}", items.join(", "))
+    }
+}
+
 impl<K: RatShow, V: RatShow> RatShow for std::collections::BTreeMap<K, V> {
     fn rat_repr(&self) -> String {
         let items: Vec<String> = self
@@ -674,18 +954,12 @@ fn rat_not_none<T>(value: Option<T>) -> T {
     }
 }
 
-fn rat_dict_del<K: Ord + RatShow, V>(m: &mut std::collections::BTreeMap<K, V>, k: &K) {
+fn rat_dict_del<M: RatMap>(m: &mut M, k: &M::Key) {
     rat_ok(rat_dict_del_or(m, k))
 }
 
-fn rat_dict_del_or<K: Ord + RatShow, V>(
-    m: &mut std::collections::BTreeMap<K, V>,
-    k: &K,
-) -> Result<(), RatPayload> {
-    if m.remove(k).is_none() {
-        return Err(rat_payload("KeyError", k.rat_repr()));
-    }
-    Ok(())
+fn rat_dict_del_or<M: RatMap>(m: &mut M, k: &M::Key) -> Result<(), RatPayload> {
+    rat_dict_pop_or(m, k).map(|_| ())
 }
 
 impl<A: RatShow> RatShow for (A,) {
@@ -847,58 +1121,37 @@ fn rat_str_repeat(s: &str, n: i64) -> String {
     }
 }
 
-fn rat_dict_ref<'a, K: Ord + RatShow, V>(
-    d: &'a std::collections::BTreeMap<K, V>,
-    k: &K,
-) -> &'a V {
-    match d.get(k) {
+fn rat_dict_ref<'a, M: RatMap>(d: &'a M, k: &M::Key) -> &'a M::Value {
+    match d.find(k) {
         Some(v) => v,
         None => panic!("KeyError: {}", k.rat_repr()),
     }
 }
 
-fn rat_dict_ref_or<'a, K: Ord + RatShow, V>(
-    d: &'a std::collections::BTreeMap<K, V>,
-    k: &K,
-) -> Result<&'a V, RatPayload> {
-    d.get(k).ok_or_else(|| rat_payload("KeyError", k.rat_repr()))
+fn rat_dict_ref_or<'a, M: RatMap>(d: &'a M, k: &M::Key) -> Result<&'a M::Value, RatPayload> {
+    d.find(k).ok_or_else(|| rat_payload("KeyError", k.rat_repr()))
 }
 
-fn rat_dict_mut<'a, K: Ord + RatShow, V>(
-    d: &'a mut std::collections::BTreeMap<K, V>,
-    k: &K,
-) -> &'a mut V {
-    match d.get_mut(k) {
+fn rat_dict_mut<'a, M: RatMap>(d: &'a mut M, k: &M::Key) -> &'a mut M::Value {
+    match d.find_mut(k) {
         Some(v) => v,
         None => panic!("KeyError: {}", k.rat_repr()),
     }
 }
 
-fn rat_dict_mut_or<'a, K: Ord + RatShow, V>(
-    d: &'a mut std::collections::BTreeMap<K, V>,
-    k: &K,
-) -> Result<&'a mut V, RatPayload> {
-    Ok(match d.get_mut(k) {
-        Some(v) => v,
-        None => return Err(rat_payload("KeyError", k.rat_repr())),
-    })
+fn rat_dict_mut_or<'a, M: RatMap>(
+    d: &'a mut M,
+    k: &M::Key,
+) -> Result<&'a mut M::Value, RatPayload> {
+    d.find_mut(k).ok_or_else(|| rat_payload("KeyError", k.rat_repr()))
 }
 
-fn rat_dict_pop<K: Ord + RatShow, V>(
-    d: &mut std::collections::BTreeMap<K, V>,
-    k: &K,
-) -> V {
+fn rat_dict_pop<M: RatMap>(d: &mut M, k: &M::Key) -> M::Value {
     rat_ok(rat_dict_pop_or(d, k))
 }
 
-fn rat_dict_pop_or<K: Ord + RatShow, V>(
-    d: &mut std::collections::BTreeMap<K, V>,
-    k: &K,
-) -> Result<V, RatPayload> {
-    Ok(match d.remove(k) {
-        Some(v) => v,
-        None => return Err(rat_payload("KeyError", k.rat_repr())),
-    })
+fn rat_dict_pop_or<M: RatMap>(d: &mut M, k: &M::Key) -> Result<M::Value, RatPayload> {
+    d.take(k).ok_or_else(|| rat_payload("KeyError", k.rat_repr()))
 }
 
 fn rat_floordiv_or(a: i64, b: i64) -> Result<i64, RatPayload> {
@@ -1607,9 +1860,59 @@ fn rat_sort_list<T: PartialOrd>(xs: &mut Vec<T>, reverse: bool) {
     }
 }
 
-fn rat_sorted<T: PartialOrd>(mut xs: Vec<T>, reverse: bool) -> Vec<T> {
-    rat_sort_list(&mut xs, reverse);
-    xs
+fn rat_sort_by_key<T: Clone, K: PartialOrd>(
+    xs: &mut Vec<T>,
+    key: &RatFn<(T,), K>,
+    reverse: bool,
+) {
+    rat_ok(rat_sort_by_key_or(xs, key, reverse))
+}
+
+/// Leaves `xs` as it was if `key` or a comparison raises an exception.
+fn rat_sort_by_key_or<T: Clone, K: PartialOrd>(
+    xs: &mut Vec<T>,
+    key: &RatFn<(T,), K>,
+    reverse: bool,
+) -> Result<(), RatPayload> {
+    let mut keys = Vec::with_capacity(xs.len());
+    for (i, x) in xs.iter().enumerate() {
+        keys.push((key.call_or(&mut (x.clone(),))?, i));
+    }
+    let order = |a: &K, b: &K| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal);
+    if reverse {
+        keys.sort_by(|a, b| order(&b.0, &a.0));
+    } else {
+        keys.sort_by(|a, b| order(&a.0, &b.0));
+    }
+    let mut items: Vec<Option<T>> = std::mem::take(xs).into_iter().map(Some).collect();
+    xs.extend(keys.iter().filter_map(|(_, i)| items[*i].take()));
+    Ok(())
+}
+
+/// `min(items, key=key)` or `max(items, key=key)`.
+fn rat_best_by_key<T: Clone, K: PartialOrd>(items: Vec<T>, key: &RatFn<(T,), K>, name: &str) -> T {
+    rat_ok(rat_best_by_key_or(items, key, name))
+}
+
+fn rat_best_by_key_or<T: Clone, K: PartialOrd>(
+    items: Vec<T>,
+    key: &RatFn<(T,), K>,
+    name: &str,
+) -> Result<T, RatPayload> {
+    let mut best: Option<(K, T)> = None;
+    for x in items {
+        let k = key.call_or(&mut (x.clone(),))?;
+        let is_better = match &best {
+            None => true,
+            Some((b, _)) if name == "min" => k < *b,
+            Some((b, _)) => k > *b,
+        };
+        if is_better {
+            best = Some((k, x));
+        }
+    }
+    best.map(|(_, x)| x)
+        .ok_or_else(|| rat_payload("ValueError", format!("{}() iterable argument is empty", name)))
 }
 
 fn rat_str_split(s: &str, sep: Option<&str>) -> Vec<String> {

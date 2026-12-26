@@ -10,6 +10,8 @@ pub enum Type {
     List(Box<Type>),
     Set(Box<Type>),
     Dict(Box<Type>, Box<Type>),
+    /// A dict that keeps the order in which keys were added, and finds them by hash.
+    HashDict(Box<Type>, Box<Type>),
     Tuple(Vec<Type>),
     Class(String),
     GenericClass(String, Vec<Type>),
@@ -40,6 +42,7 @@ impl Type {
             Type::List(_)
             | Type::Set(_)
             | Type::Dict(_, _)
+            | Type::HashDict(_, _)
             | Type::Class(_)
             | Type::GenericClass(_, _)
             | Type::Protocol(_)
@@ -82,6 +85,7 @@ impl Type {
             Type::Task(t) => Type::Task(Box::new(f(t))),
             Type::Mutex(t) => Type::Mutex(Box::new(f(t))),
             Type::Dict(k, v) => Type::Dict(Box::new(f(k)), Box::new(f(v))),
+            Type::HashDict(k, v) => Type::HashDict(Box::new(f(k)), Box::new(f(v))),
             Type::Tuple(ts) => Type::Tuple(all(ts)),
             Type::Fn(ps, r) => Type::Fn(all(ps), Box::new(f(r))),
             Type::GenericClass(n, ts) => Type::GenericClass(n.clone(), all(ts)),
@@ -102,7 +106,7 @@ impl Type {
             | Type::Reversed(t)
             | Type::DictKeys(t)
             | Type::DictValues(t) => t.has_unresolved_var(),
-            Type::Dict(k, v) | Type::Zip(k, v) | Type::DictItems(k, v) => {
+            Type::Dict(k, v) | Type::HashDict(k, v) | Type::Zip(k, v) | Type::DictItems(k, v) => {
                 k.has_unresolved_var() || v.has_unresolved_var()
             }
             Type::Tuple(ts) => ts.iter().any(|t| t.has_unresolved_var()),
@@ -124,6 +128,7 @@ impl Type {
             Type::List(t) => format!("list[{}]", t.display()),
             Type::Set(t) => format!("set[{}]", t.display()),
             Type::Dict(k, v) => format!("dict[{}, {}]", k.display(), v.display()),
+            Type::HashDict(k, v) => format!("hashdict[{}, {}]", k.display(), v.display()),
             Type::Tuple(ts) => {
                 let inner: Vec<String> = ts.iter().map(|t| t.display()).collect();
                 format!("tuple[{}]", inner.join(", "))
@@ -174,6 +179,11 @@ impl Type {
             Type::Set(t) => format!("std::collections::BTreeSet<{}>", t.to_rust_with(dyn_classes)),
             Type::Dict(k, v) => format!(
                 "std::collections::BTreeMap<{}, {}>",
+                k.to_rust_with(dyn_classes),
+                v.to_rust_with(dyn_classes)
+            ),
+            Type::HashDict(k, v) => format!(
+                "RatHashDict<{}, {}>",
                 k.to_rust_with(dyn_classes),
                 v.to_rust_with(dyn_classes)
             ),
@@ -271,7 +281,7 @@ impl Type {
             }
             Type::Str | Type::File => Some(Type::Str),
             Type::Range => Some(Type::Int),
-            Type::Dict(k, _) => Some((**k).clone()),
+            Type::Dict(k, _) | Type::HashDict(k, _) => Some((**k).clone()),
             Type::Enumerate(t) => Some(Type::Tuple(vec![Type::Int, (**t).clone()])),
             Type::Zip(a, b) => Some(Type::Tuple(vec![(**a).clone(), (**b).clone()])),
             Type::Tuple(ts) if !ts.is_empty() && ts.iter().all(|t| *t == ts[0]) => {
@@ -288,6 +298,10 @@ pub fn subst_type_params_pub(ty: &Type, subst: &HashMap<String, Type>) -> Type {
         Type::Param(name) => subst.get(name).cloned().unwrap_or_else(|| ty.clone()),
         Type::List(t) => Type::List(Box::new(subst_type_params_pub(t, subst))),
         Type::Set(t) => Type::Set(Box::new(subst_type_params_pub(t, subst))),
+        Type::HashDict(k, v) => Type::HashDict(
+            Box::new(subst_type_params_pub(k, subst)),
+            Box::new(subst_type_params_pub(v, subst)),
+        ),
         Type::Dict(k, v) => Type::Dict(
             Box::new(subst_type_params_pub(k, subst)),
             Box::new(subst_type_params_pub(v, subst)),
@@ -464,6 +478,9 @@ impl TypeStore {
                 ps.iter().map(|t| self.deep_resolve(t)).collect(),
                 Box::new(self.deep_resolve(&r)),
             ),
+            Type::HashDict(k, v) => {
+                Type::HashDict(Box::new(self.deep_resolve(&k)), Box::new(self.deep_resolve(&v)))
+            }
             Type::Dict(k, v) => {
                 Type::Dict(Box::new(self.deep_resolve(&k)), Box::new(self.deep_resolve(&v)))
             }
@@ -499,7 +516,7 @@ impl TypeStore {
             | Type::Reversed(t)
             | Type::DictKeys(t)
             | Type::DictValues(t) => self.occurs(var, &t),
-            Type::Dict(k, v) | Type::Zip(k, v) | Type::DictItems(k, v) => {
+            Type::Dict(k, v) | Type::HashDict(k, v) | Type::Zip(k, v) | Type::DictItems(k, v) => {
                 self.occurs(var, &k) || self.occurs(var, &v)
             }
             Type::Tuple(ts) | Type::GenericClass(_, ts) | Type::Enum(_, ts) => {
@@ -557,6 +574,11 @@ impl TypeStore {
                 let k = self.unify(k1, k2)?;
                 let v = self.unify(v1, v2)?;
                 Ok(Type::Dict(Box::new(k), Box::new(v)))
+            }
+            (Type::HashDict(k1, v1), Type::HashDict(k2, v2)) => {
+                let k = self.unify(k1, k2)?;
+                let v = self.unify(v1, v2)?;
+                Ok(Type::HashDict(Box::new(k), Box::new(v)))
             }
             (Type::GenericClass(n1, xs), Type::GenericClass(n2, ys))
                 if n1 == n2 && xs.len() == ys.len() =>

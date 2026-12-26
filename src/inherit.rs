@@ -4,7 +4,7 @@ use crate::diagnostics::{Diagnostic, Span};
 use std::collections::{HashMap, HashSet};
 
 const BUILTIN_TYPE_NAMES: &[&str] = &[
-    "int", "float", "bool", "str", "None", "list", "List", "dict", "Dict", "tuple", "Tuple",
+    "int", "float", "bool", "str", "None", "list", "List", "dict", "Dict", "hashdict", "tuple", "Tuple",
     "Optional",
 ];
 

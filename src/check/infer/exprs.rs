@@ -288,7 +288,7 @@ impl<'a> Checker<'a> {
                                     | Type::Float
                                     | Type::Str
                                     | Type::List(_)
-                                    | Type::Dict(_, _)
+                                    | Type::Dict(_, _) | Type::HashDict(_, _)
                             ) {
                                 self.diags.push(
                                     Diagnostic::new(
@@ -380,7 +380,7 @@ impl<'a> Checker<'a> {
                                     ));
                                 }
                             }
-                            Type::Dict(k, _) => {
+                            Type::Dict(k, _) | Type::HashDict(k, _) => {
                                 if self.store.unify(k, &lp).is_err() && lp != Type::Unknown {
                                     self.diags.push(Diagnostic::new(
                                         format!(
@@ -476,7 +476,7 @@ impl<'a> Checker<'a> {
                     let mut all_num = true;
                     let is_nested = matches!(
                         elem,
-                        Type::Fn(_, _) | Type::Tuple(_) | Type::List(_) | Type::Dict(_, _)
+                        Type::Fn(_, _) | Type::Tuple(_) | Type::List(_) | Type::Dict(_, _) | Type::HashDict(_, _)
                     );
                     let pass_hint = if has_elem_hint && is_nested {
                         Some(elem.clone())
@@ -573,8 +573,10 @@ impl<'a> Checker<'a> {
                 Type::Tuple(parts.map(|(i, e)| self.check_part(e, want.get(i))).collect())
             }
             ExprKind::Dict(entries) => {
-                let (kh, vh) = match expected.map(|t| self.store.deep_resolve(t)) {
-                    Some(Type::Dict(k, v)) => (Some(*k), Some(*v)),
+                let want = expected.map(|t| self.store.deep_resolve(t));
+                let hashed = wants_hashdict(want.as_ref());
+                let (kh, vh) = match want {
+                    Some(Type::Dict(k, v) | Type::HashDict(k, v)) => (Some(*k), Some(*v)),
                     _ => (None, None),
                 };
                 let key_ty = kh.unwrap_or_else(|| self.store.fresh_var());
@@ -610,10 +612,7 @@ impl<'a> Checker<'a> {
                         ));
                     }
                 }
-                Type::Dict(
-                    Box::new(self.store.resolve(&key_ty)),
-                    Box::new(self.store.resolve(&val_ty)),
-                )
+                dict_type(hashed, self.store.resolve(&key_ty), self.store.resolve(&val_ty))
             }
             ExprKind::Set(elts) => {
                 let elem_hint = match expected.map(|t| self.store.deep_resolve(t)) {
@@ -651,8 +650,10 @@ impl<'a> Checker<'a> {
                 iter,
                 cond,
             } => {
-                let want = match expected.map(|t| self.store.deep_resolve(t)) {
-                    Some(Type::Dict(k, v)) => Some(Type::Tuple(vec![*k, *v])),
+                let want = expected.map(|t| self.store.deep_resolve(t));
+                let hashed = wants_hashdict(want.as_ref());
+                let want = match want {
+                    Some(Type::Dict(k, v) | Type::HashDict(k, v)) => Some(Type::Tuple(vec![*k, *v])),
                     _ => None,
                 };
                 let et = self.check_comprehension(elt, target, iter, cond.as_deref(), want.as_ref());
@@ -668,7 +669,7 @@ impl<'a> Checker<'a> {
                         elt.children()[0].span,
                     ));
                 }
-                Type::Dict(Box::new(kv[0].clone()), Box::new(kv[1].clone()))
+                dict_type(hashed, kv[0].clone(), kv[1].clone())
             }
             ExprKind::Generator {
                 elt,
@@ -734,7 +735,7 @@ impl<'a> Checker<'a> {
                         self.check_assign_compat(&Type::Int, &it, index, None);
                         Type::Str
                     }
-                    Type::Dict(k, v) => {
+                    Type::Dict(k, v) | Type::HashDict(k, v) => {
                         let mut stmts = String::new();
                         let _ = &mut stmts;
                         let kt = self.check_expr(index, Some(&k), false);

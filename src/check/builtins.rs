@@ -19,6 +19,8 @@ pub const BUILTIN_NAMES: &[&str] = &[
     "input",
     "list",
     "set",
+    "dict",
+    "hashdict",
     "round",
     "isinstance",
     "spawn",

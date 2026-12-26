@@ -122,7 +122,7 @@ impl<'a> Codegen<'a> {
                         let base = self.emit_ref(value, ctx);
                         format!("(*{})", self.emit_checked(expr.id, "rat_at", &format!("{}, {}", base, idx)))
                     }
-                    Type::Dict(_, _) => {
+                    Type::Dict(_, _) | Type::HashDict(_, _) => {
                         let base = self.emit_ref(value, ctx);
                         let args = format!("{}, &({})", base, idx);
                         format!("(*{})", self.emit_checked(expr.id, "rat_dict_ref", &args))
@@ -261,7 +261,7 @@ impl<'a> Codegen<'a> {
                     (format!("let {} = {}; ", t, idx), t)
                 };
                 let place = match vt {
-                    Type::Dict(_, _) => {
+                    Type::Dict(_, _) | Type::HashDict(_, _) => {
                         let args = format!("{}, &({})", base_mut, idx);
                         self.emit_checked(expr.id, "rat_dict_mut", &args)
                     }
@@ -353,7 +353,7 @@ impl<'a> Codegen<'a> {
             Type::Bool => format!("(*{})", r),
             Type::Int => format!("(*{} != 0)", r),
             Type::Float => format!("(*{} != 0.0)", r),
-            Type::Str | Type::List(_) | Type::Set(_) | Type::Dict(_, _) => {
+            Type::Str | Type::List(_) | Type::Set(_) | Type::Dict(_, _) | Type::HashDict(_, _) => {
                 format!("(!{}.is_empty())", r)
             }
             Type::Optional(t) => match Self::truthy_ref(t, "__rat_x") {
@@ -406,7 +406,7 @@ impl<'a> Codegen<'a> {
             Type::Bool => self.emit_expr_val(expr, ctx),
             Type::Int => format!("(({}) != 0)", self.emit_expr_val(expr, ctx)),
             Type::Float => format!("(({}) != 0.0)", self.emit_expr_val(expr, ctx)),
-            Type::Str | Type::List(_) | Type::Set(_) | Type::Dict(_, _) => {
+            Type::Str | Type::List(_) | Type::Set(_) | Type::Dict(_, _) | Type::HashDict(_, _) => {
                 let r = self.emit_ref(expr, ctx);
                 format!("(!({}).is_empty())", r)
             }
@@ -443,7 +443,7 @@ impl<'a> Codegen<'a> {
                     r
                 )
             }
-            Type::Dict(_, _) => {
+            Type::Dict(_, _) | Type::HashDict(_, _) => {
                 let r = self.emit_ref(expr, ctx);
                 format!("({}).keys().cloned().collect::<Vec<_>>()", r)
             }
@@ -897,10 +897,10 @@ impl<'a> Codegen<'a> {
                     self.emit_empty(&ty)
                 } else {
                     let (k_ty, v_ty) = match &ty {
-                        Type::Dict(k, v) => (Some((**k).clone()), Some((**v).clone())),
+                        Type::Dict(k, v) | Type::HashDict(k, v) => (Some((**k).clone()), Some((**v).clone())),
                         _ => (None, None),
                     };
-                    let mut stmts = String::from("{ let mut __rat_m = std::collections::BTreeMap::new(); ");
+                    let mut stmts = format!("{{ let mut __rat_m = {}::new(); ", rust_map(&ty));
                     for (k, v) in entries {
                         let ks = self.emit_value_coerced(k, k_ty.as_ref(), ctx);
                         let vs = self.emit_value_coerced(v, v_ty.as_ref(), ctx);
@@ -969,7 +969,7 @@ impl<'a> Codegen<'a> {
             } => {
                 let out = self.fresh_tmp();
                 let want = match &ty {
-                    Type::Dict(k, v) => [Some(k.as_ref()), Some(v.as_ref())],
+                    Type::Dict(k, v) | Type::HashDict(k, v) => [Some(k.as_ref()), Some(v.as_ref())],
                     _ => [None, None],
                 };
                 let looping = self.emit_comp_loop(target, iter, cond.as_deref(), ctx, |cg| {
@@ -982,8 +982,11 @@ impl<'a> Codegen<'a> {
                     format!("{}.insert({});", out, kv.join(", "))
                 });
                 format!(
-                    "{{ let mut {} = std::collections::BTreeMap::new(); {} {} }}",
-                    out, looping, out
+                    "{{ let mut {} = {}::new(); {} {} }}",
+                    out,
+                    rust_map(&ty),
+                    looping,
+                    out
                 )
             }
             ExprKind::IfElse { cond, then, other } => {
@@ -1337,7 +1340,7 @@ impl<'a> Codegen<'a> {
                 let (l, r) = (self.operand_ref(a, ctx), self.operand_ref(b, ctx));
                 return match b.ty {
                     Type::List(_) | Type::Set(_) => format!("{}({}).contains({})", neg, r, l),
-                    Type::Dict(_, _) => format!("{}({}).contains_key({})", neg, r, l),
+                    Type::Dict(_, _) | Type::HashDict(_, _) => format!("{}({}).contains_key({})", neg, r, l),
                     Type::Str => format!("{}({}).contains(({}).as_str())", neg, r, l),
                     _ => "false".to_string(),
                 };
@@ -1911,10 +1914,13 @@ impl<'a> Codegen<'a> {
         expr.walk(&mut |e| {
             match &e.kind {
                 ExprKind::Await(_) => ok = false,
-                ExprKind::Call { callee, .. } => {
+                ExprKind::Call { callee, args } => {
                     let kind = self.typed.call_info.get(&e.id).map(|c| &c.kind);
                     ok &= match kind {
                         Some(CallKind::MathFn(_)) => true,
+                        // `key` can be any function.
+                        Some(CallKind::Builtin(_))
+                            if args.iter().any(|a| a.name.as_deref() == Some("key")) => false,
                         Some(CallKind::Builtin(b)) => matches!(
                             b.as_str(),
                             "len" | "str" | "int" | "float" | "bool" | "abs" | "min" | "max"
@@ -2249,7 +2255,7 @@ impl<'a> Codegen<'a> {
             .cloned()
             .unwrap_or(Type::Unknown);
         let is_list = matches!(rt, Type::List(_));
-        let is_dict = matches!(rt, Type::Dict(_, _));
+        let is_dict = matches!(rt, Type::Dict(_, _) | Type::HashDict(_, _));
 
         // Pre-bind value arguments for mutating methods to avoid borrow conflicts.
         let mut pre = String::new();
@@ -2292,11 +2298,21 @@ impl<'a> Codegen<'a> {
                 ),
                 "extend" => format!("({}).extend({})", self.emit_mut_ref(recv, ctx), arg_tmps[0]),
                 "reverse" => format!("({}).reverse()", self.emit_mut_ref(recv, ctx)),
-                "sort" => format!(
-                    "rat_sort_list({}, {})",
-                    self.emit_mut_ref(recv, ctx),
-                    arg_tmps.first().map_or("false", |t| t.as_str())
-                ),
+                "sort" => {
+                    let arg = |name: &str| {
+                        let i = args.iter().position(|a| a.name.as_deref() == Some(name))?;
+                        Some(arg_tmps[i].clone())
+                    };
+                    let list = self.emit_mut_ref(recv, ctx);
+                    let reverse = arg("reverse").unwrap_or("false".to_string());
+                    match arg("key") {
+                        Some(key) => {
+                            let args = format!("{}, &{}, {}", list, key, reverse);
+                            self.emit_checked(call_id, "rat_sort_by_key", &args)
+                        }
+                        None => format!("rat_sort_list({}, {})", list, reverse),
+                    }
+                }
                 "clear" => format!("({}).clear()", self.emit_mut_ref(recv, ctx)),
                 "copy" => format!("({}).clone()", self.emit_ref(recv, ctx)),
                 "index" => {
@@ -2372,7 +2388,7 @@ impl<'a> Codegen<'a> {
                 ),
                 _ => "()".to_string(),
             },
-            Type::Dict(_, v_ty) => match method {
+            Type::Dict(_, v_ty) | Type::HashDict(_, v_ty) => match method {
                 "get" => {
                     let r = self.emit_ref(recv, ctx);
                     let k = self.emit_ref(&args[0].value, ctx);
@@ -2484,7 +2500,7 @@ impl<'a> Codegen<'a> {
     /// rustc what they are.
     fn emit_empty(&self, ty: &Type) -> String {
         match ty {
-            Type::List(_) | Type::Dict(_, _) | Type::Set(_) => {
+            Type::List(_) | Type::Dict(_, _) | Type::HashDict(_, _) | Type::Set(_) => {
                 // A default value can be used outside the generic code that names `T`.
                 format!("<{}>::new()", self.rt(&ty.with_params_as("_")))
             }
@@ -2509,7 +2525,7 @@ impl<'a> Codegen<'a> {
             {
                 format!("({}).iter().cloned()", self.emit_ref(expr, ctx))
             }
-            Type::Dict(_, _) => format!("({}).keys().cloned()", self.emit_ref(expr, ctx)),
+            Type::Dict(_, _) | Type::HashDict(_, _) => format!("({}).keys().cloned()", self.emit_ref(expr, ctx)),
             Type::Str => format!("({}).chars().map(|c| c.to_string())", self.emit_ref(expr, ctx)),
             Type::Range => self.emit_expr_val(expr, ctx),
             Type::Tuple(ts) => {
@@ -2654,13 +2670,33 @@ impl<'a> Codegen<'a> {
                 let target = if *result == Type::Float { Type::Float } else { Type::Int };
                 format!("({}).abs()", self.emit_number(&args[0].value, &target, ctx))
             }
+            "min" | "max" if args.last().is_some_and(|a| a.name.is_some()) => {
+                let (key, args) = args.split_last().unwrap();
+                let items = match args {
+                    [a] => format!("{}.collect::<Vec<_>>()", self.emit_items(&a.value, ctx)),
+                    _ => {
+                        let items: Vec<String> = args
+                            .iter()
+                            .map(|a| match result {
+                                Type::Int | Type::Float => self.emit_number(&a.value, result, ctx),
+                                _ => self.emit_value_coerced(&a.value, Some(result), ctx),
+                            })
+                            .collect();
+                        format!("vec![{}]", items.join(", "))
+                    }
+                };
+                let key = self.emit_expr_val(&key.value, ctx);
+                let args = format!("__rat_items, &{}, {:?}", key, name);
+                let best = self.emit_checked(call_id, "rat_best_by_key", &args);
+                format!("{{ let __rat_items = {}; {} }}", items, best)
+            }
             "min" | "max" => {
                 if let [a] = args {
                     let v = &a.value;
                     let best = format!("rat_{}_of", name);
                     let iter = match self.node_type(v) {
                         Type::List(_) | Type::Set(_) => "iter",
-                        Type::Dict(_, _) => "keys",
+                        Type::Dict(_, _) | Type::HashDict(_, _) => "keys",
                         _ => {
                             let items = self.emit_items(v, ctx);
                             return self.emit_checked(call_id, &best, &items);
@@ -2743,13 +2779,21 @@ impl<'a> Codegen<'a> {
                     Type::List(_) => self.emit_expr_val(a0, ctx),
                     _ => format!("{}.collect::<Vec<_>>()", self.emit_items(a0, ctx)),
                 };
-                match param(1) {
-                    Some(r) => {
-                        let rev = self.emit_expr_val(&r.value, ctx);
-                        format!("rat_sorted({}, {})", items, rev)
-                    }
-                    None => format!("rat_sorted({}, false)", items),
+                // In the order they are written.
+                let mut lets = format!("let mut __rat_items = {}; ", items);
+                for a in &args[1..] {
+                    let v = self.emit_expr_val(&a.value, ctx);
+                    let name = a.name.as_deref().unwrap_or("reverse");
+                    lets.push_str(&format!("let __rat_{} = {}; ", name, v));
                 }
+                let reverse = if param(2).is_some() { "__rat_reverse" } else { "false" };
+                let sort = if param(1).is_some() {
+                    let args = format!("&mut __rat_items, &__rat_key, {}", reverse);
+                    self.emit_checked(call_id, "rat_sort_by_key", &args)
+                } else {
+                    format!("rat_sort_list(&mut __rat_items, {})", reverse)
+                };
+                format!("{{ {}{}; __rat_items }}", lets, sort)
             }
             "reversed" => format!(
                 "{{ let mut __rat_v = {}.collect::<Vec<_>>(); __rat_v.reverse(); __rat_v }}",
@@ -2798,6 +2842,23 @@ impl<'a> Codegen<'a> {
                 } else {
                     let it = self.emit_items(&args[0].value, ctx);
                     format!("{}.collect::<{}>()", it, self.rt(result))
+                }
+            }
+            "dict" | "hashdict" => {
+                let t = self.rt(result);
+                match args {
+                    [] => format!("<{}>::new()", t),
+                    [a] if self.node_type(&a.value) == *result => self.emit_expr_val(&a.value, ctx),
+                    [a, ..] => {
+                        let pairs = match self.node_type(&a.value) {
+                            Type::Dict(_, _) | Type::HashDict(_, _) => format!(
+                                "({}).iter().map(|(k, v)| (k.clone(), v.clone()))",
+                                self.emit_ref(&a.value, ctx)
+                            ),
+                            _ => self.emit_items(&a.value, ctx),
+                        };
+                        format!("{}.collect::<{}>()", pairs, t)
+                    }
                 }
             }
             "open" => {
@@ -3050,5 +3111,13 @@ fn format_float_lit(v: f64) -> String {
         } else {
             format!("{}.0f64", s)
         }
+    }
+}
+
+/// The Rust type that holds a dict of type `ty`.
+fn rust_map(ty: &Type) -> &'static str {
+    match ty {
+        Type::HashDict(_, _) => "RatHashDict",
+        _ => "std::collections::BTreeMap",
     }
 }

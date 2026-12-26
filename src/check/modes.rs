@@ -660,7 +660,7 @@ fn visit_expr(
                             visit_expr(recv, sigs, typed, rebound, mutated);
                             let recv_ty = typed.node_types.get(&recv.id);
                             let is_list = matches!(recv_ty, Some(Type::List(_)));
-                            let is_dict = matches!(recv_ty, Some(Type::Dict(_, _)));
+                            let is_dict = matches!(recv_ty, Some(Type::Dict(_, _) | Type::HashDict(_, _)));
                             if is_mutating_builtin_method(is_list, is_dict, method) {
                                 if let Some(r) = typed.place_root(recv) {
                                     mutated.insert(r.to_string());

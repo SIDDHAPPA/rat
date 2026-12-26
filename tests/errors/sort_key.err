@@ -1,0 +1,2 @@
+expected a `key` of type `Callable[[int], ?]`, got `Callable[[int, int], int]`
+5:23

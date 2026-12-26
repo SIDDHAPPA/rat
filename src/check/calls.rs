@@ -144,7 +144,7 @@ fn changed_by_call<'a>(expr: &'a Expr, typed: &Typed) -> Vec<&'a str> {
     {
         let ty = typed.node_types.get(&recv.id);
         let is_list = matches!(ty, Some(Type::List(_)));
-        let is_dict = matches!(ty, Some(Type::Dict(_, _)));
+        let is_dict = matches!(ty, Some(Type::Dict(_, _) | Type::HashDict(_, _)));
         if !matches!(ty, Some(Type::Str)) && is_mutating_builtin_method(is_list, is_dict, method) {
             places.push(recv.as_ref());
         }

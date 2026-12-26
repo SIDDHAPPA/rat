@@ -1,0 +1,76 @@
+# `key=` for `sorted`, `sort`, `min` and `max`.
+class Person:
+    name: str
+    age: int
+
+    def initial(self) -> str:
+        return self.name[0]
+
+
+def by_age(p: Person) -> int:
+    return p.age
+
+
+def last_digit(n: int) -> int:
+    if n < 0:
+        raise ValueError(f"negative: {n}")
+    return n % 10
+
+
+people = [Person("Cy", 41), Person("Al", 30), Person("Bo", 41), Person("Di", 22)]
+print([p.name for p in sorted(people, key=lambda p: p.name)])
+print([p.name for p in sorted(people, key=by_age)])
+print([p.name for p in sorted(people, key=by_age, reverse=True)])
+print([p.name for p in sorted(people, reverse=True, key=lambda p: (p.age, p.initial()))])
+print(max(people, key=by_age).name, min(people, key=lambda p: -p.age).name)
+people.sort(key=lambda p: p.age % 10)
+print([p.name for p in people])
+people.sort(reverse=True, key=lambda p: p.name)
+print([p.name for p in people])
+
+words = ["pear", "fig", "banana", "kiwi"]
+print(sorted(words, key=len), max(words, key=len), min("ccc", "a", "bb", key=len))
+print(sorted(["b", "A", "c"], key=lambda s: s.lower()), list(map(len, words)))
+print(sorted([3, -1, -2], key=abs), max(3, -5, key=abs), max(1, 2.5, key=lambda x: -x))
+
+counts = {"a": 2, "b": 9, "c": 4}
+print(sorted(counts, key=lambda k: counts[k], reverse=True))
+print(max(counts, key=lambda k: counts[k]), counts)
+print(sorted(counts.items(), key=lambda kv: kv[1])[0])
+print(sorted([(1, "z"), (0, "y")], key=lambda t: t[1]))
+print(sorted([n * 7 % 10 for n in range(6)], key=lambda n: (n % 2, n)))
+
+# The list can be used by its own key.
+order = [3, 1, 2]
+order.sort(key=lambda n: order.index(n) * -1)
+print(order)
+nums = [12, 31, 20]
+print(sorted(nums, key=lambda n: nums.index(n) * -1))
+print(max(nums, key=lambda n: nums.index(n)))
+
+# Exceptions go to the caller, and leave the list as it was.
+bad = [15, 4, -7, 1]
+try:
+    bad.sort(key=last_digit)
+except ValueError as e:
+    print(e, bad)
+try:
+    print(max(bad, key=last_digit))
+except ValueError as e:
+    print(e)
+try:
+    print(sorted([1, 2], key=lambda n: 1 // (n - 1)))
+except ZeroDivisionError as e:
+    print(e)
+empty: list[int] = []
+try:
+    print(max(empty, key=last_digit))
+except ValueError as e:
+    print(e)
+
+
+def rank(names: list[str], scores: hashdict[str, int]) -> list[str]:
+    return sorted(names, key=lambda n: scores.get(n, 0), reverse=True)
+
+
+print(rank(["x", "y", "z"], {"y": 3, "z": 5}))

@@ -1,0 +1,19 @@
+{'the': 3, 'cat': 1, 'and': 2, 'dog': 1, 'bird': 1} 5 True False
+the cat and dog bird 
+the 3
+and 2
+['the', 'cat', 'and', 'dog', 'bird'] [3, 1, 2, 1, 1] ['and', 'bird', 'cat', 'dog', 'the'] 3
+3 {'cat': 1, 'and': 2, 'dog': 1, 'bird': 1, 'ant': 1}
+{'cat': 1, 'and': 2, 'dog': 1, 'bird': 1, 'ant': 1, 'the': 9}
+missing 'cow'
+missing 'cow'
+6 7 False
+True {1: 2, 3: 4} {3: 4, 1: 2}
+{'a': 2, 'b': 1} {'and': 2, 'ant': 1, 'bird': 1, 'cat': 1, 'dog': 1, 'the': 9}
+{2: 'zwei', 1: 'one'} {1: 'one', 2: 'zwei'} {1: 'y', 3: 'x'}
+{(1, 'a'): 1.5, (0, 'b'): 2.5}
+{5: 25, 4: 16, 3: 9, 2: 4, 1: 1} True
+{} False
+Shop(stock={'pear': 2}, names={2: ['x'], 1: ['y']})
+6667 66663333 66663333 66663333
+True

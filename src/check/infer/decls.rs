@@ -1042,9 +1042,9 @@ impl<'a> Checker<'a> {
                     ));
                     Type::Unknown
                 }
-                "dict" | "Dict" => {
+                "dict" | "Dict" | "hashdict" => {
                     self.diags.push(Diagnostic::new(
-                        format!("`{}` needs key and value types, e.g. `dict[str, int]`", name),
+                        format!("`{0}` needs key and value types, e.g. `{0}[str, int]`", name),
                         ann.span,
                     ));
                     Type::Unknown
@@ -1200,10 +1200,10 @@ impl<'a> Checker<'a> {
                     }
                     Type::Set(Box::new(k))
                 }
-                "dict" | "Dict" => {
+                "dict" | "Dict" | "hashdict" => {
                     if args.len() != 2 {
                         self.diags.push(Diagnostic::new(
-                            "`dict` expects 2 type parameters, e.g. `dict[str, int]`",
+                            format!("`{0}` expects 2 type parameters, e.g. `{0}[str, int]`", name),
                             ann.span,
                         ));
                         return Type::Unknown;
@@ -1219,7 +1219,7 @@ impl<'a> Checker<'a> {
                         ));
                     }
                     let v = self.resolve_type_ann(&args[1]);
-                    Type::Dict(Box::new(k), Box::new(v))
+                    dict_type(name == "hashdict", k, v)
                 }
                 "tuple" | "Tuple" => {
                     let ts: Vec<Type> = args.iter().map(|a| self.resolve_type_ann(a)).collect();

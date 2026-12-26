@@ -241,7 +241,7 @@ impl<'a> Checker<'a> {
                                     let it = self.check_expr(index, Some(&Type::Int), false);
                                     self.check_assign_compat(&Type::Int, &it, index, None);
                                 }
-                                Type::Dict(k, _) => {
+                                Type::Dict(k, _) | Type::HashDict(k, _) => {
                                     let kt = self.check_expr(index, Some(&k), false);
                                     if let Err((a, b)) = self.store.unify(&k, &kt) {
                                         self.diags.push(Diagnostic::new(
@@ -773,7 +773,7 @@ impl<'a> Checker<'a> {
                 subst_type_params(&field.ty, &names.zip(args).collect())
             }
             ExprKind::Index { value, .. } => match self.target_type(value)? {
-                Type::List(t) | Type::Dict(_, t) => *t,
+                Type::List(t) | Type::Dict(_, t) | Type::HashDict(_, t) => *t,
                 _ => return None,
             },
             ExprKind::Tuple(items) => {
@@ -847,7 +847,7 @@ impl<'a> Checker<'a> {
                                 .node_types
                                 .insert(target.id, self.store.resolve(&elem));
                         }
-                        Type::Dict(k, v) => {
+                        Type::Dict(k, v) | Type::HashDict(k, v) => {
                             let kt = self.check_expr(index, Some(&k), false);
                             if !self.store.deep_resolve(&kt).is_valid_dict_key()
                                 && self.store.deep_resolve(&kt) != Type::Unknown

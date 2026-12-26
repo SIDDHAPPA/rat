@@ -11,7 +11,7 @@ pub(super) fn is_condition_type(ty: &Type) -> bool {
             | Type::Str
             | Type::List(_)
             | Type::Set(_)
-            | Type::Dict(_, _)
+            | Type::Dict(_, _) | Type::HashDict(_, _)
             | Type::Optional(_)
             | Type::None
             | Type::Unknown
@@ -96,9 +96,10 @@ pub(super) fn subst_type_params(ty: &Type, subst: &HashMap<String, Type>) -> Typ
     match ty {
         Type::Param(name) => subst.get(name).cloned().unwrap_or_else(|| ty.clone()),
         Type::List(t) => Type::List(Box::new(subst_type_params(t, subst))),
-        Type::Dict(k, v) => Type::Dict(
-            Box::new(subst_type_params(k, subst)),
-            Box::new(subst_type_params(v, subst)),
+        Type::Dict(k, v) | Type::HashDict(k, v) => dict_type(
+            matches!(ty, Type::HashDict(_, _)),
+            subst_type_params(k, subst),
+            subst_type_params(v, subst),
         ),
         Type::Tuple(ts) => Type::Tuple(ts.iter().map(|t| subst_type_params(t, subst)).collect()),
         Type::GenericClass(n, ts) => Type::GenericClass(
@@ -440,4 +441,26 @@ pub(super) fn returns_value(stmts: &[Stmt]) -> bool {
     stmts.iter().any(|s| {
         matches!(s.kind, StmtKind::Return(Some(_))) || s.blocks().into_iter().any(returns_value)
     })
+}
+
+/// `hashdict[k, v]` or `dict[k, v]`.
+pub(super) fn dict_type(hashed: bool, k: Type, v: Type) -> Type {
+    if hashed {
+        Type::HashDict(Box::new(k), Box::new(v))
+    } else {
+        Type::Dict(Box::new(k), Box::new(v))
+    }
+}
+
+/// Should a dict written where `want` is expected be a `hashdict`?
+pub(super) fn wants_hashdict(want: Option<&Type>) -> bool {
+    match want {
+        Some(Type::Optional(t)) => matches!(**t, Type::HashDict(_, _)),
+        t => matches!(t, Some(Type::HashDict(_, _))),
+    }
+}
+
+/// The argument `key=...`, if there is one.
+pub(super) fn key_arg(args: &[CallArg]) -> Option<&CallArg> {
+    args.iter().find(|a| a.name.as_deref() == Some("key"))
 }

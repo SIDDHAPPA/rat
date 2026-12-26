@@ -1,0 +1,94 @@
+# A `hashdict` keeps keys in the order they were added, and finds them faster than a `dict`.
+class Shop:
+    stock: hashdict[str, int]
+    names: hashdict[int, list[str]] | None = None
+
+    def sell(self, what: str, n: int):
+        self.stock[what] -= n
+        if self.stock[what] == 0:
+            del self.stock[what]
+
+
+def count(words: list[str]) -> hashdict[str, int]:
+    out: hashdict[str, int] = {}
+    for w in words:
+        out[w] = out.get(w, 0) + 1
+    return out
+
+
+def add_one(d: hashdict[str, int], key: str):
+    d[key] = 1
+
+
+c = count("the cat and the dog and the bird".split())
+print(c, len(c), "cat" in c, "cow" in c)
+for w in c:
+    print(w, end=" ")
+print()
+for w, n in c.items():
+    if n > 1:
+        print(w, n)
+print(c.keys(), c.values(), sorted(c), max(c.values()))
+
+add_one(c, "ant")
+print(c.pop("the"), c)
+c["the"] = 9
+print(c)
+try:
+    print(c["cow"])
+except KeyError as e:
+    print("missing", e)
+try:
+    del c["cow"]
+except KeyError as e:
+    print("missing", e)
+
+# Copies are separate, and equality doesn't depend on the order.
+d = c.copy()
+d["new"] = 0
+print(len(c), len(d), c == d)
+a: hashdict[int, int] = {1: 2, 3: 4}
+b: hashdict[int, int] = {3: 4, 1: 2}
+print(a == b, a, b)
+
+# Converting between the two kinds of dict.
+h = hashdict({"b": 1, "a": 2})
+f = dict(c)
+print(h, f)
+pairs = hashdict([(2, "two"), (1, "one"), (2, "zwei")])
+print(pairs, dict(pairs), dict(zip([3, 1], ["x", "y"])))
+g = hashdict()
+g[(1, "a")] = 1.5
+g[(0, "b")] = 2.5
+print(g)
+squares: hashdict[int, int] = {i: i * i for i in range(5, 0, -1)}
+print(squares, bool(squares))
+squares.clear()
+print(squares, bool(squares))
+
+s = Shop({"pear": 3, "apple": 1})
+s.sell("apple", 1)
+s.sell("pear", 1)
+s.names = {2: ["x"], 1: []}
+if s.names is not None:
+    s.names[1].append("y")
+print(s)
+
+# Many additions and removals.
+big: hashdict[int, int] = {}
+for i in range(20000):
+    big[i * 7919 % 20011] = i
+for i in range(20000):
+    if i % 3 != 0:
+        del big[i * 7919 % 20011]
+total = 0
+for i in range(20011):
+    if i in big:
+        total += big[i]
+print(len(big), total, sum(big.values()), sum([i for i in range(20000) if i % 3 == 0]))
+last = -1
+ok = True
+for v in big.values():
+    ok = ok and v > last
+    last = v
+print(ok)

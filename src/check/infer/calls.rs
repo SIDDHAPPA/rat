@@ -28,7 +28,8 @@ impl<'a> Checker<'a> {
                 let reads_items = match self.typed.call_info.get(&call_id).map(|c| &c.kind) {
                     Some(CallKind::Builtin(f)) => matches!(
                         f.as_str(),
-                        "sum" | "min" | "max" | "sorted" | "list" | "set" | "any" | "all"
+                        "sum" | "min" | "max" | "sorted" | "list" | "set" | "dict" | "hashdict"
+                            | "any" | "all"
                     ),
                     Some(CallKind::BuiltinMethod { method }) => {
                         matches!(method.as_str(), "join" | "extend")
@@ -170,7 +171,7 @@ impl<'a> Checker<'a> {
                     ));
                     return Type::Unknown;
                 }
-                Type::List(_) | Type::Set(_) | Type::Str | Type::Dict(_, _) => {
+                Type::List(_) | Type::Set(_) | Type::Str | Type::Dict(_, _) | Type::HashDict(_, _) => {
                     return self.check_builtin_method_call(call_id, &rr, name, args, span);
                 }
                 Type::File => {

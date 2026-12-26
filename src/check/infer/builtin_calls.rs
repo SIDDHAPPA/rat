@@ -85,7 +85,7 @@ impl<'a> Checker<'a> {
         let (kind, known) = match recv_ty {
             Type::List(_) => ("list", LIST_METHODS),
             Type::Str => ("str", STR_METHODS),
-            Type::Dict(_, _) => ("dict", DICT_METHODS),
+            Type::Dict(_, _) | Type::HashDict(_, _) => ("dict", DICT_METHODS),
             _ => ("set", SET_METHODS),
         };
         if !known.contains(&method) {
@@ -114,7 +114,7 @@ impl<'a> Checker<'a> {
             ("list", "append" | "remove" | "extend" | "index") => (&[""], 1),
             ("list", "insert") => (&["", ""], 2),
             ("list", "pop") => (&[""], 0),
-            ("list", "sort") => (&["*reverse"], 0),
+            ("list", "sort") => (&["*key", "*reverse"], 0),
             ("str", "join" | "startswith" | "endswith" | "find" | "count") => (&[""], 1),
             ("str", "replace") => (&["", ""], 2),
             ("str", "split") => (&["sep"], 0),
@@ -186,8 +186,11 @@ impl<'a> Checker<'a> {
                 }
                 "sort" => {
                     if ok {
-                        self.check_typed_args("`sort` argument `reverse`", args, Type::Bool);
-                        self.check_orderable("sort", elem, span);
+                        if let Some(r) = args.iter().find(|a| a.name.as_deref() == Some("reverse")) {
+                            let r = std::slice::from_ref(r);
+                            self.check_typed_args("`sort` argument `reverse`", r, Type::Bool);
+                        }
+                        self.check_order_by("sort", elem, key_arg(args), span);
                     }
                     Type::None
                 }
@@ -222,7 +225,7 @@ impl<'a> Checker<'a> {
                     _ => Type::Str,
                 }
             }
-            Type::Dict(k, v) => match method {
+            Type::Dict(k, v) | Type::HashDict(k, v) => match method {
                 "get" => {
                     if !ok {
                         return Type::Unknown;
@@ -352,7 +355,7 @@ impl<'a> Checker<'a> {
                 (any && !sortable).then(|| ty.clone())
             }
             Type::Set(_)
-            | Type::Dict(_, _)
+            | Type::Dict(_, _) | Type::HashDict(_, _)
             | Type::Fn(_, _)
             | Type::File
             | Type::Mutex(_)
@@ -514,9 +517,14 @@ impl<'a> Checker<'a> {
         args: &[CallArg],
         span: Span,
     ) -> Type {
+        let orders = matches!(name, "sorted" | "min" | "max");
         let tys: Vec<Type> = args
             .iter()
             .map(|a| {
+                if orders && a.name.as_deref() == Some("key") {
+                    // Checked once the type of the items is known.
+                    return Type::Unknown;
+                }
                 let t = self.check_expr(&a.value, None, false);
                 self.store.deep_resolve(&t)
             })
@@ -557,20 +565,30 @@ impl<'a> Checker<'a> {
             return Type::None;
         }
         if name == "min" || name == "max" {
-            if let Some(a) = args.iter().find(|a| a.name.is_some()) {
+            if let Some(a) = args.iter().find(|a| a.name.as_deref().is_some_and(|n| n != "key")) {
                 self.push_no_keyword(name, a.name.as_deref().unwrap_or(""), a.span);
                 return Type::Unknown;
             }
-            return self.check_min_max(name, args, &tys, span);
+            let is_item = |a: &&CallArg| a.name.is_none();
+            let count = args.iter().filter(is_item).count();
+            if args.len() > count + 1 {
+                self.diags.push(Diagnostic::new(
+                    format!("`{}` got `key` more than once", name),
+                    args[count + 1].span,
+                ));
+                return Type::Unknown;
+            }
+            // The parser only accepts names after the other arguments.
+            return self.check_min_max(name, &args[..count], &tys, args.get(count), span);
         }
 
         let (params, required): (&[&str], usize) = match name {
             "len" | "abs" | "reversed" | "any" | "all" => (&[""], 1),
             "int" | "float" => (&[""], 1),
             "range" => (&["", "", ""], 1),
-            "str" | "bool" | "input" | "list" | "set" => (&[""], 0),
+            "str" | "bool" | "input" | "list" | "set" | "dict" | "hashdict" => (&[""], 0),
             "sum" => (&["", "start"], 1),
-            "sorted" => (&["", "*reverse"], 1),
+            "sorted" => (&["", "*key", "*reverse"], 1),
             "enumerate" => (&["", "start"], 1),
             "zip" => (&["", ""], 2),
             "round" => (&["", "ndigits"], 1),
@@ -608,7 +626,7 @@ impl<'a> Checker<'a> {
                     Type::Str | Type::Range | Type::Tuple(_) | Type::Unknown | Type::Var(_) => {}
                     Type::List(_)
                     | Type::Set(_)
-                    | Type::Dict(_, _)
+                    | Type::Dict(_, _) | Type::HashDict(_, _)
                     | Type::DictKeys(_)
                     | Type::DictValues(_)
                     | Type::DictItems(_, _) => {}
@@ -724,8 +742,8 @@ impl<'a> Checker<'a> {
             "sorted" => {
                 let (a, t) = first.unwrap();
                 let item = self.iter_item(&t, a.value.span);
-                self.check_orderable("sorted", &item, a.value.span);
-                if let Some((ra, rt)) = arg(1) {
+                self.check_order_by("sorted", &item, key_arg(args), a.value.span);
+                if let Some((ra, rt)) = arg(2) {
                     self.check_arg_type("`sorted` argument `reverse`", ra, &rt, Type::Bool);
                 }
                 Type::List(Box::new(item))
@@ -798,6 +816,30 @@ impl<'a> Checker<'a> {
                 }
                 Type::Set(Box::new(item))
             }
+            "dict" | "hashdict" => {
+                let (k, v) = match first {
+                    None => (self.store.fresh_var(), self.store.fresh_var()),
+                    Some((_, Type::Dict(k, v) | Type::HashDict(k, v))) => (*k, *v),
+                    Some((a, t)) => match self.iter_item(&t, a.value.span) {
+                        Type::Tuple(kv) if kv.len() == 2 => (kv[0].clone(), kv[1].clone()),
+                        Type::Unknown => return Type::Unknown,
+                        _ => {
+                            bad_type(self, "a dict or a list of key and value pairs", a, &t);
+                            return Type::Unknown;
+                        }
+                    },
+                };
+                if !matches!(k, Type::Unknown | Type::Var(_)) && !k.is_valid_dict_key() {
+                    self.diags.push(Diagnostic::new(
+                        format!(
+                            "dict key must be `int`, `str`, `bool`, or a tuple of keys, not `{}`",
+                            k.display()
+                        ),
+                        args[0].span,
+                    ));
+                }
+                dict_type(name == "hashdict", k, v)
+            }
             "open" => {
                 let (a, t) = first.unwrap();
                 self.check_arg_type("`open` path", a, &t, Type::Str);
@@ -845,7 +887,46 @@ impl<'a> Checker<'a> {
         self.store.deep_resolve(&item)
     }
 
-    pub(super) fn check_min_max(&mut self, name: &str, args: &[CallArg], tys: &[Type], span: Span) -> Type {
+    /// Checks that items can be put in order, by what `key` gives for each if there is one.
+    pub(super) fn check_order_by(
+        &mut self,
+        what: &str,
+        item: &Type,
+        key: Option<&CallArg>,
+        span: Span,
+    ) {
+        let Some(key) = key else {
+            return self.check_orderable(what, item, span);
+        };
+        let ret = self.store.fresh_var();
+        let hint = Type::Fn(vec![item.clone()], Box::new(ret.clone()));
+        let ft = self.check_expr(&key.value, Some(&hint), false);
+        if let Err((want, got)) = self.compat(&hint, &ft) {
+            self.diags.push(
+                Diagnostic::new(
+                    format!(
+                        "`{}` expected a `key` of type `{}`, got `{}`",
+                        what,
+                        self.store.deep_resolve(&want).display(),
+                        self.store.deep_resolve(&got).display()
+                    ),
+                    key.value.span,
+                )
+                .with_help("`key` is a function that takes an item, e.g. `key=lambda x: x.name`"),
+            );
+            return;
+        }
+        self.check_orderable(what, &ret, key.value.span);
+    }
+
+    pub(super) fn check_min_max(
+        &mut self,
+        name: &str,
+        args: &[CallArg],
+        tys: &[Type],
+        key: Option<&CallArg>,
+        span: Span,
+    ) -> Type {
         match args {
             [] => {
                 self.diags.push(Diagnostic::new(
@@ -871,7 +952,7 @@ impl<'a> Checker<'a> {
                     }
                     t => self.iter_item(t, a.value.span),
                 };
-                self.check_orderable(name, &item, a.value.span);
+                self.check_order_by(name, &item, key, a.value.span);
                 if let Type::Var(_) = item {
                     // The item type of a list that is always empty doesn't matter.
                     self.pending_defaults.push((self.cur_fn_id, item.clone()));
@@ -900,7 +981,8 @@ impl<'a> Checker<'a> {
                         return Type::Unknown;
                     }
                 }
-                self.check_orderable(name, &best, args[0].value.span);
+                let best = self.store.deep_resolve(&best);
+                self.check_order_by(name, &best, key, args[0].value.span);
                 self.store.deep_resolve(&best)
             }
         }

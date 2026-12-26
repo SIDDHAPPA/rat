@@ -135,7 +135,7 @@ impl<'a> Codegen<'a> {
                         self.line(&format!("let {} = {};", idx_tmp, idx_val));
                         let mr = self.emit_mut_ref(value, ctx);
                         match vt {
-                            Type::Dict(_, _) => {
+                            Type::Dict(_, _) | Type::HashDict(_, _) => {
                                 let args = format!("{}, &{}", mr, idx_tmp);
                                 let del = self.emit_checked(t.id, "rat_dict_del", &args);
                                 self.line(&format!("{};", del));
@@ -523,7 +523,7 @@ impl<'a> Codegen<'a> {
         let mut temps = Vec::new();
         let store = match &target.kind {
             ExprKind::Index { value: base, index }
-                if matches!(self.node_type(base), Type::Dict(_, _)) =>
+                if matches!(self.node_type(base), Type::Dict(_, _) | Type::HashDict(_, _)) =>
             {
                 let map = self.emit_mut_place_with_temps(base, ctx, &mut temps);
                 let key = self.fresh_tmp();
@@ -692,7 +692,7 @@ impl<'a> Codegen<'a> {
                 let idx_tmp = self.fresh_tmp();
                 temps.push((idx_tmp.clone(), idx_val));
                 match vt {
-                    Type::Dict(_, _) => {
+                    Type::Dict(_, _) | Type::HashDict(_, _) => {
                         let args = format!("&mut ({}), &{}", base, idx_tmp);
                         format!("(*{})", self.emit_checked(expr.id, "rat_dict_mut", &args))
                     },

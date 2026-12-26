@@ -1,0 +1,6 @@
+def size(d: dict[str, int]) -> int:
+    return len(d)
+
+
+h: hashdict[str, int] = {"a": 1}
+print(size(h))

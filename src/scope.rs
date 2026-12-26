@@ -2,14 +2,24 @@
 //!
 //! In `[x * 2 for x in xs]`, `x` exists only inside the brackets and never touches another
 //! `x` in the function. Renaming it here means that no later pass has to know that.
+//!
+//! It also turns a built-in function that is passed on, as in `sorted(xs, key=len)`, into a
+//! lambda that calls it.
 
 use crate::ast::*;
 
 const MARK: &str = "__rat_comp";
 
+/// Built-in functions that can be written where a function of one argument is needed.
+const ONE_ARG_BUILTINS: &[&str] = &[
+    "len", "str", "int", "float", "bool", "abs", "sum", "min", "max", "any", "all", "sorted",
+    "list", "set",
+];
+
 pub fn rename_comprehensions(program: &mut Program) {
     let mut r = Renamer {
         next: 0,
+        next_id: program.next_id,
         names: Vec::new(),
     };
     for item in &mut program.items {
@@ -26,6 +36,7 @@ pub fn rename_comprehensions(program: &mut Program) {
             _ => {}
         }
     }
+    program.next_id = r.next_id;
 }
 
 /// Turns the names made here back into what the user wrote.
@@ -42,6 +53,7 @@ pub fn original_names(text: &str) -> String {
 
 struct Renamer {
     next: usize,
+    next_id: u32,
     /// (name in the source, new name), innermost last.
     names: Vec<(String, String)>,
 }
@@ -115,6 +127,26 @@ impl Renamer {
         }
     }
 
+    /// `len` becomes `lambda item: len(item)`.
+    fn wrap_builtin(&mut self, e: &mut Expr) {
+        if !matches!(&e.kind, ExprKind::Name(n) if ONE_ARG_BUILTINS.contains(&n.as_str())) {
+            return;
+        }
+        let span = e.span;
+        let mut id = || {
+            self.next_id += 1;
+            NodeId(self.next_id - 1)
+        };
+        let name = format!("item{}{}", MARK, self.next);
+        self.next += 1;
+        let item = Expr { id: id(), kind: ExprKind::Name(name.clone()), span };
+        let param = Param { id: id(), name, ann: None, default: None, span };
+        let callee = Expr { id: id(), kind: e.kind.clone(), span };
+        let args = vec![CallArg { name: None, value: item, span }];
+        let body = Expr { id: id(), kind: ExprKind::Call { callee: Box::new(callee), args }, span };
+        e.kind = ExprKind::Lambda { params: vec![param], body: Box::new(body) };
+    }
+
     fn expr(&mut self, e: &mut Expr) {
         match &mut e.kind {
             ExprKind::Name(n) => {
@@ -163,6 +195,12 @@ impl Renamer {
                 ops.iter_mut().for_each(|(_, r)| self.expr(r));
             }
             ExprKind::Call { callee, args } => {
+                let maps = matches!(&callee.kind, ExprKind::Name(f) if f == "map" || f == "filter");
+                for (i, a) in args.iter_mut().enumerate() {
+                    if a.name.as_deref() == Some("key") || maps && i == 0 {
+                        self.wrap_builtin(&mut a.value);
+                    }
+                }
                 self.expr(callee);
                 args.iter_mut().for_each(|a| self.expr(&mut a.value));
             }

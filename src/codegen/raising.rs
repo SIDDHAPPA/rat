@@ -263,7 +263,7 @@ impl<'a> Scan<'a> {
             ExprKind::Lambda { .. } => return,
             ExprKind::Index { value, .. } => {
                 let ty = self.typed.node_types.get(&value.id);
-                self.raises |= matches!(ty, Some(Type::Dict(_, _) | Type::List(_) | Type::Str));
+                self.raises |= matches!(ty, Some(Type::Dict(_, _) | Type::HashDict(_, _) | Type::List(_) | Type::Str));
             }
             ExprKind::Binary { op, .. } => {
                 self.raises |=
@@ -271,19 +271,22 @@ impl<'a> Scan<'a> {
             }
             ExprKind::Slice { step, .. } => self.raises |= step.is_some(),
             ExprKind::Call { args, .. } => {
+                let has_key = args.iter().any(|a| a.name.as_deref() == Some("key"));
                 match self.typed.call_info.get(&e.id).map(|info| &info.kind) {
                     // The arguments are evaluated in the new thread, or used in a closure.
                     None | Some(CallKind::Spawn(_) | CallKind::IsInstance { .. }) => return,
                     Some(CallKind::Builtin(name)) => {
                         self.raises |= match name.as_str() {
                             "map" | "filter" | "int" | "float" | "open" | "round" => true,
-                            "min" | "max" => args.len() == 1,
+                            "min" | "max" => args.len() == 1 || has_key,
+                            "sorted" => has_key,
                             "range" => args.len() == 3,
                             _ => false,
                         };
                     }
                     Some(CallKind::BuiltinMethod { method }) => {
-                        self.raises |= matches!(method.as_str(), "pop" | "remove" | "index");
+                        self.raises |= has_key
+                            || matches!(method.as_str(), "pop" | "remove" | "index");
                     }
                     Some(CallKind::CallableValue | CallKind::MathFn(_) | CallKind::OsFn(_)) => {
                         self.raises = true;
