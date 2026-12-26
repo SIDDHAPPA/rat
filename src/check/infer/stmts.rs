@@ -8,10 +8,25 @@ impl<'a> Checker<'a> {
         if let Some(t) = self.cur_params.get(name) {
             return Some(self.store.resolve(t));
         }
-        if let Some(t) = self.cur_locals.get(name) {
+        if let Some(t) = self.variables(name).get(name) {
             return Some(self.store.resolve(t));
         }
         None
+    }
+
+    /// The variables that `name` belongs to: those of this function or the shared ones.
+    fn variables(&self, name: &str) -> &HashMap<String, Type> {
+        if is_global(name) { &self.globals } else { &self.cur_locals }
+    }
+
+    fn add_variable(&mut self, name: String, ty: Type, span: Span) {
+        let (types, spans) = if is_global(&name) {
+            (&mut self.globals, &mut self.global_spans)
+        } else {
+            (&mut self.cur_locals, &mut self.cur_local_spans)
+        };
+        types.insert(name.clone(), ty);
+        spans.insert(name, span);
     }
 
     pub(super) fn compat(&mut self, expected: &Type, got: &Type) -> Result<Type, (Type, Type)> {
@@ -64,7 +79,7 @@ impl<'a> Checker<'a> {
         if let Some(existing) = self
             .cur_params
             .get(name)
-            .or_else(|| self.cur_locals.get(name))
+            .or_else(|| self.variables(name).get(name))
             .cloned()
         {
             let re = self.store.deep_resolve(&existing);
@@ -97,8 +112,7 @@ impl<'a> Checker<'a> {
                 }
             }
         } else {
-            self.cur_locals.insert(name.to_string(), new_ty);
-            self.cur_local_spans.insert(name.to_string(), span);
+            self.add_variable(name.to_string(), new_ty, span);
         }
     }
 
@@ -206,7 +220,7 @@ impl<'a> Checker<'a> {
 
     pub(super) fn check_stmt(&mut self, stmt: &Stmt) {
         match &stmt.kind {
-            StmtKind::Pass => {}
+            StmtKind::Pass | StmtKind::Global(_) | StmtKind::Nonlocal(_) => {}
             StmtKind::Break => {
                 if let Some(l) = self.cur_loops.last_mut() {
                     l.breaks.push(self.cur_narrowed.clone());
@@ -385,7 +399,7 @@ impl<'a> Checker<'a> {
                     );
                     for (bname, bty, bspan) in binds {
                         self.lose_facts(|(n, _)| *n == bname || is_inside(n, &bname));
-                        if let Some(existing) = self.cur_locals.get(&bname).cloned() {
+                        if let Some(existing) = self.variables(&bname).get(&bname).cloned() {
                             if let Err((a, b)) = self.compat(&existing, &bty) {
                                 self.diags.push(Diagnostic::new(
                                     format!(
@@ -398,8 +412,7 @@ impl<'a> Checker<'a> {
                                 ));
                             }
                         } else {
-                            self.cur_locals.insert(bname.clone(), bty);
-                            self.cur_local_spans.insert(bname, bspan);
+                            self.add_variable(bname, bty, bspan);
                         }
                     }
                     if let Some(g) = &arm.guard {
@@ -688,7 +701,7 @@ impl<'a> Checker<'a> {
             collect_for_names(target, &mut assigned);
         }
         let mut known = self.cur_narrowed.clone();
-        let can_change = known.iter().any(|(n, _)| assigned.contains(n) || n.contains('.'));
+        let can_change = known.iter().any(|(n, _)| assigned.contains(n) || n.contains('.') || is_global(n));
         loop {
             let start = can_change.then(|| self.clone());
             self.cur_loops.push(LoopEnds::default());

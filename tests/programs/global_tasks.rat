@@ -1,0 +1,14 @@
+
+hits = 0
+log: list[int] = []
+async def work(k: int) -> int:
+    global hits
+    for i in range(1000):
+        hits += 1
+    log.append(k)
+    sleep_ms(1)
+    return hits
+async def main() -> None:
+    r = gather([work(i) for i in range(8)])
+    print(len(r), hits, sorted(log))
+await main()

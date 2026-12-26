@@ -176,6 +176,7 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Await(inner) => {
                 let it = self.check_expr(inner, None, false);
+                self.lose_global_facts();
                 let ri = self.store.deep_resolve(&it);
                 match ri {
                     Type::Task(t) => *t,
@@ -252,7 +253,8 @@ impl<'a> Checker<'a> {
                         ));
                         continue;
                     }
-                    if let Some(t) = self.lookup_declared(&fname) {
+                    // A lambda uses the shared variable itself.
+                    if let Some(t) = self.lookup_declared(&fname).filter(|_| !is_global(&fname)) {
                         captures.push((fname, self.store.deep_resolve(&t)));
                     }
                 }
@@ -987,15 +989,33 @@ impl<'a> Checker<'a> {
 
     /// Explains why the variable `name` can't be read here, if it is one.
     pub(super) fn report_unreadable(&mut self, name: &str, span: Span) -> bool {
+        if is_global(name) {
+            self.diags.push(
+                Diagnostic::new(format!("`{}` is read before it has a value", name), span)
+                    .with_help(format!("set it above, outside of functions, e.g. `{} = 0`", name)),
+            );
+            return true;
+        }
         if self.cur_fn_id != TOPLEVEL_ID && self.typed.toplevel_vars.contains(name) {
+            let function = self.fn_defs.values().find(|f| f.id == self.cur_fn_id);
+            if function.is_some_and(|f| crate::constants::local_names(f).contains(name)) {
+                self.diags.push(
+                    Diagnostic::new(
+                        format!("`{}` is a variable of this function here, and it has no value yet", name),
+                        span,
+                    )
+                    .with_help(format!("write `global {}` first to change the top-level variable", name)),
+                );
+                return true;
+            }
             let found = crate::constants::find(self.program);
             let reason = found.not_constant.get(name).map_or("it can change", |r| r.as_str());
             self.diags.push(
                 Diagnostic::new(
-                    format!("functions can only read global constants, and `{}` isn't one", name),
+                    format!("a default value can only use global constants, and `{}` isn't one", name),
                     span,
                 )
-                .with_help(format!("{}; pass it as a parameter instead", reason)),
+                .with_help(format!("{}; use `None` as the default and set it in the function", reason)),
             );
             return true;
         }
@@ -1013,6 +1033,20 @@ impl<'a> Checker<'a> {
     }
 
     pub(super) fn check_name(&mut self, name: &str, node_id: NodeId, span: Span) -> Type {
+        if is_global(name) && !self.globals.contains_key(name) {
+            // Maybe a function that sets it wasn't checked yet.
+            let sets = |f: &FnDef| crate::ast::global_names(&f.body).iter().any(|(n, _)| n == name);
+            let mut setters: Vec<(u32, String)> = self
+                .fn_defs
+                .iter()
+                .filter(|(_, f)| sets(f))
+                .map(|(k, f)| (f.id.0, k.clone()))
+                .collect();
+            setters.sort();
+            for (_, key) in setters {
+                self.ensure_checked(&key, span);
+            }
+        }
         if let Some(t) = self.lookup_declared(name) {
             let mut ty = self.store.deep_resolve(&t);
             self.typed.narrowed.remove(&node_id);

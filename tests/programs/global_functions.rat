@@ -1,0 +1,86 @@
+cache: dict[int, int] = {}
+calls = 0
+
+def fib(n: int) -> int:
+    global calls
+    calls += 1
+    if n in cache:
+        return cache[n]
+    if n < 2:
+        return n
+    r = fib(n - 1) + fib(n - 2)
+    cache[n] = r
+    return r
+
+def fill(xs: list[int], n: int) -> None:
+    for i in range(n):
+        xs.append(i)
+
+def set_new() -> None:
+    global fresh
+    fresh = 7
+
+def early() -> int:
+    return later * 2
+
+class P:
+    x: int
+    tags: list[str]
+    def __init__(self, x: int) -> None:
+        self.x = x
+        self.tags = []
+    def move(self, d: int) -> None:
+        self.x += d
+
+p = P(1)
+pts = [P(1), P(2)]
+
+def shift() -> None:
+    global p
+    p.move(3)
+    p.tags.append("a")
+    pts[1].move(10)
+    pts[0].x *= 5
+    if p.x > 6:
+        p = P(-1)
+
+def risky() -> None:
+    global calls
+    try:
+        calls = 1
+        cache[-1] = 5
+        raise ValueError("no")
+    except ValueError as e:
+        calls += 10
+        print("caught", e)
+    finally:
+        calls += 100
+
+print(fib(80), calls, len(cache))
+later = 4
+data: list[int] = []
+fill(data, 4)
+print(data, early())
+def last() -> int:
+    return data[-1]
+print(last())
+set_new()
+print(fresh)
+shift()
+print(p.x, p.tags, [q.x for q in pts])
+shift()
+print(p.x, p.tags, [q.x for q in pts])
+risky()
+print(calls, cache[-1])
+f = lambda: calls + 1
+calls = 5
+print(f())
+while calls < 8:
+    calls += 1
+print(calls)
+x, (y, z) = 1, (2, 3)
+def xyz() -> int:
+    global x, y
+    x, y = y, x
+    return x * 100 + y * 10 + z
+print(xyz(), x, y)

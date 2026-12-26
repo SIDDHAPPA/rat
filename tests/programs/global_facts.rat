@@ -1,0 +1,85 @@
+# facts about shared variables
+cur: int | None = 3
+name: str | None = None
+nums: list[int] | None = None
+def wipe() -> None:
+    global cur
+    cur = None
+def give() -> int | None:
+    return cur
+def init() -> list[int]:
+    global nums
+    if nums is None:
+        nums = []
+    nums.append(1)
+    return nums
+def loop() -> int:
+    global cur
+    n = 0
+    while cur is not None and cur > 0:
+        cur -= 1
+        n += 1
+    return n
+print(loop())
+if cur is not None:
+    print(cur * 2)
+    wipe()
+print(give() is None)
+print(init()[:], init()[:], len(init()))
+name = "x" if len(init()) > 50 else None
+def hello() -> str:
+    if name is None:
+        return "nobody"
+    return name + "!"
+print(hello())
+name = "bo"
+print(hello())
+class Shape:
+    def area(self) -> float:
+        return 0.0
+class Sq(Shape):
+    s: float
+    def __init__(self, s: float) -> None:
+        self.s = s
+    def area(self) -> float:
+        return self.s * self.s * scale
+scale = 2.0
+shapes: list[Shape] = [Sq(1.0), Shape()]
+cur_shape: Shape = shapes[0]
+def pick(i: int) -> float:
+    global cur_shape
+    cur_shape = shapes[i]
+    return cur_shape.area()
+print(pick(0), pick(1), pick(0))
+scale = 3.0
+print(sum(s.area() for s in shapes), cur_shape.area())
+def twice(x: int) -> int:
+    global calls
+    calls += 1
+    return x * 2
+calls = 0
+print([twice(v) for v in range(4)], calls)
+handlers = {"t": twice}
+def run(k: str, v: int) -> int:
+    return handlers[k](v)
+print(run("t", 4), calls)
+a, b = 1, 2
+def swap() -> None:
+    global a, b
+    a, b = b, a
+swap()
+print(a, b)
+with_total = 0
+def acc(xs: list[int]) -> int:
+    global with_total
+    for with_total in xs:
+        pass
+    return with_total
+print(acc([4, 5]), with_total)
+def rec(n: int) -> None:
+    global with_total
+    if n:
+        with_total += n
+        rec(n - 1)
+rec(4000 // 10)
+print(with_total)

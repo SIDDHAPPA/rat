@@ -7,8 +7,12 @@ use crate::codegen::raising::RETURNS_ERR;
 use crate::codegen::{Codegen, FnCtx};
 use crate::constants::constant_read;
 use crate::parser::{AT_LEAST, EXACTLY};
+use crate::scope::is_global;
 use crate::types::{escape_rust_ident, escape_rust_type_name, Type};
 use std::collections::HashSet;
+
+/// Takes a shared variable to change it. Nothing can read it until that is dropped.
+const CHANGE: &str = ".change()";
 
 impl<'a> Codegen<'a> {
     pub fn emit_place_name(&self, name: &str, ctx: &FnCtx) -> String {
@@ -19,16 +23,27 @@ impl<'a> Codegen<'a> {
         if let Some(field) = self.stored_params.get(name) {
             return field.clone();
         }
+        if is_global(name) {
+            return format!("(*{}.get())", rname);
+        }
         match ctx.param_modes.get(name) {
             Some(ParamMode::Borrow | ParamMode::BorrowMut) => format!("(*{})", rname),
             _ => rname,
         }
     }
 
+    /// The variable `name`, to be changed in place.
+    pub fn emit_mut_place_name(&self, name: &str, ctx: &FnCtx) -> String {
+        match is_global(name) {
+            true => format!("(*{}{})", escape_rust_ident(name), CHANGE),
+            false => self.emit_place_name(name, ctx),
+        }
+    }
+
     /// Where a new value of the variable `name` goes.
     pub fn bind_place(&self, name: &str) -> String {
         let rname = escape_rust_ident(name);
-        if self.rebound_params.contains(name) {
+        if self.rebound_params.contains(name) || is_global(name) {
             format!("*{}.slot()", rname)
         } else {
             rname
@@ -78,6 +93,9 @@ impl<'a> Codegen<'a> {
     pub fn emit_place(&mut self, expr: &Expr, ctx: &FnCtx) -> String {
         if let Some(name) = constant_read(expr) {
             return format!("(*{}())", constant_getter(name));
+        }
+        if let Some(tmp) = self.ready_args.get(&expr.id) {
+            return tmp.clone();
         }
         match &expr.kind {
             ExprKind::Name(n) => {
@@ -210,7 +228,7 @@ impl<'a> Codegen<'a> {
             }
             ExprKind::Name(n) => {
                 let rname = escape_rust_ident(n);
-                let base_place = self.emit_place_name(n, ctx);
+                let base_place = self.emit_mut_place_name(n, ctx);
                 if self.is_narrowed(expr) {
                     format!("&mut {}", self.narrowed_place(expr, base_place, true))
                 } else if n == "self" && ctx.has_self {
@@ -222,7 +240,7 @@ impl<'a> Codegen<'a> {
                         rname
                     }
                 } else {
-                    format!("&mut {}", rname)
+                    format!("&mut {}", base_place)
                 }
             }
             ExprKind::Attr { value, name } => {
@@ -236,7 +254,7 @@ impl<'a> Codegen<'a> {
                 let is_dyn = !is_self_base
                     && matches!(&vt, Type::Class(cn) if self.typed.dyn_classes.contains(cn));
                 let base = match &value.kind {
-                    ExprKind::Name(_) if !self.is_narrowed(value) => {
+                    ExprKind::Name(n) if !self.is_narrowed(value) && !is_global(n) => {
                         self.emit_place(value, ctx)
                     }
                     _ => format!("(*({}))", self.emit_mut_ref(value, ctx)),
@@ -568,6 +586,9 @@ impl<'a> Codegen<'a> {
     }
 
     pub fn emit_expr_val(&mut self, expr: &Expr, ctx: &FnCtx) -> String {
+        if let Some(tmp) = self.ready_args.get(&expr.id) {
+            return tmp.clone();
+        }
         let v = self.emit_plain_val(expr, ctx);
         if self.gives_unboxed(expr) {
             format!("({}).map(std::boxed::Box::new)", v)
@@ -1455,6 +1476,11 @@ impl<'a> Codegen<'a> {
     }
 
     fn emit_call(&mut self, call_id: NodeId, callee: &Expr, args: &[CallArg], ctx: &FnCtx) -> String {
+        let changed = self.changed_by_call(call_id, callee, args);
+        if changed.iter().any(|e| self.typed.place_root(e).is_some_and(is_global)) {
+            let changed = changed.iter().map(|e| e.id).collect();
+            return self.emit_call_with_global(call_id, callee, args, &changed, ctx);
+        }
         let call = self.emit_plain_call(call_id, callee, args, ctx);
         // A `RatViewMut` puts the object back when it is dropped, which must happen right after
         // the call and not at the end of the whole statement.
@@ -1470,6 +1496,85 @@ impl<'a> Codegen<'a> {
             return format!("{{ let {} = {}; {} }}", t, call, t);
         }
         call
+    }
+
+    /// The arguments that a call may change, and the object of a method that may change it.
+    fn changed_by_call<'e>(&self, call_id: NodeId, callee: &'e Expr, args: &'e [CallArg]) -> Vec<&'e Expr> {
+        let Some(info) = self.typed.call_info.get(&call_id) else {
+            return Vec::new();
+        };
+        let object = match &callee.kind {
+            ExprKind::Attr { value, .. } => Some(&**value),
+            _ => None,
+        };
+        let key = match &info.kind {
+            CallKind::UserFn(f) => f.clone(),
+            CallKind::ClassInit(c) => format!("{}::__init__", c),
+            CallKind::ClassMethod { class_name: c, method: m }
+            | CallKind::EnumMethod { enum_name: c, method: m }
+            | CallKind::ProtocolMethod { protocol: c, method: m } => format!("{}::{}", c, m),
+            CallKind::BuiltinMethod { .. } => return object.into_iter().collect(),
+            _ => return Vec::new(),
+        };
+        let Some(sig) = self.typed.func_sigs.get(&key) else {
+            return object.into_iter().collect();
+        };
+        let given = sig.param_modes.iter().zip(&info.arg_map);
+        let mut out: Vec<&Expr> = given
+            .filter(|(mode, _)| **mode == ParamMode::BorrowMut)
+            .filter_map(|(_, i)| i.map(|i| &args[i].value))
+            .collect();
+        out.extend(object.filter(|_| sig.self_mut));
+        out
+    }
+
+    /// A call that may change a shared variable. The arguments that could read it have to be
+    /// ready before it is taken, and it has to be given back right after the call.
+    fn emit_call_with_global(
+        &mut self,
+        call_id: NodeId,
+        callee: &Expr,
+        args: &[CallArg],
+        changed: &HashSet<NodeId>,
+        ctx: &FnCtx,
+    ) -> String {
+        let mut ready = Vec::new();
+        for a in args {
+            if changed.contains(&a.value.id) || matches!(a.value.kind, ExprKind::Lambda { .. }) {
+                continue;
+            }
+            let mut may_read = false;
+            a.value.walk(&mut |e| {
+                may_read |= match &e.kind {
+                    ExprKind::Name(n) => is_global(n),
+                    ExprKind::Call { .. } => !matches!(
+                        self.typed.call_info.get(&e.id).map(|c| &c.kind),
+                        Some(CallKind::Builtin(_) | CallKind::MathFn(_))
+                    ),
+                    _ => false,
+                };
+            });
+            if may_read {
+                let value = self.emit_expr_val(&a.value, ctx);
+                let tmp = self.fresh_tmp();
+                self.ready_args.insert(a.value.id, tmp.clone());
+                ready.push((a.value.id, tmp, value));
+            }
+        }
+        let call = self.emit_plain_call(call_id, callee, args, ctx);
+        let mut before = String::new();
+        for (id, tmp, value) in ready {
+            self.ready_args.remove(&id);
+            // Not every kind of call asks for the plain value.
+            if call.contains(&tmp) {
+                before.push_str(&format!("let mut {} = {}; ", tmp, value));
+            }
+        }
+        if before.is_empty() && !call.contains(CHANGE) {
+            return call;
+        }
+        let t = self.fresh_tmp();
+        format!("{{ {}let {} = {}; {} }}", before, t, call, t)
     }
 
     /// `await f(xs)` where `f` changes `xs`: lends `xs` to the task and takes it back when the

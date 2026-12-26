@@ -20,3 +20,8 @@ for i in range(3):
 
 def baz() -> int:
     return i
+
+
+print(foo(), bar(), baz())
+xs.append(2)
+print(bar())

@@ -1,0 +1,4 @@
+xs = [1]
+def g(a: list[int]) -> None:
+    a.append(len(xs))
+g(xs)

@@ -8,9 +8,10 @@ use crate::codegen::raising::{find_raising, Raising, RETURNS_ERR};
 use crate::ast::*;
 use crate::check::{holds_by_value, order_methods};
 use crate::constants::constant_of_fn;
-use crate::check::{FuncSig, ParamMode, Typed, TOPLEVEL_ID};
+use crate::check::{FuncSig, ParamMode, Typed, GLOBALS_ID, TOPLEVEL_ID};
+use crate::scope::{is_global, original_names};
 use crate::diagnostics::SourceMap;
-use crate::types::{escape_rust_ident, escape_rust_type_name, Type};
+use crate::types::{escape_rust_ident, escape_rust_type_name, unmangle_display, Type};
 use std::collections::{HashMap, HashSet};
 
 const PRELUDE: &str = include_str!("../runtime/prelude.rs");
@@ -41,6 +42,8 @@ pub struct Codegen<'a> {
     pub version: Option<Version>,
     /// The argument that is lent as it is declared, even if it is known not to be None.
     pub lent_raw: Option<crate::ast::NodeId>,
+    /// Arguments that are worked out already, and the variables that hold them.
+    pub ready_args: HashMap<NodeId, String>,
     /// A variable that is still needed after an exception, so it isn't moved in a way that Rust
     /// can see.
     pub kept_var: Option<String>,
@@ -160,6 +163,7 @@ pub fn generate_with_mode(
         giving: Giving::default(),
         version: None,
         lent_raw: None,
+        ready_args: HashMap::new(),
         kept_var: None,
         guarded: None,
         waiting: Vec::new(),
@@ -267,6 +271,8 @@ pub fn generate_with_mode(
         }
     }
 
+    cg.emit_globals();
+
     // Emit top-level script statements if any.
     let top_stmts: Vec<&Stmt> = program
         .items
@@ -276,7 +282,11 @@ pub fn generate_with_mode(
             _ => None,
         })
         .collect();
-    if !top_stmts.is_empty() {
+    // Tests don't run the script, but functions need the variables with a plain first value.
+    let is_test = matches!(mode, CodegenMode::TestHarness(_));
+    let top_stmts = if is_test { initial_values(program, top_stmts) } else { top_stmts };
+    let has_top_stmts = !top_stmts.is_empty();
+    if has_top_stmts {
         cg.line("fn __rat_toplevel() {");
         cg.indent += 1;
         cg.tmp_counter = 0;
@@ -301,6 +311,9 @@ pub fn generate_with_mode(
     cg.line("rat_init();");
     match mode {
         CodegenMode::TestHarness(tests) => {
+            if has_top_stmts {
+                cg.line("__rat_toplevel();");
+            }
             cg.line("let __rat_tests: Vec<(&'static str, fn())> = vec![");
             cg.indent += 1;
             for tname in tests {
@@ -357,6 +370,18 @@ pub fn generate_with_mode(
     cg.out
 }
 
+/// The statements that give variables which functions use a constant as their first value.
+fn initial_values<'p>(program: &Program, stmts: Vec<&'p Stmt>) -> Vec<&'p Stmt> {
+    let initial = crate::constants::find(program).initial;
+    let is_initial = |s: &&Stmt| match &s.kind {
+        StmtKind::Assign { target, .. } => {
+            matches!(&target.kind, ExprKind::Name(n) if is_global(n) && initial.contains(n))
+        }
+        _ => false,
+    };
+    stmts.into_iter().filter(is_initial).collect()
+}
+
 impl<'a> Codegen<'a> {
     pub fn rt(&self, ty: &Type) -> String {
         ty.to_rust_with(&self.typed.dyn_classes)
@@ -394,6 +419,21 @@ impl<'a> Codegen<'a> {
             "rat_main".to_string()
         } else {
             escape_rust_ident(name)
+        }
+    }
+
+    /// The top-level variables that functions use.
+    fn emit_globals(&mut self) {
+        let mut globals: Vec<(&String, &Type)> =
+            self.typed.locals.get(&GLOBALS_ID).into_iter().flatten().collect();
+        globals.sort_by_key(|(n, _)| *n);
+        for (name, ty) in globals {
+            self.line(&format!(
+                "static {}: RatGlobal<{}> = RatGlobal::new({:?});",
+                escape_rust_ident(name),
+                self.rt(ty),
+                unmangle_display(&original_names(name))
+            ));
         }
     }
 

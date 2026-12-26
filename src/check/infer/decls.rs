@@ -780,6 +780,9 @@ impl<'a> Checker<'a> {
                 collect_stmt_assigned_vars(s, &mut self.typed.toplevel_vars);
             }
         }
+        // Default values still have the names that the user wrote.
+        let names: Vec<String> = self.typed.toplevel_vars.iter().map(|n| original_names(n)).collect();
+        self.typed.toplevel_vars.extend(names);
     }
 
     /// Registers the enum names, so that classes, protocols and other enums can use them.

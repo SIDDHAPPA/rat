@@ -9,7 +9,7 @@ const BUILTIN_TYPE_NAMES: &[&str] = &[
 ];
 
 pub fn desugar_inheritance(program: &mut Program) -> Result<(), Vec<Diagnostic>> {
-    crate::scope::resolve_names(program);
+    crate::scope::resolve_names(program)?;
     let mut diags = Vec::new();
     let mut next_id = program.next_id;
 
@@ -745,7 +745,7 @@ fn clone_stmt_fresh(s: &Stmt, next_id: &mut u32) -> Stmt {
         }
         StmtKind::Break => StmtKind::Break,
         StmtKind::Continue => StmtKind::Continue,
-        StmtKind::Pass => StmtKind::Pass,
+        StmtKind::Pass | StmtKind::Global(_) | StmtKind::Nonlocal(_) => s.kind.clone(),
         StmtKind::With {
             ctx_expr,
             var,

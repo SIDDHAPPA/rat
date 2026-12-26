@@ -1,0 +1,63 @@
+counter = 0
+names: list[str] = []
+scores: dict[str, int] = {}
+best: str | None = None
+total = 0.5
+
+def bump(by: int = 1) -> int:
+    global counter
+    counter += by
+    return counter
+
+def add(name: str, score: int) -> None:
+    global best
+    names.append(name)
+    scores[name] = score
+    if best is None or scores[best] < score:
+        best = name
+
+def show() -> None:
+    print(counter, names, scores, best)
+
+def reset() -> None:
+    global counter, names, best
+    counter, names, best = 0, [], None
+
+def scale(x: float) -> float:
+    return x * total
+
+class Box:
+    id: int
+    def __init__(self) -> None:
+        self.id = bump()
+
+    def rename(self) -> str:
+        names[0] = names[0].upper()
+        return names[0]
+
+bump()
+bump(5)
+add("ann", 3)
+add("bob", 9)
+add("cy", 4)
+show()
+b = Box()
+print(b.id, b.rename(), names)
+names.append("top")
+snapshot = names[:]
+counter = 100
+print(bump(), len(names))
+reset()
+show()
+print(snapshot, scores["bob"])
+print(scale(3.0))
+total = 2.0
+print(scale(3.0))
+for i in range(3):
+    counter += bump(i)
+print(counter)
+names.append(str(bump()))
+print(names)
+print(sorted(scores.items(), key=lambda kv: kv[1] + counter * 0))
+del scores["bob"]
+print(scores)

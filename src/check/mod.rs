@@ -14,6 +14,8 @@ use crate::types::Type;
 use std::collections::{HashMap, HashSet};
 
 pub const TOPLEVEL_ID: NodeId = NodeId(u32::MAX);
+/// Where `Typed::locals` has the top-level variables that functions use too.
+pub const GLOBALS_ID: NodeId = NodeId(u32::MAX - 1);
 
 pub const BUILTIN_EXCEPTIONS: &[&str] = &[
     "Exception",
@@ -26,6 +28,7 @@ pub const BUILTIN_EXCEPTIONS: &[&str] = &[
     "ValueError",
     "TypeError",
     "RuntimeError",
+    "NameError",
     "AssertionError",
     "NotImplementedError",
     "RecursionError",
@@ -467,6 +470,7 @@ fn check_program(program: &mut Program) -> Result<Typed, Vec<Diagnostic>> {
     calls::check_mutation(program, &typed, &mut diags);
     calls::check_lost_changes(program, &typed, &mut diags);
     calls::check_async_changes(program, &typed, &mut diags);
+    calls::check_shared_changes(program, &typed, &mut diags);
     for item in &program.items {
         let (owner, fns) = match item {
             crate::ast::TopItem::Func(f) => (None, std::slice::from_ref(f)),

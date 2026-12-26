@@ -1,0 +1,28 @@
+t = 0
+xs = [0]
+def tick() -> int:
+    global t
+    t += 1
+    xs.append(t)
+    return t
+def two(a: int, b: int) -> int:
+    return a * 100 + b
+def lst(a: list[int], b: int) -> int:
+    return len(a) * 100 + b
+class K:
+    def m(self, a: int, b: int) -> int:
+        return a * 100 + b
+print(t, tick())
+print(t + tick())
+print([t, tick()], (t, tick()))
+print(f"{t} {tick()} {t}")
+print(two(t, tick()))
+print(two(b=tick(), a=t))
+print(K().m(t, tick()))
+print(t < tick(), t == tick())
+print(max(t, tick()), str(t) + str(tick()))
+print({t: tick()})
+print(t if tick() > 3 else -1)
+print(len(xs) + tick() + len(xs))
+print(t * 2 - tick())
+print(xs[t] + tick())

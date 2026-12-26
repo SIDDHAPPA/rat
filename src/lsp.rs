@@ -733,7 +733,7 @@ fn find_in_stmt(stmt: &Stmt, offset: usize) -> Option<&Expr> {
         StmtKind::Return(None)
         | StmtKind::Break
         | StmtKind::Continue
-        | StmtKind::Pass => None,
+        | StmtKind::Pass | StmtKind::Global(_) | StmtKind::Nonlocal(_) => None,
     }
 }
 

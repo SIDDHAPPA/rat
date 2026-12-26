@@ -65,13 +65,15 @@ fn is_docstring(s: &Stmt) -> bool {
 
 pub struct Found {
     pub constants: HashMap<String, Constant>,
+    /// Variables that would be constants if functions didn't change them.
+    pub initial: HashSet<String>,
     /// Why other top-level variables aren't constants.
     pub not_constant: HashMap<String, String>,
 }
 
 /// Finds the constants of a program.
 pub fn find(program: &Program) -> Found {
-    let mut found = Found { constants: HashMap::new(), not_constant: HashMap::new() };
+    let mut found = Found { constants: HashMap::new(), initial: HashSet::new(), not_constant: HashMap::new() };
     let mut assigned: HashMap<String, usize> = HashMap::new();
     for s in top_stmts(program) {
         count_assigned(s, &mut assigned);
@@ -83,6 +85,7 @@ pub fn find(program: &Program) -> Found {
     let changed: HashSet<&str> = top_stmts(program)
         .flat_map(|s| changes.changed_roots(std::slice::from_ref(s)))
         .collect();
+    let changed_in_functions = changed_in_functions(program, &changes);
     let mut values = Values::new(program);
     // A constant can use the ones before it.
     for s in top_stmts(program) {
@@ -98,6 +101,9 @@ pub fn find(program: &Program) -> Found {
             "it is changed after it is made"
         } else if values.known.contains(name) || !values.is_constant(value) {
             "its value isn't a constant"
+        } else if changed_in_functions.contains(name) {
+            found.initial.insert(name.clone());
+            "a function changes it"
         } else {
             values.known.insert(name.clone());
             let c = Constant { ann: ann.clone(), value: value.clone(), span: s.span };
@@ -115,12 +121,54 @@ pub fn find(program: &Program) -> Found {
     found
 }
 
+/// The parameters and other variables of a function, without those it declares `global`.
+pub fn local_names(f: &FnDef) -> HashSet<String> {
+    let mut names: HashSet<String> = f.params.iter().map(|p| p.name.clone()).collect();
+    for s in &f.body {
+        assigned_names(s, &mut |n| {
+            names.insert(n.to_string());
+        });
+    }
+    for (n, _) in global_names(&f.body) {
+        names.remove(&n);
+    }
+    names
+}
+
+pub fn functions(program: &Program) -> impl Iterator<Item = &FnDef> {
+    program.items.iter().flat_map(|i| match i {
+        TopItem::Func(f) => std::slice::from_ref(f),
+        TopItem::Class(c) => &c.methods,
+        TopItem::Enum(e) => &e.methods,
+        _ => &[],
+    })
+}
+
+/// The variables of the top level that functions give new values or change in place.
+fn changed_in_functions(program: &Program, changes: &Changes) -> HashSet<String> {
+    let mut out = HashSet::new();
+    for f in functions(program) {
+        let local = local_names(f);
+        for s in &f.body {
+            assigned_names(s, &mut |n| {
+                if !local.contains(n) {
+                    out.insert(n.to_string());
+                }
+            });
+        }
+        let changed = changes.changed_roots(&f.body).into_iter();
+        out.extend(changed.filter(|n| !local.contains(*n)).map(|n| n.to_string()));
+    }
+    out
+}
+
 /// Does the program have top-level code other than constants and docstrings?
 pub fn has_script(program: &Program) -> bool {
     let found = find(program);
     let is_script = |s: &Stmt| match &s.kind {
         StmtKind::Assign { target, .. } => {
-            !matches!(&target.kind, ExprKind::Name(n) if found.constants.contains_key(n))
+            let is_value = |n| found.constants.contains_key(n) || found.initial.contains(n);
+            !matches!(&target.kind, ExprKind::Name(n) if is_value(n))
         }
         _ => !is_docstring(s),
     };
@@ -143,7 +191,7 @@ pub fn check_modules(program: &Program) -> Result<(), Vec<Diagnostic>> {
             _ => None,
         };
         let help = match name {
-            Some(n) if found.constants.contains_key(n) => continue,
+            Some(n) if found.constants.contains_key(n) || found.initial.contains(n) => continue,
             Some(n) => {
                 let reason = found.not_constant.get(n).map_or("", |r| r.as_str());
                 format!("`{}` isn't a constant: {}", unmangle_display(n), reason)

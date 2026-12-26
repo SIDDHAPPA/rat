@@ -231,7 +231,7 @@ fn own_exprs(s: &Stmt) -> Vec<&Expr> {
         }
         StmtKind::Assert { cond, msg } => std::iter::once(cond).chain(msg).collect(),
         StmtKind::Delete(targets) => targets.iter().collect(),
-        StmtKind::Try { .. } | StmtKind::Break | StmtKind::Continue | StmtKind::Pass => Vec::new(),
+        StmtKind::Try { .. } | StmtKind::Break | StmtKind::Continue | StmtKind::Pass | StmtKind::Global(_) | StmtKind::Nonlocal(_) => Vec::new(),
     }
 }
 
@@ -576,7 +576,7 @@ impl<'a> Finder<'_, 'a> {
                     && f.body.iter().all(|s| match &s.kind {
                         StmtKind::Assign { target, value, .. } => field_path(target).is_some() && is_plain(value),
                         StmtKind::Expr(e) => matches!(e.kind, ExprKind::Str(_)),
-                        StmtKind::Pass => true,
+                        StmtKind::Pass | StmtKind::Global(_) | StmtKind::Nonlocal(_) => true,
                         _ => false,
                     })
             }
@@ -587,7 +587,7 @@ impl<'a> Finder<'_, 'a> {
     /// Can `s` surely not raise an exception?
     fn is_safe_stmt(&self, s: &Stmt) -> bool {
         match &s.kind {
-            StmtKind::Pass => true,
+            StmtKind::Pass | StmtKind::Global(_) | StmtKind::Nonlocal(_) => true,
             StmtKind::Assign { target, value, .. } => field_path(target).is_some() && self.is_safe(value),
             StmtKind::Expr(e) => match &e.kind {
                 ExprKind::Str(_) => true,
@@ -620,7 +620,7 @@ impl<'a> Finder<'_, 'a> {
         for s in stmts {
             match &s.kind {
                 StmtKind::Assign { target, value, .. } if field_path(target).is_some() && self.is_safe(value) => {}
-                StmtKind::Pass => {}
+                StmtKind::Pass | StmtKind::Global(_) | StmtKind::Nonlocal(_) => {}
                 StmtKind::Return(e) => return e.as_ref().is_none_or(|e| self.is_safe(e)),
                 _ => return false,
             }

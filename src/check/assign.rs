@@ -285,7 +285,7 @@ fn check_stmt(
             flow.reachable = false;
             flow
         }
-        StmtKind::Pass => flow,
+        StmtKind::Pass | StmtKind::Global(_) | StmtKind::Nonlocal(_) => flow,
         StmtKind::If { branches, else_body } => {
             // Special case: `if __name__ == "__main__":` is always true.
             if branches.len() == 1 && else_body.is_none() && is_name_main_guard(&branches[0].0) {
@@ -558,7 +558,8 @@ fn check_name(
     maybe: &Maybe,
     diags: &mut Vec<Diagnostic>,
 ) {
-    if assigned.contains(name) {
+    // Functions can set a shared variable too.
+    if assigned.contains(name) || crate::scope::is_global(name) {
         return;
     }
     if let Some(place) = maybe.get(name) {

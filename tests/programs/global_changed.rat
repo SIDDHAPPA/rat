@@ -15,7 +15,7 @@ def push(xs: list[int]):
     xs.append(3)
 
 
-def bad():
+def change():
     NUMS.append(3)
     NUMS[0] = 5
     del NUMS[0]
@@ -24,9 +24,11 @@ def bad():
     push(NUMS)
     TABLE["a"].append(2)
     NUMS.sort(key=lambda x: -x)
-    for r in ROWS:
-        r.append(1)
+    for i in range(len(ROWS)):
+        ROWS[i].append(1)
     f = lambda (x: int): NUMS.pop() + x
+    print(f(1))
 
 
-bad()
+change()
+print(NUMS, BOX.xs, TABLE, ROWS)

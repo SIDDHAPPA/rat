@@ -1,0 +1,95 @@
+xs = [3, 1, 2]
+grid = [[0] * 3 for _ in range(3)]
+seen = {1, 2}
+other = {2, 3}
+words = {"a": [1]}
+pair = (1, "x")
+n = 2
+
+class Node:
+    v: int
+    kids: list[Node]
+    def __init__(self, v: int, kids: list[Node]) -> None:
+        self.v = v
+        self.kids = kids
+
+root = Node(1, [])
+
+class Color(Enum):
+    RED = 1
+    BLUE = 2
+
+color = Color.RED
+
+def use_all() -> None:
+    global seen, n, color, pair
+    xs[len(xs) - 1] = xs[0] + len(xs)
+    xs.sort()
+    grid[n][n - 1] += len(xs)
+    grid[0][0], grid[1][1] = grid[1][1] + 7, 9
+    seen ^= other
+    seen |= {len(seen) + 10}
+    seen.discard(1)
+    words["a"].append(len(words))
+    words["b"] = words["a"][:]
+    words["b"].append(n)
+    root.kids.append(Node(root.v + 1, []))
+    root.kids[0].v += root.v
+    color = Color.BLUE
+    pair = (pair[0] + 1, pair[1] + "y")
+    n **= 3
+
+use_all()
+print(xs, grid, sorted(seen), words, root.kids[0].v, color == Color.BLUE, pair, n)
+for i in range(3):
+    grid[i][0] = 5
+print(grid, sum(sum(r) for r in grid))
+tmp = xs
+last = xs.pop()
+print(last, xs, [x * n for x in xs], {x: n for x in xs})
+def nested_calls() -> int:
+    return max(xs) + min(xs) + len([x for x in xs if x in seen or x == n])
+print(nested_calls())
+def outer(k: int) -> int:
+    global n
+    n += 1
+    if k == 0:
+        return n
+    return outer(k - 1) + n
+print(outer(5), n)
+def swap(a: list[int], b: list[int]) -> None:
+    a.append(b[0])
+swap(xs, words["b"])
+print(xs)
+with_err = 0
+def fails() -> int:
+    global with_err
+    with_err += 1
+    return xs[99]
+try:
+    with_err = fails()
+except IndexError:
+    print("index", with_err)
+for n in range(3):
+    pass
+def getn() -> int:
+    return n
+print(getn(), n)
+msg = f"{n}:{getn()}:{xs}"
+print(msg)
+match pair:
+    case (a, b):
+        print(a, b)
+def show_a() -> None:
+    print(a, b, msg)
+show_a()
+key = lambda v: v * n
+print(sorted(xs, key=key), n)
+def make() -> int:
+    s = 0
+    for x in xs:
+        s += x
+        if len(xs) < 6:
+            xs.append(1)
+    return s
+print(make(), xs)

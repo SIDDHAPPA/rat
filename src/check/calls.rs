@@ -2,10 +2,11 @@
 
 use crate::ast::*;
 use crate::check::builtins::is_mutating_builtin_method;
-use crate::check::{is_read_only_method, CallInfo, CallKind, ParamMode, Typed};
+use crate::check::{is_read_only_method, CallInfo, CallKind, ParamMode, Typed, GLOBALS_ID};
 use crate::diagnostics::{Diagnostic, Span};
 use crate::parser::CHAIN_NAME;
 use crate::constants::{constant_of_fn, constant_read};
+use crate::scope::is_global;
 use crate::types::{unmangle_display, Type};
 use std::collections::{HashMap, HashSet};
 
@@ -467,7 +468,7 @@ impl LostChanges<'_, '_> {
             StmtKind::Return(None)
             | StmtKind::Break
             | StmtKind::Continue
-            | StmtKind::Pass => {}
+            | StmtKind::Pass | StmtKind::Global(_) | StmtKind::Nonlocal(_) => {}
         }
     }
 }
@@ -663,13 +664,13 @@ pub fn check_async_changes(program: &Program, typed: &Typed, diags: &mut Vec<Dia
     }
 }
 
-/// Functions that might (directly or not) call themselves, so need a stack check on entry.
-pub fn find_recursive(program: &Program, typed: &Typed) -> HashSet<String> {
-    // Calls through a `Callable` could reach any function used as a value or any lambda body.
-    const DYNAMIC: &str = "<callable>";
-    // Printing, comparing or measuring an object can call any of its special methods.
-    const SHOW: &str = "<str>";
+/// Calls through a `Callable` could reach any function used as a value or any lambda body.
+const DYNAMIC: &str = "<callable>";
+/// Printing, comparing or measuring an object can call any of its special methods.
+const SHOW: &str = "<str>";
 
+/// The functions that each function may call.
+fn call_graph(program: &Program, typed: &Typed) -> HashMap<String, HashSet<String>> {
     fn targets(e: &Expr, typed: &Typed, out: &mut HashSet<String>) {
         if let Some(f) = typed.fn_values.get(&e.id) {
             out.insert(f.clone());
@@ -761,7 +762,89 @@ pub fn find_recursive(program: &Program, typed: &Typed) -> HashSet<String> {
             .filter(|k| k.rsplit("::").next().is_some_and(is_read_only_method))
             .collect(),
     );
+    edges
+}
 
+/// Reports calls that change a shared variable while the function called uses it by its name.
+pub fn check_shared_changes(program: &Program, typed: &Typed, diags: &mut Vec<Diagnostic>) {
+    if !typed.locals.contains_key(&GLOBALS_ID) {
+        return;
+    }
+    let fns = bodies(program, typed);
+    let edges = call_graph(program, typed);
+    let uses = |f: &FnDef, name: &str| {
+        let mut found = false;
+        walk_stmts(&f.body, &mut |e| found |= matches!(&e.kind, ExprKind::Name(n) if n == name));
+        found
+    };
+    let reaches_use = |start: &str, name: &str| {
+        let mut seen: HashSet<&str> = HashSet::from([start]);
+        let mut todo = vec![start];
+        while let Some(k) = todo.pop() {
+            if fns.iter().any(|(key, f)| key == k && uses(f, name)) {
+                return true;
+            }
+            for n in edges.get(k).into_iter().flatten() {
+                if n != DYNAMIC && n != SHOW && seen.insert(n) {
+                    todo.push(n);
+                }
+            }
+        }
+        false
+    };
+    let mut visit = |e: &Expr| {
+        let ExprKind::Call { callee, args } = &e.kind else {
+            return;
+        };
+        let Some(info) = typed.call_info.get(&e.id) else {
+            return;
+        };
+        let key = match &info.kind {
+            CallKind::UserFn(f) => f.clone(),
+            CallKind::ClassInit(c) => format!("{}::__init__", c),
+            CallKind::ClassMethod { class_name: c, method: m } | CallKind::EnumMethod { enum_name: c, method: m } => {
+                format!("{}::{}", c, m)
+            }
+            _ => return,
+        };
+        let Some(sig) = typed.func_sigs.get(&key) else {
+            return;
+        };
+        let given = sig.param_modes.iter().zip(&info.arg_map);
+        let mut changed: Vec<&Expr> = given
+            .filter(|(mode, _)| **mode == ParamMode::BorrowMut)
+            .filter_map(|(_, ai)| ai.map(|ai| &args[ai].value))
+            .collect();
+        if let (ExprKind::Attr { value, .. }, true) = (&callee.kind, sig.self_mut) {
+            changed.push(value);
+        }
+        for name in changed.into_iter().filter_map(|e| typed.place_root(e)).filter(|n| is_global(n)) {
+            if reaches_use(&key, name) {
+                let shown = key.replace("::", ".");
+                diags.push(
+                    Diagnostic::new(
+                        format!("`{}` changes `{}` here, and also uses the top-level variable `{}` itself", shown, name, name),
+                        e.span,
+                    )
+                    .with_help("use either the parameter or the top-level variable, not both"),
+                );
+            }
+        }
+    };
+    for (_, f) in &fns {
+        walk_stmts(&f.body, &mut visit);
+    }
+    for item in &program.items {
+        if let TopItem::Stmt(s) = item {
+            walk_stmts(std::slice::from_ref(s), &mut visit);
+        }
+    }
+}
+
+/// Functions that might (directly or not) call themselves, so need a stack check on entry.
+pub fn find_recursive(program: &Program, typed: &Typed) -> HashSet<String> {
+    let fns = bodies(program, typed);
+    let edges = call_graph(program, typed);
     let reaches_itself = |start: &str| {
         let mut seen: HashSet<&str> = HashSet::new();
         let mut todo = vec![start];

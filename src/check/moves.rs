@@ -351,7 +351,7 @@ fn liveness_stmt(
     stmt_live_after: &mut HashMap<NodeId, HashSet<String>>,
 ) -> HashSet<String> {
     match &stmt.kind {
-        StmtKind::Pass => live_after.clone(),
+        StmtKind::Pass | StmtKind::Global(_) | StmtKind::Nonlocal(_) => live_after.clone(),
         StmtKind::Break => break_live.clone(),
         StmtKind::Continue => continue_live.clone(),
         StmtKind::Return(opt) => {
@@ -601,8 +601,12 @@ fn mark_block(
                     let mut counts: HashMap<String, usize> = HashMap::new();
                     count_reads_expr(iter, &mut counts);
                     let empty_mut = HashSet::new();
+                    let mut live = live_after.clone();
+                    for s in body {
+                        collect_all_vars_in_stmt(s, &mut live);
+                    }
                     try_mark_owned_expr(
-                        iter, candidates, live_after, &counts, &empty_mut, typed, moved,
+                        iter, candidates, &live, &counts, &empty_mut, typed, moved,
                     );
                 }
                 mark_block(body, candidates, stmt_live_after, typed, moved);
@@ -610,7 +614,7 @@ fn mark_block(
             StmtKind::Try { .. }
             | StmtKind::With { .. }
             | StmtKind::Delete(_)
-            | StmtKind::Pass
+            | StmtKind::Pass | StmtKind::Global(_) | StmtKind::Nonlocal(_)
             | StmtKind::Break
             | StmtKind::Continue
             | StmtKind::Return(None)

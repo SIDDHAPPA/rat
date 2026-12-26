@@ -1,0 +1,13 @@
+E name 'value' is not defined
+3
+4
+ab ['a', 'b']
+['a', 'b', 'c', 'd', 'c', 'd']
+['a', 'b', 'c', 'd', 'c', 'd', 'x', 'x7']
+['a', 'b', 'c', 'd', 'c', 'd', 'x', 'x7', 'a!', 'b!']
+b
+s 1
+s 2
+s 3
+6
+abab

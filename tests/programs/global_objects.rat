@@ -1,0 +1,86 @@
+class Stack:
+    items: list[int]
+    top: int | None
+    def __init__(self) -> None:
+        self.items = []
+        self.top = None
+    def push(self, x: int) -> None:
+        self.items.append(x)
+        self.top = x
+    def pop(self) -> int:
+        return self.items.pop()
+    def size(self) -> int:
+        return len(self.items)
+s = Stack()
+stacks: dict[str, Stack] = {}
+def get(name: str) -> Stack:
+    if name not in stacks:
+        stacks[name] = Stack()
+    return stacks[name]
+def push_all(n: int) -> None:
+    for i in range(n):
+        s.push(i + s.size())
+def deep() -> int:
+    stacks["a"].items[0] = s.pop() + s.pop()
+    stacks["a"].items.append(s.size())
+    s.items, k = s.items[1:], 5
+    return stacks["a"].pop() + k
+push_all(5)
+print(s.items, s.top)
+get("a").size()
+stacks["a"].push(4)
+print(deep(), s.items, stacks["a"].items)
+if s.top is not None:
+    print(s.top + 1)
+    s.push(3)
+def top() -> int:
+    if s.top is not None:
+        return s.top
+    return -1
+print(top())
+def clear() -> None:
+    global s
+    s = Stack()
+clear()
+print(top(), s.size())
+def scope_test() -> int:
+    s = 5
+    return s
+print(scope_test(), s.size())
+d: dict[str, list[int]] = {"x": []}
+def addd(k: str, v: int) -> None:
+    if k not in d:
+        d[k] = []
+    d[k].append(v)
+    d[k].append(v * 2)
+    for q in d[k][:]:
+        d["x"].append(q)
+addd("y", 2)
+addd("x", 1)
+print(d)
+t = 0
+def tick() -> int:
+    global t
+    t += 1
+    return t
+v = [tick() for _ in range(3)]
+print(v, t, tick() * 10 + tick())
+w = [tick(), t, tick()]
+print(w)
+big = [i for i in range(5)]
+def rm() -> None:
+    while big:
+        big.pop()
+        if len(big) == 2:
+            break
+    del big[0]
+rm()
+print(big)
+import_done = False
+def once() -> str:
+    global import_done
+    if import_done:
+        return "again"
+    import_done = True
+    return "first"
+print(once(), once())

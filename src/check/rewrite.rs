@@ -93,7 +93,7 @@ fn stmt(s: &mut Stmt, typed: &Typed) {
             msg.iter_mut().for_each(|m| expr(m, typed));
         }
         StmtKind::Delete(targets) => targets.iter_mut().for_each(|t| expr(t, typed)),
-        StmtKind::Break | StmtKind::Continue | StmtKind::Pass => {}
+        StmtKind::Break | StmtKind::Continue | StmtKind::Pass | StmtKind::Global(_) | StmtKind::Nonlocal(_) => {}
     }
 }
 

@@ -5,7 +5,7 @@
 //! wherever `foo` means the function. No later pass has to know that they shared a name.
 
 use crate::ast::*;
-use crate::constants::assigned_names;
+use crate::constants::{assigned_names, local_names};
 use crate::diagnostics::Diagnostic;
 use crate::scope::{function_name, original_names};
 use std::collections::{HashMap, HashSet};
@@ -86,7 +86,7 @@ fn rename_uses(items: &mut [TopItem], clashes: &[String]) -> Vec<Diagnostic> {
         let (uses, end) = (walk.uses, walk.now);
         let seen = meanings_in_functions(items, clashes, uses);
         for_each_function(items, &mut |key, f| {
-            if locals(f).contains(name) {
+            if local_names(f).contains(name) {
                 return;
             }
             let meaning = match seen.get(&key) {
@@ -125,7 +125,7 @@ fn clashes(program: &mut Program) -> Vec<String> {
         }
     }
     let mut in_functions = HashSet::new();
-    for_each_function(&mut program.items, &mut |_, f| in_functions.extend(locals(f)));
+    for_each_function(&mut program.items, &mut |_, f| in_functions.extend(local_names(f)));
     // `rat test` shows these names.
     in_functions.retain(|n| !n.starts_with("test_"));
     variables.extend(in_functions);
@@ -141,16 +141,6 @@ fn clashes(program: &mut Program) -> Vec<String> {
         }
     }
     out
-}
-
-fn locals(f: &FnDef) -> HashSet<String> {
-    let mut names: HashSet<String> = f.params.iter().map(|p| p.name.clone()).collect();
-    for s in &f.body {
-        assigned_names(s, &mut |n| {
-            names.insert(n.to_string());
-        });
-    }
-    names
 }
 
 /// How `meanings_in_functions` names a method.
@@ -199,7 +189,7 @@ fn meanings_in_functions(
         }
     }
     for_each_function(items, &mut |key, f| {
-        let local = locals(f);
+        let local = local_names(f);
         let used = calls.entry(key).or_default();
         walk_stmts(&f.body, &mut |e| match &e.kind {
             ExprKind::Name(n) if !local.contains(n) => used.push(original_names(n)),
@@ -436,7 +426,7 @@ impl<'a> Walk<'a> {
                 self.at_continue |= self.now;
                 self.now = 0;
             }
-            StmtKind::Pass => {}
+            StmtKind::Pass | StmtKind::Global(_) | StmtKind::Nonlocal(_) => {}
         }
     }
 

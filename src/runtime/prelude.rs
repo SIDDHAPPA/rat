@@ -78,7 +78,7 @@ impl<R, F: std::future::Future<Output = RatFlow<R>>> std::future::Future for Rat
 fn rat_builtin_exc_parent(kind: &str) -> Option<&'static str> {
     match kind {
         "ArithmeticError" | "LookupError" | "ValueError" | "TypeError" | "RuntimeError"
-        | "AssertionError" | "NotImplementedError" | "OSError" | "EOFError" => Some("Exception"),
+        | "AssertionError" | "NameError" | "NotImplementedError" | "OSError" | "EOFError" => Some("Exception"),
         "IOError" | "FileNotFoundError" => Some("OSError"),
         "RecursionError" => Some("RuntimeError"),
         "ZeroDivisionError" | "OverflowError" => Some("ArithmeticError"),
@@ -2590,6 +2590,105 @@ fn rat_gather_loop<R: Send + 'static>(tasks: Vec<RatTask<R>>) -> Vec<R> {
         rat_idle();
     }
     results.into_iter().map(|o| o.unwrap()).collect()
+}
+
+/// A top-level variable that functions use. Reading it gives a snapshot, which stays the same
+/// when the variable changes.
+struct RatGlobal<T> {
+    name: &'static str,
+    state: std::sync::Mutex<RatGlobalState<T>>,
+    given_back: std::sync::Condvar,
+}
+
+enum RatGlobalState<T> {
+    Unset,
+    Set(std::sync::Arc<T>),
+    /// A thread is changing it.
+    Taken(std::thread::ThreadId),
+}
+
+struct RatGlobalMut<'a, T: Clone + Default> {
+    global: &'a RatGlobal<T>,
+    /// Is only None while it is dropped.
+    value: Option<std::sync::Arc<T>>,
+}
+
+impl<T: Clone + Default> RatGlobal<T> {
+    const fn new(name: &'static str) -> Self {
+        RatGlobal {
+            name,
+            state: std::sync::Mutex::new(RatGlobalState::Unset),
+            given_back: std::sync::Condvar::new(),
+        }
+    }
+
+    /// Waits while another thread is changing the variable.
+    fn lock(&self) -> std::sync::MutexGuard<'_, RatGlobalState<T>> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        while let RatGlobalState::Taken(id) = &*state {
+            if *id == std::thread::current().id() {
+                drop(state);
+                rat_raise("RuntimeError", format!("`{}` is used while a call that changes it is running", self.name));
+            }
+            state = self.given_back.wait(state).unwrap_or_else(|e| e.into_inner());
+        }
+        state
+    }
+
+    fn get(&self) -> std::sync::Arc<T> {
+        let state = self.lock();
+        if let RatGlobalState::Set(v) = &*state {
+            return v.clone();
+        }
+        drop(state);
+        rat_raise("NameError", format!("name '{}' is not defined", self.name))
+    }
+
+    fn take(&self, is_new: bool) -> RatGlobalMut<'_, T> {
+        let mut state = self.lock();
+        let taken = RatGlobalState::Taken(std::thread::current().id());
+        match std::mem::replace(&mut *state, taken) {
+            RatGlobalState::Set(v) => RatGlobalMut { global: self, value: Some(v) },
+            _ if is_new => RatGlobalMut { global: self, value: Some(Default::default()) },
+            _ => {
+                *state = RatGlobalState::Unset;
+                drop(state);
+                rat_raise("NameError", format!("name '{}' is not defined", self.name))
+            }
+        }
+    }
+
+    /// For changing the value it has.
+    fn change(&self) -> RatGlobalMut<'_, T> {
+        self.take(false)
+    }
+
+    /// For giving it a new value.
+    fn slot(&self) -> RatGlobalMut<'_, T> {
+        self.take(true)
+    }
+}
+
+impl<T: Clone + Default> std::ops::Deref for RatGlobalMut<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        self.value.as_ref().unwrap()
+    }
+}
+
+impl<T: Clone + Default> std::ops::DerefMut for RatGlobalMut<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        std::sync::Arc::make_mut(self.value.as_mut().unwrap())
+    }
+}
+
+impl<T: Clone + Default> Drop for RatGlobalMut<'_, T> {
+    fn drop(&mut self) {
+        if let Some(v) = self.value.take() {
+            *self.global.state.lock().unwrap_or_else(|e| e.into_inner()) = RatGlobalState::Set(v);
+            self.global.given_back.notify_all();
+        }
+    }
 }
 
 struct RatMutexInner<T> {

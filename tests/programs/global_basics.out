@@ -1,0 +1,11 @@
+6 ['ann', 'bob', 'cy'] {'ann': 3, 'bob': 9, 'cy': 4} bob
+7 ANN ['ANN', 'bob', 'cy']
+101 4
+0 [] {'ann': 3, 'bob': 9, 'cy': 4} None
+['ANN', 'bob', 'cy', 'top'] 9
+1.5
+6.0
+4
+['5']
+[('ann', 3), ('cy', 4), ('bob', 9)]
+{'ann': 3, 'cy': 4}

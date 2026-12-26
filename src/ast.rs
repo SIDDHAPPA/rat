@@ -264,6 +264,9 @@ pub enum StmtKind {
     Break,
     Continue,
     Pass,
+    /// `global x, y`
+    Global(Vec<(String, Span)>),
+    Nonlocal(Vec<(String, Span)>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -514,7 +517,7 @@ impl Stmt {
             StmtKind::With { ctx_expr, .. } => vec![ctx_expr],
             StmtKind::Assert { cond, msg } => std::iter::once(cond).chain(msg).collect(),
             StmtKind::Delete(targets) => targets.iter_mut().collect(),
-            StmtKind::Try { .. } | StmtKind::Break | StmtKind::Continue | StmtKind::Pass => Vec::new(),
+            StmtKind::Try { .. } | StmtKind::Break | StmtKind::Continue | StmtKind::Pass | StmtKind::Global(_) | StmtKind::Nonlocal(_) => Vec::new(),
         }
     }
 }
@@ -649,6 +652,18 @@ impl Expr {
     }
 }
 
+/// The names in every `global` statement of a function.
+pub fn global_names(stmts: &[Stmt]) -> Vec<(String, Span)> {
+    let mut out = Vec::new();
+    for s in stmts {
+        if let StmtKind::Global(names) = &s.kind {
+            out.extend(names.iter().cloned());
+        }
+        s.blocks().into_iter().for_each(|b| out.extend(global_names(b)));
+    }
+    out
+}
+
 /// Gives variables other names. Names inside lambdas and comprehensions that hide them stay.
 pub fn rename_vars(stmts: &mut [Stmt], names: &HashMap<String, String>) {
     fn expr(e: &mut Expr, names: &HashMap<String, String>) {
@@ -682,6 +697,7 @@ pub fn rename_vars(stmts: &mut [Stmt], names: &HashMap<String, String>) {
                 }
             }
             StmtKind::Match { arms, .. } => arms.iter_mut().for_each(|a| rename_pattern(&mut a.pattern, names)),
+            StmtKind::Global(vars) | StmtKind::Nonlocal(vars) => vars.iter_mut().for_each(|(n, _)| rename(n, names)),
             _ => {}
         }
         s.blocks_mut().into_iter().for_each(|b| rename_vars(b, names));
@@ -774,7 +790,7 @@ pub fn walk_stmts<'a>(stmts: &'a [Stmt], f: &mut dyn FnMut(&'a Expr)) {
                     t.walk(f);
                 }
             }
-            StmtKind::Break | StmtKind::Continue | StmtKind::Pass => {}
+            StmtKind::Break | StmtKind::Continue | StmtKind::Pass | StmtKind::Global(_) | StmtKind::Nonlocal(_) => {}
         }
     }
 }

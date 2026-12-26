@@ -1,0 +1,55 @@
+def before() -> int:
+    return value
+
+def setit() -> None:
+    global value
+    value = 3
+
+try:
+    print(before())
+except NameError as e:
+    print("E", e)
+setit()
+print(before())
+value += 1
+print(before())
+log: list[str] = []
+def note(s: str) -> str:
+    log.append(s)
+    return s
+print(note("a") + note("b"), log)
+log.extend([note("c"), note("d")])
+print(log)
+log.append(note("x") + str(len(log)))
+print(log)
+for s in log:
+    if len(log) < 10:
+        note(s + "!")
+print(log)
+def early() -> str:
+    for s in log:
+        if s == "b":
+            return s
+    return "?"
+print(early())
+state = 0
+def step() -> bool:
+    global state
+    state += 1
+    return state < 4
+while step():
+    print("s", state)
+opt: int | None = None
+def setopt() -> None:
+    global opt
+    opt = 5
+setopt()
+if opt is not None:
+    print(opt + 1)
+text = "a"
+def grow() -> None:
+    global text
+    text += "b"
+    text = text * 2
+grow()
+print(text)

@@ -1,0 +1,9 @@
+def f() -> int:
+    xs = [1, 2]
+    s = 0
+    for x in xs:
+        s += x
+        if len(xs) < 5:
+            xs.append(1)
+    return s
+print(f())

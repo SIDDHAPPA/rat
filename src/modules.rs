@@ -368,6 +368,17 @@ fn load_module(
         }
     }
 
+    // A variable that only functions set, after `global x`.
+    let methods = own_items.iter().flat_map(|i| match i {
+        TopItem::Func(f) => std::slice::from_ref(f),
+        TopItem::Class(c) => &c.methods,
+        TopItem::Enum(e) => &e.methods,
+        _ => &[],
+    });
+    for (n, _) in methods.flat_map(|f| global_names(&f.body)) {
+        own_names.entry(n.clone()).or_insert_with(|| format!("{}__{}", prefix, n));
+    }
+
     // Rename top-level definitions and internal references inside the module.
     for item in &mut own_items {
         match item {
@@ -543,8 +554,42 @@ fn rewrite_fn(
     for s in &f.body {
         collect_assigned_names_stmt(s, &mut shadowed);
     }
+    let globals = global_names(&f.body);
+    for (n, _) in &globals {
+        shadowed.remove(n);
+    }
+    let renamed: HashMap<String, String> = globals
+        .iter()
+        .filter_map(|(n, _)| Some((n.clone(), own.get(n)?.clone())))
+        .collect();
+    if !renamed.is_empty() {
+        rename_vars(&mut f.body, &renamed);
+    }
+    let mut known = shadowed.clone();
+    known.extend(renamed.into_values());
+    known.extend(globals.into_iter().map(|(n, _)| n));
+    for s in &f.body {
+        crate::constants::assigned_names(s, &mut |n| {
+            known.insert(n.to_string());
+        });
+    }
     for s in &mut f.body {
         rewrite_stmt(s, &shadowed, own, from, aliases);
+    }
+    // `module.x = 1` sets a variable of that module, not one of this function.
+    let mut assigned = HashSet::new();
+    for s in &f.body {
+        crate::constants::assigned_names(s, &mut |n| {
+            assigned.insert(n.to_string());
+        });
+    }
+    let mut outside: Vec<String> = assigned.difference(&known).cloned().collect();
+    if !outside.is_empty() {
+        outside.sort();
+        let names = outside.into_iter().map(|n| (n, f.span)).collect();
+        // It makes no code, so nothing looks for its id.
+        let id = NodeId(u32::MAX - 2);
+        f.body.insert(0, Stmt { id, kind: StmtKind::Global(names), span: f.span });
     }
 }
 

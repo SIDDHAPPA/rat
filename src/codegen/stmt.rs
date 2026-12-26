@@ -4,6 +4,7 @@ use crate::check::{AttrKind, CallKind, ParamMode};
 use crate::codegen::expr::{literal_index, tuple_position};
 use crate::codegen::giving::{Guard, Guarded, How, Waiting};
 use crate::codegen::{Codegen, FnCtx, Frame};
+use crate::scope::is_global;
 use crate::types::{escape_rust_ident, escape_rust_type_name, Type};
 
 impl<'a> Codegen<'a> {
@@ -282,7 +283,7 @@ impl<'a> Codegen<'a> {
             }
         }
         match &stmt.kind {
-            StmtKind::Pass => {}
+            StmtKind::Pass | StmtKind::Global(_) | StmtKind::Nonlocal(_) => {}
             StmtKind::Break => self.emit_break(),
             StmtKind::Continue => self.emit_continue(),
             StmtKind::Expr(e) => {
@@ -651,7 +652,8 @@ impl<'a> Codegen<'a> {
         let path = field_path(target)?;
         let can_change = match &target.kind {
             ExprKind::Name(n) => {
-                matches!(ctx.param_modes.get(n), None | Some(ParamMode::Owned))
+                !is_global(n)
+                    && matches!(ctx.param_modes.get(n), None | Some(ParamMode::Owned))
                     && !self.rebound_params.contains(n)
             }
             _ => !self.gives_unboxed(target),
@@ -784,7 +786,9 @@ impl<'a> Codegen<'a> {
     /// `place = name(place, rhs)`, where `name` can raise.
     fn emit_aug_checked(&mut self, target: &Expr, name: &str, place: &str, rhs: &str) {
         let v = self.emit_checked(target.id, name, &format!("{}, {}", place, rhs));
-        self.line(&format!("{} = {};", place, v));
+        let new = self.fresh_tmp();
+        self.line(&format!("let {} = {};", new, v));
+        self.line(&format!("{} = {};", place, new));
     }
 
     fn emit_aug_assign(&mut self, target: &Expr, op: AugOp, value: &Expr, ctx: &FnCtx) {
@@ -807,7 +811,8 @@ impl<'a> Codegen<'a> {
         let is_list = matches!(tgt_ty, Type::List(_));
         // `self.n += self.f()` adds to what `self.n` was before the call.
         let in_place = tgt_ty.changes_in_place(op);
-        let old = (!in_place && !matches!(target.kind, ExprKind::Name(_)) && !self.is_repeatable(value))
+        let is_local = matches!(&target.kind, ExprKind::Name(n) if !is_global(n));
+        let old = (!in_place && !is_local && !self.is_repeatable(value))
             .then(|| self.fresh_tmp());
         let rhs = if is_list && !matches!(val_ty, Type::List(_)) {
             format!("{}.collect::<Vec<_>>()", self.emit_items(value, ctx))
@@ -859,7 +864,8 @@ impl<'a> Codegen<'a> {
             }
             AugOp::BitOr if in_place => self.line(&format!("({}).extend({});", place, rhs_tmp)),
             AugOp::BitXor if in_place => {
-                self.line(&format!("{} = &({}) ^ &{};", place, place, rhs_tmp))
+                self.line(&format!("let {} = &({}) ^ &{};", rhs_tmp, place, rhs_tmp));
+                self.line(&format!("{} = {};", place, rhs_tmp));
             }
             AugOp::BitAnd if in_place => {
                 self.line(&format!("({}).retain(|x| {}.contains(x));", place, rhs_tmp))
@@ -882,7 +888,7 @@ impl<'a> Codegen<'a> {
     ) -> String {
         match &expr.kind {
             ExprKind::Name(n) => {
-                let p = self.emit_place_name(n, ctx);
+                let p = self.emit_mut_place_name(n, ctx);
                 self.narrowed_place(expr, p, true)
             }
             ExprKind::Attr { value, name } => {

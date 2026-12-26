@@ -162,7 +162,6 @@ impl Parser {
     fn reserved_error(&self, tok: &Token) -> Option<Diagnostic> {
         let name = match tok.kind {
             TokenKind::Yield => "yield",
-            TokenKind::Global => "global",
             TokenKind::Nonlocal => "nonlocal",
             _ => return None,
         };
@@ -1954,6 +1953,17 @@ impl Parser {
                     kind: StmtKind::Continue,
                     span: tok.span,
                 })
+            }
+            TokenKind::Global => {
+                let tok = self.advance();
+                let mut names = vec![self.expect_ident("variable name")?];
+                while matches!(self.peek_kind(), TokenKind::Comma) {
+                    self.advance();
+                    names.push(self.expect_ident("variable name")?);
+                }
+                self.expect_stmt_end()?;
+                let span = names.iter().fold(tok.span, |s, (_, n)| s.merge(*n));
+                Ok(Stmt { id: self.fresh_id(), kind: StmtKind::Global(names), span })
             }
             TokenKind::Pass | TokenKind::Ellipsis => {
                 let tok = self.advance();

@@ -8,7 +8,7 @@
 
 use crate::ast::*;
 use crate::constants::{self, Constant};
-use crate::diagnostics::Span;
+use crate::diagnostics::{Diagnostic, Span};
 use crate::inherit::clone_expr_fresh;
 use std::collections::{HashMap, HashSet};
 
@@ -20,7 +20,26 @@ const ONE_ARG_BUILTINS: &[&str] = &[
     "list", "set", "repr",
 ];
 
-pub fn resolve_names(program: &mut Program) {
+/// Starts the name of a top-level variable that functions use. Those are shared by the whole
+/// program, while other top-level variables are like the ones of a function.
+const GLOBAL: &str = "__rat_global_";
+
+pub fn is_global(name: &str) -> bool {
+    name.starts_with(GLOBAL)
+}
+
+pub fn resolve_names(program: &mut Program) -> Result<(), Vec<Diagnostic>> {
+    let mut top_names = HashSet::new();
+    for item in &program.items {
+        if let TopItem::Stmt(s) = item {
+            constants::assigned_names(s, &mut |n| {
+                top_names.insert(n.to_string());
+            });
+        }
+    }
+    for f in constants::functions(program) {
+        top_names.extend(global_names(&f.body).into_iter().map(|(n, _)| n));
+    }
     let mut r = Renamer {
         next: 0,
         next_id: program.next_id,
@@ -29,13 +48,17 @@ pub fn resolve_names(program: &mut Program) {
         in_script: false,
         locals: HashSet::new(),
         used: Vec::new(),
+        top_names,
+        shared: HashMap::new(),
+        in_default: false,
+        diags: Vec::new(),
     };
     for item in &mut program.items {
         match item {
             TopItem::Func(f) => r.func(f),
             TopItem::Class(c) => {
                 for d in c.fields.iter_mut().filter_map(|f| f.default.as_mut()) {
-                    r.expr(d);
+                    r.default(d);
                 }
                 c.methods.iter_mut().for_each(|m| r.func(m));
             }
@@ -56,6 +79,18 @@ pub fn resolve_names(program: &mut Program) {
         program.items.push(TopItem::Func(f));
     }
     program.next_id = r.next_id;
+    if !r.shared.is_empty() {
+        for item in &mut program.items {
+            if let TopItem::Stmt(s) = item {
+                rename_vars(std::slice::from_mut(s), &r.shared);
+            }
+        }
+    }
+    if r.diags.is_empty() {
+        Ok(())
+    } else {
+        Err(r.diags)
+    }
 }
 
 /// The name of a function that shares `name` with a variable. Comprehension variables have a
@@ -73,7 +108,7 @@ pub fn original_names(text: &str) -> String {
         rest = rest[i + MARK.len()..].trim_start_matches(|c: char| c.is_ascii_digit());
     }
     out.push_str(rest);
-    crate::lift::original_names(&out)
+    crate::lift::original_names(&out).replace(GLOBAL, "")
 }
 
 struct Renamer {
@@ -88,21 +123,45 @@ struct Renamer {
     locals: HashSet<String>,
     /// Constants that need a function.
     used: Vec<String>,
+    /// Every variable of the top level.
+    top_names: HashSet<String>,
+    /// The new names of those that functions use.
+    shared: HashMap<String, String>,
+    in_default: bool,
+    diags: Vec<Diagnostic>,
 }
 
 impl Renamer {
     fn func(&mut self, f: &mut FnDef) {
         for d in f.params.iter_mut().filter_map(|p| p.default.as_mut()) {
-            self.expr(d);
+            self.default(d);
         }
-        self.locals = f.params.iter().map(|p| p.name.clone()).collect();
-        for s in &f.body {
-            constants::assigned_names(s, &mut |n| {
-                self.locals.insert(n.to_string());
-            });
+        let mut globals = HashMap::new();
+        for (n, span) in global_names(&f.body) {
+            if f.params.iter().any(|p| p.name == n) {
+                let msg = format!("`{}` is a parameter, so it can't be `global` too", n);
+                self.diags.push(Diagnostic::new(msg, span));
+            }
+            globals.insert(n.clone(), self.share(&n));
         }
+        if !globals.is_empty() {
+            rename_vars(&mut f.body, &globals);
+        }
+        self.locals = constants::local_names(f);
         self.block(&mut f.body);
         self.locals.clear();
+    }
+
+    /// The default value of a parameter or field. It can't use variables that change.
+    fn default(&mut self, e: &mut Expr) {
+        self.in_default = true;
+        self.expr(e);
+        self.in_default = false;
+    }
+
+    /// The name of the shared variable `name`.
+    fn share(&mut self, name: &str) -> String {
+        self.shared.entry(name.to_string()).or_insert_with(|| format!("{}{}", GLOBAL, name)).clone()
     }
 
     /// `def __rat_const_X(): return <the value of X>`
@@ -203,7 +262,7 @@ impl Renamer {
                 msg.iter_mut().for_each(|m| self.expr(m));
             }
             StmtKind::Delete(targets) => targets.iter_mut().for_each(|t| self.expr(t)),
-            StmtKind::Break | StmtKind::Continue | StmtKind::Pass => {}
+            StmtKind::Break | StmtKind::Continue | StmtKind::Pass | StmtKind::Global(_) | StmtKind::Nonlocal(_) => {}
         }
     }
 
@@ -232,6 +291,13 @@ impl Renamer {
                     let name = n.clone();
                     if let Some(kind) = self.read_constant(&name, e.span) {
                         e.kind = kind;
+                    } else if !self.in_script
+                        && !self.in_default
+                        && !self.locals.contains(&name)
+                        && self.top_names.contains(&name)
+                        && !self.constants.contains_key(&name)
+                    {
+                        *n = self.share(&name);
                     }
                 }
             }

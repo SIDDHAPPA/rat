@@ -17,6 +17,7 @@ use crate::check::changes::{field_path, is_inside, Changes};
 use crate::check::*;
 use crate::diagnostics::{find_similar, Diagnostic, Span};
 use crate::format_spec;
+use crate::scope::is_global;
 use helpers::*;
 use crate::types::{unmangle_display, Type, TypeStore};
 use std::collections::{HashMap, HashSet};
@@ -70,6 +71,9 @@ struct Checker<'a> {
     cur_fn_key: Option<String>,
     cur_class: Option<String>,
     cur_locals: HashMap<String, Type>,
+    /// The top-level variables that functions use, and where they are first set.
+    globals: HashMap<String, Type>,
+    global_spans: HashMap<String, Span>,
     cur_local_spans: HashMap<String, Span>,
     cur_params: HashMap<String, Type>,
     cur_narrowed: Facts,
@@ -173,6 +177,8 @@ fn infer_with(
         cur_fn_key: None,
         cur_class: None,
         cur_locals: HashMap::new(),
+        globals: HashMap::new(),
+        global_spans: HashMap::new(),
         cur_local_spans: HashMap::new(),
         cur_params: HashMap::new(),
         cur_narrowed: HashSet::new(),
@@ -210,10 +216,11 @@ fn infer_with(
     checker.collect_toplevel_vars();
     checker.check_class_field_defaults();
 
-    // Check functions & methods in DFS callee-before-caller order.
-    let keys: Vec<String> = checker.fn_defs.keys().cloned().collect();
-    for k in keys {
-        checker.ensure_checked(&k, Span::dummy());
+    // Check functions & methods in DFS callee-before-caller order. Top-level code comes first if
+    // it gives variables their types that functions use.
+    let shares = checker.typed.toplevel_vars.iter().any(|n| is_global(n));
+    if !shares {
+        checker.check_functions();
     }
 
     // Check top-level statements.
@@ -242,9 +249,13 @@ fn infer_with(
         for s in top_stmts {
             checker.check_stmt(s);
         }
-        checker.finalize_locals(TOPLEVEL_ID);
         checker.end_fn_errors(TOPLEVEL_ID, (errors, 0));
+        if shares {
+            checker.check_functions();
+        }
+        checker.finalize_locals(TOPLEVEL_ID);
     }
+    checker.finalize_globals();
 
     // Deep-resolve every node type and signature type.
     let resolved_nodes: HashMap<NodeId, Type> = checker
@@ -306,6 +317,17 @@ fn infer_with(
 }
 
 impl<'a> Checker<'a> {
+    fn check_functions(&mut self) {
+        // Those that set a shared variable come first, as others may read it.
+        let sets = |f: &FnDef| !crate::ast::global_names(&f.body).is_empty();
+        let mut keys: Vec<(bool, u32, String)> =
+            self.fn_defs.iter().map(|(k, f)| (!sets(f), f.id.0, k.clone())).collect();
+        keys.sort();
+        for (_, _, k) in keys {
+            self.ensure_checked(&k, Span::dummy());
+        }
+    }
+
     pub(super) fn start_fn_errors(&mut self) -> (usize, usize) {
         (self.diags.len(), std::mem::take(&mut self.nested_errors))
     }

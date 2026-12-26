@@ -1,0 +1,2 @@
+`g` changes `xs` here, and also uses the top-level variable `xs` itself
+4:1

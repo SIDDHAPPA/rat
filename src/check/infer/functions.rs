@@ -217,6 +217,15 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Settles the types of the top-level variables that functions use.
+    pub(super) fn finalize_globals(&mut self) {
+        if !self.globals.is_empty() {
+            self.cur_locals = std::mem::take(&mut self.globals);
+            self.cur_local_spans = std::mem::take(&mut self.global_spans);
+            self.finalize_locals(GLOBALS_ID);
+        }
+    }
+
     pub(super) fn finalize_locals(&mut self, fn_id: NodeId) {
         let numbers = std::mem::take(&mut self.pending_numbers);
         for (id, ty, span) in numbers {

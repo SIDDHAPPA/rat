@@ -203,6 +203,11 @@ impl<'a> Checker<'a> {
         ty
     }
 
+    /// Other code may have run, which can change shared variables.
+    pub(super) fn lose_global_facts(&mut self) {
+        self.lose_facts(|(n, _)| is_global(n));
+    }
+
     /// The object at `path` was changed in place, so its fields may be None now.
     pub(super) fn lose_fields(&mut self, path: &str) {
         self.lose_facts(|(n, _)| is_inside(n, path));
@@ -221,8 +226,19 @@ impl<'a> Checker<'a> {
 
     /// Drops what a call may have made untrue about the fields of its receiver and arguments.
     pub(super) fn lose_facts_in_call(&mut self, callee: &Expr, args: &[CallArg]) {
-        if !self.cur_narrowed.iter().any(|(n, _)| n.contains('.')) {
+        if !self.cur_narrowed.iter().any(|(n, _)| n.contains('.') || is_global(n)) {
             return;
+        }
+        let is_builtin = match &callee.kind {
+            ExprKind::Name(n) => BUILTIN_NAMES.contains(&n.as_str()) && n != "sleep_ms",
+            // A method that no class has is one of `list`, `str` and so on.
+            ExprKind::Attr { name, .. } => !self.fn_defs.values().any(|f| {
+                f.name == *name || original_names(&f.name).rsplit('.').next() == Some(name)
+            }),
+            _ => false,
+        };
+        if !is_builtin {
+            self.lose_global_facts();
         }
         if let ExprKind::Attr { value, name } = &callee.kind {
             if self.changes.changes_self.contains(name) {
