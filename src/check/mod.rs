@@ -44,6 +44,7 @@ pub struct ParamInfo {
 pub struct FuncSig {
     pub key: String,
     pub name: String,
+    pub is_async: bool,
     pub type_params: Vec<TypeParam>,
     pub params: Vec<ParamInfo>, // excludes `self`
     pub ret: Type,
@@ -98,6 +99,11 @@ pub enum CallKind {
     BuiltinMethod { method: String },
     Builtin(String),
     IsInstance { target_class: String },
+    Spawn(String),
+    TaskJoin,
+    MutexNew,
+    MutexGet,
+    MutexSet,
     MathFn(String),
 }
 

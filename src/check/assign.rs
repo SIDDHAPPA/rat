@@ -303,7 +303,9 @@ fn check_expr(
                 }
             }
         }
-        ExprKind::Unary { expr: inner, .. } => check_expr(inner, assigned, if_only, diags),
+        ExprKind::Unary { expr: inner, .. } | ExprKind::Await(inner) => {
+            check_expr(inner, assigned, if_only, diags)
+        }
         ExprKind::Binary { left, right, .. } => {
             check_expr(left, assigned, if_only, diags);
             check_expr(right, assigned, if_only, diags);

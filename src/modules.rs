@@ -640,7 +640,9 @@ fn rewrite_expr(
                 }
             }
         }
-        ExprKind::Unary { expr, .. } | ExprKind::Attr { value: expr, .. } => {
+        ExprKind::Unary { expr, .. }
+        | ExprKind::Attr { value: expr, .. }
+        | ExprKind::Await(expr) => {
             rewrite_expr(expr, shadowed, own, from, aliases);
         }
         ExprKind::Binary { left, right, .. } | ExprKind::Index { value: left, index: right } => {

@@ -65,6 +65,7 @@ pub struct TypeParam {
 pub struct FnDef {
     pub id: NodeId,
     pub name: String,
+    pub is_async: bool,
     pub type_params: Vec<TypeParam>,
     pub params: Vec<Param>,
     pub ret_ann: Option<TypeAnn>,
@@ -243,6 +244,7 @@ pub enum ExprKind {
         op: UnaryOp,
         expr: Box<Expr>,
     },
+    Await(Box<Expr>),
     Binary {
         op: BinOp,
         left: Box<Expr>,

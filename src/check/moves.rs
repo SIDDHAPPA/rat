@@ -650,7 +650,14 @@ fn try_mark_owned_subexprs(
                         }
                     }
                 }
-                CallKind::Builtin(_) | CallKind::IsInstance { .. } | CallKind::MathFn(_) => {}
+                CallKind::Builtin(_)
+                | CallKind::IsInstance { .. }
+                | CallKind::Spawn(_)
+                | CallKind::TaskJoin
+                | CallKind::MutexNew
+                | CallKind::MutexGet
+                | CallKind::MutexSet
+                | CallKind::MathFn(_) => {}
             }
         }
         ExprKind::Binary {
@@ -751,7 +758,9 @@ fn collect_reads_expr(e: &Expr, out: &mut HashSet<String>) {
         ExprKind::Name(n) => {
             out.insert(n.clone());
         }
-        ExprKind::Unary { expr, .. } | ExprKind::Attr { value: expr, .. } => {
+        ExprKind::Unary { expr, .. }
+        | ExprKind::Attr { value: expr, .. }
+        | ExprKind::Await(expr) => {
             collect_reads_expr(expr, out);
         }
         ExprKind::Binary { left, right, .. }
@@ -842,7 +851,9 @@ fn count_reads_expr(e: &Expr, counts: &mut HashMap<String, usize>) {
         ExprKind::Name(n) => {
             *counts.entry(n.clone()).or_insert(0) += 1;
         }
-        ExprKind::Unary { expr, .. } | ExprKind::Attr { value: expr, .. } => {
+        ExprKind::Unary { expr, .. }
+        | ExprKind::Attr { value: expr, .. }
+        | ExprKind::Await(expr) => {
             count_reads_expr(expr, counts);
         }
         ExprKind::Binary { left, right, .. }

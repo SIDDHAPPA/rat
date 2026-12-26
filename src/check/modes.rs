@@ -65,6 +65,13 @@ pub fn analyze_modes(program: &Program, typed: &mut Typed) {
             }
 
             for (i, p) in sig.params.iter().enumerate() {
+                if sig.is_async {
+                    if sig.param_modes[i] != ParamMode::Owned {
+                        sig.param_modes[i] = ParamMode::Owned;
+                        changed = true;
+                    }
+                    continue;
+                }
                 if p.ty.is_copy() {
                     continue;
                 }
@@ -405,7 +412,9 @@ fn visit_expr(
     mutated: &mut HashSet<String>,
 ) {
     match &expr.kind {
-        ExprKind::Unary { expr: inner, .. } => visit_expr(inner, sigs, typed, rebound, mutated),
+        ExprKind::Unary { expr: inner, .. } | ExprKind::Await(inner) => {
+            visit_expr(inner, sigs, typed, rebound, mutated)
+        }
         ExprKind::Binary { left, right, .. } => {
             visit_expr(left, sigs, typed, rebound, mutated);
             visit_expr(right, sigs, typed, rebound, mutated);
@@ -578,6 +587,11 @@ fn visit_expr(
                     CallKind::ClassFieldInit(_)
                     | CallKind::Builtin(_)
                     | CallKind::IsInstance { .. }
+                    | CallKind::Spawn(_)
+                    | CallKind::TaskJoin
+                    | CallKind::MutexNew
+                    | CallKind::MutexGet
+                    | CallKind::MutexSet
                     | CallKind::MathFn(_) => {}
                 }
             } else {

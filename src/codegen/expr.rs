@@ -457,6 +457,14 @@ impl<'a> Codegen<'a> {
                 }
                 format!("[{}].concat()", pieces.join(", "))
             }
+            ExprKind::Await(inner) => {
+                let v = self.emit_expr_val(inner, ctx);
+                if ctx.is_async {
+                    format!("({}).await", v)
+                } else {
+                    format!("({}).wait()", v)
+                }
+            }
             ExprKind::Unary { op, expr: inner } => {
                 let iv = self.emit_expr_val(inner, ctx);
                 match op {
@@ -1000,6 +1008,65 @@ impl<'a> Codegen<'a> {
                     _ => "false".to_string(),
                 }
             }
+            CallKind::Spawn(fname) => {
+                let sig = self.typed.func_sigs.get(fname).unwrap().clone();
+                let mut pre = String::new();
+                let mut inner_binds = String::new();
+                let mut pass_args = Vec::new();
+                for (pi, opt_ai) in cinfo.arg_map.iter().enumerate() {
+                    let p = &sig.params[pi];
+                    let expr_ref = if let Some(ai) = opt_ai {
+                        &args[*ai].value
+                    } else if let Some(d) = &p.default {
+                        d
+                    } else {
+                        pass_args.push("Default::default()".to_string());
+                        continue;
+                    };
+                    let tmp = self.fresh_tmp();
+                    let inner_tmp = self.fresh_tmp();
+                    let v = self.emit_value_coerced(expr_ref, Some(&p.ty), ctx);
+                    pre.push_str(&format!("let {} = {}; ", tmp, v));
+                    inner_binds.push_str(&format!("let mut {} = {}; ", inner_tmp, tmp));
+                    let mode = sig.param_modes.get(pi).copied().unwrap_or(ParamMode::Owned);
+                    match mode {
+                        ParamMode::Owned => pass_args.push(inner_tmp),
+                        ParamMode::Borrow => pass_args.push(format!("&{}", inner_tmp)),
+                        ParamMode::BorrowMut => pass_args.push(format!("&mut {}", inner_tmp)),
+                    }
+                }
+                let rname = Self::rust_fn_name(fname);
+                format!(
+                    "{{ {}RatTask::from_thread(std::thread::spawn(move || {{ {}std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {}({}))) }})) }}",
+                    pre,
+                    inner_binds,
+                    rname,
+                    pass_args.join(", ")
+                )
+            }
+            CallKind::TaskJoin => {
+                let ExprKind::Attr { value: recv, .. } = &callee.kind else {
+                    return "()".to_string();
+                };
+                format!("({}).wait()", self.emit_ref(recv, ctx))
+            }
+            CallKind::MutexNew => {
+                let v = self.emit_expr_val(&args[0].value, ctx);
+                format!("RatMutex::new({})", v)
+            }
+            CallKind::MutexGet => {
+                let ExprKind::Attr { value: recv, .. } = &callee.kind else {
+                    return "()".to_string();
+                };
+                format!("({}).get()", self.emit_ref(recv, ctx))
+            }
+            CallKind::MutexSet => {
+                let ExprKind::Attr { value: recv, .. } = &callee.kind else {
+                    return "()".to_string();
+                };
+                let v = self.emit_expr_val(&args[0].value, ctx);
+                format!("({}).set({})", self.emit_ref(recv, ctx), v)
+            }
             CallKind::MathFn(mname) => self.emit_math_fn(mname, args, ctx),
         }
     }
@@ -1452,6 +1519,14 @@ impl<'a> Codegen<'a> {
                 } else {
                     format!("rat_round_int(({}) as f64)", x)
                 }
+            }
+            "gather" => {
+                let tasks = self.emit_expr_val(&args[0].value, ctx);
+                format!("rat_gather({})", tasks)
+            }
+            "sleep_ms" => {
+                let ms = self.emit_expr_val(&args[0].value, ctx);
+                format!("rat_sleep_ms({})", ms)
             }
             _ => "()".to_string(),
         }

@@ -315,9 +315,9 @@ fn check_no_super_in_expr(expr: &Expr, diags: &mut Vec<Diagnostic>) {
         return;
     }
     match &expr.kind {
-        ExprKind::Unary { expr: e, .. } | ExprKind::Attr { value: e, .. } => {
-            check_no_super_in_expr(e, diags)
-        }
+        ExprKind::Unary { expr: e, .. }
+        | ExprKind::Attr { value: e, .. }
+        | ExprKind::Await(e) => check_no_super_in_expr(e, diags),
         ExprKind::Binary { left, right, .. } | ExprKind::Index { value: left, index: right } => {
             check_no_super_in_expr(left, diags);
             check_no_super_in_expr(right, diags);
@@ -491,7 +491,9 @@ fn rewrite_super_in_expr(
         }
     }
     match &mut expr.kind {
-        ExprKind::Unary { expr: e, .. } | ExprKind::Attr { value: e, .. } => {
+        ExprKind::Unary { expr: e, .. }
+        | ExprKind::Attr { value: e, .. }
+        | ExprKind::Await(e) => {
             rewrite_super_in_expr(e, parent_name, parent_methods, needed, needed_set, diags);
         }
         ExprKind::Binary { left, right, .. } | ExprKind::Index { value: left, index: right } => {
@@ -568,6 +570,7 @@ fn clone_fn_fresh(f: &FnDef, next_id: &mut u32) -> FnDef {
     FnDef {
         id: fresh(next_id),
         name: f.name.clone(),
+        is_async: f.is_async,
         type_params: f.type_params.clone(),
         params: f
             .params
@@ -714,6 +717,7 @@ fn clone_expr_fresh(e: &Expr, next_id: &mut u32) -> Expr {
             op: *op,
             expr: Box::new(clone_expr_fresh(expr, next_id)),
         },
+        ExprKind::Await(expr) => ExprKind::Await(Box::new(clone_expr_fresh(expr, next_id))),
         ExprKind::Binary { op, left, right } => ExprKind::Binary {
             op: *op,
             left: Box::new(clone_expr_fresh(left, next_id)),

@@ -7,9 +7,11 @@ impl<'a> Codegen<'a> {
         self.frames.contains(&Frame::TryClosure)
     }
 
-    fn emit_return_val(&mut self, val: &str) {
+    fn emit_return_val(&mut self, val: &str, is_async: bool) {
         if self.in_try_closure() {
             self.line(&format!("return RatFlow::Return({});", val));
+        } else if is_async {
+            self.line(&format!("break 'rat_body {};", val));
         } else {
             self.line(&format!("return {};", val));
         }
@@ -57,9 +59,11 @@ impl<'a> Codegen<'a> {
             StmtKind::Return(opt) => {
                 if let Some(e) = opt {
                     let v = self.emit_value_coerced(e, Some(&ctx.ret_ty), ctx);
-                    self.emit_return_val(&v);
+                    self.emit_return_val(&v, ctx.is_async);
                 } else if self.in_try_closure() {
                     self.line("return RatFlow::Return(());");
+                } else if ctx.is_async {
+                    self.line("break 'rat_body ();");
                 } else {
                     self.line("return;");
                 }

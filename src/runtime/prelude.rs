@@ -662,3 +662,253 @@ fn rat_str_count(s: &str, sub: &str) -> i64 {
         s.matches(sub).count() as i64
     }
 }
+
+fn rat_sleep_ms(ms: i64) {
+    if ms > 0 {
+        std::thread::sleep(std::time::Duration::from_millis(ms as u64));
+    }
+}
+
+enum RatTaskInner<R> {
+    Future(std::pin::Pin<std::boxed::Box<dyn std::future::Future<Output = R> + Send + 'static>>),
+    Thread(std::thread::JoinHandle<Result<R, RatPayload>>),
+}
+
+struct RatTask<R>(std::sync::Arc<std::sync::Mutex<Option<RatTaskInner<R>>>>);
+
+impl<R> Clone for RatTask<R> {
+    fn clone(&self) -> Self {
+        Self(std::sync::Arc::clone(&self.0))
+    }
+}
+
+impl<R> Default for RatTask<R> {
+    fn default() -> Self {
+        Self(std::sync::Arc::new(std::sync::Mutex::new(None)))
+    }
+}
+
+impl<R> std::fmt::Debug for RatTask<R> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<Task>")
+    }
+}
+
+impl<R> PartialEq for RatTask<R> {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl<R> PartialOrd for RatTask<R> {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        let a = std::sync::Arc::as_ptr(&self.0) as usize;
+        let b = std::sync::Arc::as_ptr(&other.0) as usize;
+        a.partial_cmp(&b)
+    }
+}
+
+impl<R> RatShow for RatTask<R> {
+    fn rat_repr(&self) -> String {
+        "<Task>".to_string()
+    }
+}
+
+fn rat_noop_waker() -> std::task::Waker {
+    use std::task::{RawWaker, RawWakerVTable, Waker};
+    fn clone(p: *const ()) -> RawWaker {
+        RawWaker::new(p, &VTABLE)
+    }
+    fn wake(_: *const ()) {}
+    fn wake_by_ref(_: *const ()) {}
+    fn drop(_: *const ()) {}
+    static VTABLE: RawWakerVTable = RawWakerVTable::new(clone, wake, wake_by_ref, drop);
+    unsafe { Waker::from_raw(RawWaker::new(std::ptr::null(), &VTABLE)) }
+}
+
+impl<R: Send + 'static> RatTask<R> {
+    fn from_future(
+        fut: impl std::future::Future<Output = R> + Send + 'static,
+    ) -> Self {
+        Self(std::sync::Arc::new(std::sync::Mutex::new(Some(
+            RatTaskInner::Future(std::boxed::Box::pin(fut)),
+        ))))
+    }
+
+    fn from_thread(jh: std::thread::JoinHandle<Result<R, RatPayload>>) -> Self {
+        Self(std::sync::Arc::new(std::sync::Mutex::new(Some(
+            RatTaskInner::Thread(jh),
+        ))))
+    }
+
+    fn wait(&self) -> R {
+        let inner = self
+            .0
+            .lock()
+            .unwrap()
+            .take()
+            .unwrap_or_else(|| rat_raise("RuntimeError", "task already awaited".to_string()));
+        match inner {
+            RatTaskInner::Thread(jh) => match jh.join() {
+                Ok(Ok(v)) => v,
+                Ok(Err(p)) => std::panic::resume_unwind(p),
+                Err(p) => std::panic::resume_unwind(p),
+            },
+            RatTaskInner::Future(mut fut) => {
+                let waker = rat_noop_waker();
+                let mut cx = std::task::Context::from_waker(&waker);
+                loop {
+                    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        fut.as_mut().poll(&mut cx)
+                    })) {
+                        Ok(std::task::Poll::Ready(v)) => return v,
+                        Ok(std::task::Poll::Pending) => std::thread::yield_now(),
+                        Err(p) => std::panic::resume_unwind(p),
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl<R: Send + 'static> std::future::Future for RatTask<R> {
+    type Output = R;
+    fn poll(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<R> {
+        let mut guard = self.0.lock().unwrap();
+        match guard.as_mut() {
+            None => rat_raise("RuntimeError", "task already awaited".to_string()),
+            Some(RatTaskInner::Future(fut)) => {
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    fut.as_mut().poll(cx)
+                })) {
+                    Ok(std::task::Poll::Ready(v)) => {
+                        *guard = None;
+                        std::task::Poll::Ready(v)
+                    }
+                    Ok(std::task::Poll::Pending) => std::task::Poll::Pending,
+                    Err(p) => {
+                        *guard = None;
+                        std::panic::resume_unwind(p);
+                    }
+                }
+            }
+            Some(RatTaskInner::Thread(_)) => {
+                let Some(RatTaskInner::Thread(jh)) = guard.take() else {
+                    unreachable!();
+                };
+                drop(guard);
+                match jh.join() {
+                    Ok(Ok(v)) => std::task::Poll::Ready(v),
+                    Ok(Err(p)) => std::panic::resume_unwind(p),
+                    Err(p) => std::panic::resume_unwind(p),
+                }
+            }
+        }
+    }
+}
+
+fn rat_gather<R: Send + 'static>(tasks: Vec<RatTask<R>>) -> Vec<R> {
+    let n = tasks.len();
+    let mut results: Vec<Option<R>> = (0..n).map(|_| None).collect();
+    let mut inners: Vec<Option<RatTaskInner<R>>> = tasks
+        .into_iter()
+        .map(|t| t.0.lock().unwrap().take())
+        .collect();
+    let waker = rat_noop_waker();
+    let mut cx = std::task::Context::from_waker(&waker);
+    loop {
+        let mut remaining = 0usize;
+        for i in 0..n {
+            if results[i].is_some() {
+                continue;
+            }
+            let Some(inner) = inners[i].as_mut() else {
+                rat_raise("RuntimeError", "task already awaited".to_string());
+            };
+            match inner {
+                RatTaskInner::Future(fut) => {
+                    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        fut.as_mut().poll(&mut cx)
+                    })) {
+                        Ok(std::task::Poll::Ready(v)) => {
+                            inners[i] = None;
+                            results[i] = Some(v);
+                        }
+                        Ok(std::task::Poll::Pending) => remaining += 1,
+                        Err(p) => std::panic::resume_unwind(p),
+                    }
+                }
+                RatTaskInner::Thread(_) => {
+                    let Some(RatTaskInner::Thread(jh)) = inners[i].take() else {
+                        unreachable!();
+                    };
+                    match jh.join() {
+                        Ok(Ok(v)) => results[i] = Some(v),
+                        Ok(Err(p)) => std::panic::resume_unwind(p),
+                        Err(p) => std::panic::resume_unwind(p),
+                    }
+                }
+            }
+        }
+        if remaining == 0 {
+            break;
+        }
+        std::thread::yield_now();
+    }
+    results.into_iter().map(|o| o.unwrap()).collect()
+}
+
+struct RatMutex<T>(std::sync::Arc<std::sync::Mutex<T>>);
+
+impl<T> Clone for RatMutex<T> {
+    fn clone(&self) -> Self {
+        Self(std::sync::Arc::clone(&self.0))
+    }
+}
+
+impl<T: Default> Default for RatMutex<T> {
+    fn default() -> Self {
+        Self(std::sync::Arc::new(std::sync::Mutex::new(T::default())))
+    }
+}
+
+impl<T: std::fmt::Debug> std::fmt::Debug for RatMutex<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Mutex").field(&*self.0.lock().unwrap()).finish()
+    }
+}
+
+impl<T: PartialEq> PartialEq for RatMutex<T> {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl<T: PartialOrd> PartialOrd for RatMutex<T> {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        let a = std::sync::Arc::as_ptr(&self.0) as usize;
+        let b = std::sync::Arc::as_ptr(&other.0) as usize;
+        a.partial_cmp(&b)
+    }
+}
+
+impl<T: RatShow> RatShow for RatMutex<T> {
+    fn rat_repr(&self) -> String {
+        format!("Mutex({})", self.0.lock().unwrap().rat_repr())
+    }
+}
+
+impl<T: Clone> RatMutex<T> {
+    fn new(v: T) -> Self {
+        Self(std::sync::Arc::new(std::sync::Mutex::new(v)))
+    }
+    fn get(&self) -> T {
+        self.0.lock().unwrap().clone()
+    }
+    fn set(&self, v: T) {
+        *self.0.lock().unwrap() = v;
+    }
+}

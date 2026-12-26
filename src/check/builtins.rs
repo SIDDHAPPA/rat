@@ -18,6 +18,10 @@ pub const BUILTIN_NAMES: &[&str] = &[
     "list",
     "round",
     "isinstance",
+    "spawn",
+    "gather",
+    "sleep_ms",
+    "Mutex",
 ];
 
 pub const LIST_METHODS: &[&str] = &[

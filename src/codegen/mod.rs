@@ -32,6 +32,7 @@ pub struct FnCtx {
     pub has_self: bool,
     pub self_mut: bool,
     pub self_class: Option<String>,
+    pub is_async: bool,
     pub ret_ty: Type,
 }
 
@@ -43,6 +44,7 @@ impl FnCtx {
             has_self: false,
             self_mut: false,
             self_class: None,
+            is_async: false,
             ret_ty: Type::None,
         }
     }
@@ -74,6 +76,7 @@ impl FnCtx {
             has_self: sig.has_self,
             self_mut: sig.self_mut,
             self_class: sig.class_name.clone(),
+            is_async: sig.is_async,
             ret_ty: sig.ret.clone(),
         }
     }
@@ -926,7 +929,9 @@ impl<'a> Codegen<'a> {
             Self::rust_fn_name(&f.name)
         };
         let generics = self.format_type_params_decl(&sig.type_params);
-        let ret_str = if sig.ret == Type::None {
+        let ret_str = if sig.is_async {
+            format!(" -> RatTask<{}>", self.rt(&sig.ret))
+        } else if sig.ret == Type::None {
             String::new()
         } else {
             format!(" -> {}", self.rt(&sig.ret))
@@ -939,12 +944,32 @@ impl<'a> Codegen<'a> {
             ret_str
         ));
         self.indent += 1;
-        self.emit_hoisted_locals(f.id, &ctx);
-        for s in &f.body {
-            self.emit_stmt(s, &ctx);
-        }
-        if sig.ret != Type::None {
-            self.line("unreachable!();");
+        if sig.is_async {
+            self.line("RatTask::from_future(async move {");
+            self.indent += 1;
+            self.emit_hoisted_locals(f.id, &ctx);
+            self.line(&format!("'rat_body: {{"));
+            self.indent += 1;
+            for s in &f.body {
+                self.emit_stmt(s, &ctx);
+            }
+            if sig.ret == Type::None {
+                self.line("()");
+            } else {
+                self.line("unreachable!()");
+            }
+            self.indent -= 1;
+            self.line("}");
+            self.indent -= 1;
+            self.line("})");
+        } else {
+            self.emit_hoisted_locals(f.id, &ctx);
+            for s in &f.body {
+                self.emit_stmt(s, &ctx);
+            }
+            if sig.ret != Type::None {
+                self.line("unreachable!();");
+            }
         }
         self.indent -= 1;
         self.line("}");

@@ -32,6 +32,7 @@ struct Checker<'a> {
     cur_finally_depth: usize,
     cur_type_params: HashSet<String>,
     cur_type_param_bounds: HashMap<String, String>,
+    cur_is_async: bool,
     cur_ret_ty: Type,
     cur_ret_annotated: bool,
     cur_saw_return_value: bool,
@@ -76,6 +77,7 @@ pub fn infer_program(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
         cur_finally_depth: 0,
         cur_type_params: HashSet::new(),
         cur_type_param_bounds: HashMap::new(),
+        cur_is_async: false,
         cur_ret_ty: Type::None,
         cur_ret_annotated: true,
         cur_saw_return_value: false,
@@ -792,6 +794,7 @@ impl<'a> Checker<'a> {
             FuncSig {
                 key: key.to_string(),
                 name: f.name.clone(),
+                is_async: f.is_async,
                 type_params: f.type_params.clone(),
                 params,
                 ret,
@@ -967,6 +970,26 @@ impl<'a> Checker<'a> {
                     let ts: Vec<Type> = args.iter().map(|a| self.resolve_type_ann(a)).collect();
                     Type::Tuple(ts)
                 }
+                "Task" => {
+                    if args.len() != 1 {
+                        self.diags.push(Diagnostic::new(
+                            "`Task` expects 1 type parameter, e.g. `Task[int]`",
+                            ann.span,
+                        ));
+                        return Type::Unknown;
+                    }
+                    Type::Task(Box::new(self.resolve_type_ann(&args[0])))
+                }
+                "Mutex" => {
+                    if args.len() != 1 {
+                        self.diags.push(Diagnostic::new(
+                            "`Mutex` expects 1 type parameter, e.g. `Mutex[int]`",
+                            ann.span,
+                        ));
+                        return Type::Unknown;
+                    }
+                    Type::Mutex(Box::new(self.resolve_type_ann(&args[0])))
+                }
                 other if self.typed.classes.contains_key(other) => {
                     let c_tps = self
                         .typed
@@ -1059,6 +1082,7 @@ impl<'a> Checker<'a> {
         let saved_narrowed = std::mem::take(&mut self.cur_narrowed);
         let saved_tps = std::mem::take(&mut self.cur_type_params);
         let saved_bounds = std::mem::take(&mut self.cur_type_param_bounds);
+        let saved_is_async = std::mem::replace(&mut self.cur_is_async, sig.is_async);
         let saved_ret_ty = std::mem::replace(&mut self.cur_ret_ty, sig.ret.clone());
         if let Some(cn) = &sig.class_name {
             if let Some(ci) = self.typed.classes.get(cn) {
@@ -1157,6 +1181,7 @@ impl<'a> Checker<'a> {
         self.cur_narrowed = saved_narrowed;
         self.cur_type_params = saved_tps;
         self.cur_type_param_bounds = saved_bounds;
+        self.cur_is_async = saved_is_async;
         self.cur_ret_ty = saved_ret_ty;
         self.cur_ret_annotated = saved_ret_ann;
         self.cur_saw_return_value = saved_saw_ret;
@@ -1417,6 +1442,17 @@ impl<'a> Checker<'a> {
                 else_body,
                 finally_body,
             } => {
+                if self.cur_is_async
+                    && (stmts_contain_await(body)
+                        || else_body.as_ref().map(|b| stmts_contain_await(b)).unwrap_or(false)
+                        || handlers.iter().any(|h| stmts_contain_await(&h.body))
+                        || finally_body.as_ref().map(|b| stmts_contain_await(b)).unwrap_or(false))
+                {
+                    self.diags.push(Diagnostic::new(
+                        "cannot use `await` inside `try` directly; await inside a helper or catch around the caller",
+                        stmt.span,
+                    ));
+                }
                 let base_narrow = self.cur_narrowed.clone();
                 for s in body {
                     self.check_stmt(s);
@@ -2011,6 +2047,21 @@ impl<'a> Checker<'a> {
                     }
                 }
                 Type::Str
+            }
+            ExprKind::Await(inner) => {
+                let it = self.check_expr(inner, None, false);
+                let ri = self.store.deep_resolve(&it);
+                match ri {
+                    Type::Task(t) => *t,
+                    Type::Unknown => Type::Unknown,
+                    other => {
+                        self.diags.push(Diagnostic::new(
+                            format!("`await` requires a `Task[T]`, got `{}`", other.display()),
+                            inner.span,
+                        ));
+                        Type::Unknown
+                    }
+                }
             }
             ExprKind::Unary { op, expr: inner } => {
                 let it = self.check_expr(inner, None, *op == UnaryOp::Not && in_cond);
@@ -2779,6 +2830,62 @@ impl<'a> Checker<'a> {
                 Type::List(_) | Type::Str | Type::Dict(_, _) => {
                     return self.check_builtin_method_call(call_id, &rr, name, args, span);
                 }
+                Type::Task(inner) => {
+                    if name == "join" {
+                        if !args.is_empty() {
+                            self.diags.push(Diagnostic::new("`join` takes no arguments", span));
+                        }
+                        self.typed.call_info.insert(
+                            call_id,
+                            CallInfo {
+                                kind: CallKind::TaskJoin,
+                                arg_map: Vec::new(),
+                            },
+                        );
+                        return *inner;
+                    }
+                    self.diags.push(Diagnostic::new(
+                        format!("`Task` has no method `{}` (use `join` or `await`)", name),
+                        callee.span,
+                    ));
+                    return Type::Unknown;
+                }
+                Type::Mutex(inner) => {
+                    if name == "get" {
+                        if !args.is_empty() {
+                            self.diags.push(Diagnostic::new("`get` takes no arguments", span));
+                        }
+                        self.typed.call_info.insert(
+                            call_id,
+                            CallInfo {
+                                kind: CallKind::MutexGet,
+                                arg_map: Vec::new(),
+                            },
+                        );
+                        return *inner;
+                    }
+                    if name == "set" {
+                        if args.len() != 1 {
+                            self.diags.push(Diagnostic::new("`set` expects 1 argument", span));
+                        } else {
+                            let vt = self.check_expr(&args[0].value, Some(&inner), false);
+                            self.check_assign_compat(&inner, &vt, &args[0].value, None);
+                        }
+                        self.typed.call_info.insert(
+                            call_id,
+                            CallInfo {
+                                kind: CallKind::MutexSet,
+                                arg_map: (0..args.len()).map(Some).collect(),
+                            },
+                        );
+                        return Type::None;
+                    }
+                    self.diags.push(Diagnostic::new(
+                        format!("`Mutex` has no method `{}` (supported: get, set)", name),
+                        callee.span,
+                    ));
+                    return Type::Unknown;
+                }
                 Type::Float | Type::Int => {
                     // Convenience: support `.sqrt()`? Keep strict unless in math.
                     self.diags.push(Diagnostic::new(
@@ -2876,7 +2983,12 @@ impl<'a> Checker<'a> {
                         arg_map,
                     },
                 );
-                return self.store.deep_resolve(&sig.ret);
+                let ret_ty = self.store.deep_resolve(&sig.ret);
+                return if sig.is_async {
+                    Type::Task(Box::new(ret_ty))
+                } else {
+                    ret_ty
+                };
             } else {
                 let mut subst: HashMap<String, Type> = HashMap::new();
                 for tp in &sig.type_params {
@@ -2951,6 +3063,122 @@ impl<'a> Checker<'a> {
                 }
             }
             return Type::Bool;
+        }
+        if name == "spawn" {
+            if args.is_empty() {
+                self.diags.push(Diagnostic::new(
+                    "`spawn` expects a function name followed by its arguments",
+                    span,
+                ));
+                return Type::Unknown;
+            }
+            let ExprKind::Name(target_fn) = &args[0].value.kind else {
+                self.diags.push(Diagnostic::new(
+                    "`spawn` first argument must be a function name",
+                    args[0].span,
+                ));
+                return Type::Unknown;
+            };
+            let target_fn = target_fn.clone();
+            if !self.typed.func_sigs.contains_key(&target_fn) {
+                self.diags.push(Diagnostic::new(
+                    format!("unknown function `{}`", target_fn),
+                    args[0].span,
+                ));
+                return Type::Unknown;
+            }
+            self.ensure_checked(&target_fn, args[0].span);
+            let sig = self.typed.func_sigs.get(&target_fn).unwrap().clone();
+            if sig.is_async {
+                self.diags.push(Diagnostic::new(
+                    format!("`{}` is `async def`; call it directly or `await` it instead of `spawn`", target_fn),
+                    args[0].span,
+                ));
+                return Type::Task(Box::new(self.store.deep_resolve(&sig.ret)));
+            }
+            let rest = &args[1..];
+            let arg_map = self.match_args(&target_fn, &sig.params, rest, span);
+            let shifted: Vec<Option<usize>> = arg_map.into_iter().map(|o| o.map(|i| i + 1)).collect();
+            self.typed.call_info.insert(
+                call_id,
+                CallInfo {
+                    kind: CallKind::Spawn(target_fn),
+                    arg_map: shifted,
+                },
+            );
+            return Type::Task(Box::new(self.store.deep_resolve(&sig.ret)));
+        }
+        if name == "Mutex" {
+            if args.len() != 1 {
+                self.diags.push(Diagnostic::new(
+                    "`Mutex` expects 1 initial value argument",
+                    span,
+                ));
+                return Type::Unknown;
+            }
+            let vt = self.check_expr(&args[0].value, None, false);
+            self.typed.call_info.insert(
+                call_id,
+                CallInfo {
+                    kind: CallKind::MutexNew,
+                    arg_map: vec![Some(0)],
+                },
+            );
+            return Type::Mutex(Box::new(self.store.deep_resolve(&vt)));
+        }
+        if name == "gather" {
+            if args.len() != 1 {
+                self.diags.push(Diagnostic::new(
+                    "`gather` expects 1 argument (a list of Tasks)",
+                    span,
+                ));
+                return Type::Unknown;
+            }
+            let lt = self.check_expr(&args[0].value, None, false);
+            let rlt = self.store.deep_resolve(&lt);
+            self.typed.call_info.insert(
+                call_id,
+                CallInfo {
+                    kind: CallKind::Builtin("gather".into()),
+                    arg_map: vec![Some(0)],
+                },
+            );
+            return match rlt {
+                Type::List(inner) => match *inner {
+                    Type::Task(t) => Type::List(t),
+                    other => {
+                        self.diags.push(Diagnostic::new(
+                            format!("`gather` expects `list[Task[T]]`, got `list[{}]`", other.display()),
+                            args[0].span,
+                        ));
+                        Type::Unknown
+                    }
+                },
+                Type::Unknown => Type::Unknown,
+                other => {
+                    self.diags.push(Diagnostic::new(
+                        format!("`gather` expects `list[Task[T]]`, got `{}`", other.display()),
+                        args[0].span,
+                    ));
+                    Type::Unknown
+                }
+            };
+        }
+        if name == "sleep_ms" {
+            if args.len() != 1 {
+                self.diags.push(Diagnostic::new("`sleep_ms` expects 1 argument", span));
+            } else {
+                let t = self.check_expr(&args[0].value, Some(&Type::Int), false);
+                self.check_assign_compat(&Type::Int, &t, &args[0].value, None);
+            }
+            self.typed.call_info.insert(
+                call_id,
+                CallInfo {
+                    kind: CallKind::Builtin("sleep_ms".into()),
+                    arg_map: (0..args.len()).map(Some).collect(),
+                },
+            );
+            return Type::None;
         }
         if BUILTIN_NAMES.contains(&name.as_str()) {
             return self.check_builtin_call(call_id, name, args, span);
@@ -3764,6 +3992,115 @@ fn subst_type_params(ty: &Type, subst: &HashMap<String, Type>) -> Type {
         ),
         Type::Optional(t) => Type::Optional(Box::new(subst_type_params(t, subst))),
         other => other.clone(),
+    }
+}
+
+fn stmts_contain_await(stmts: &[Stmt]) -> bool {
+    for s in stmts {
+        match &s.kind {
+            StmtKind::Assign { target, value, .. } | StmtKind::AugAssign { target, value, .. } => {
+                if expr_contains_await(target) || expr_contains_await(value) {
+                    return true;
+                }
+            }
+            StmtKind::Expr(e) | StmtKind::Return(Some(e)) | StmtKind::Raise(Some(e)) => {
+                if expr_contains_await(e) {
+                    return true;
+                }
+            }
+            StmtKind::Assert { cond, msg } => {
+                if expr_contains_await(cond)
+                    || msg.as_ref().map(expr_contains_await).unwrap_or(false)
+                {
+                    return true;
+                }
+            }
+            StmtKind::If {
+                branches,
+                else_body,
+            } => {
+                if branches
+                    .iter()
+                    .any(|(c, b)| expr_contains_await(c) || stmts_contain_await(b))
+                    || else_body.as_ref().map(|b| stmts_contain_await(b)).unwrap_or(false)
+                {
+                    return true;
+                }
+            }
+            StmtKind::While { cond, body } => {
+                if expr_contains_await(cond) || stmts_contain_await(body) {
+                    return true;
+                }
+            }
+            StmtKind::For { iter, body, .. } => {
+                if expr_contains_await(iter) || stmts_contain_await(body) {
+                    return true;
+                }
+            }
+            StmtKind::Try {
+                body,
+                handlers,
+                else_body,
+                finally_body,
+            } => {
+                if stmts_contain_await(body)
+                    || handlers.iter().any(|h| stmts_contain_await(&h.body))
+                    || else_body.as_ref().map(|b| stmts_contain_await(b)).unwrap_or(false)
+                    || finally_body.as_ref().map(|b| stmts_contain_await(b)).unwrap_or(false)
+                {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn expr_contains_await(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Await(_) => true,
+        ExprKind::Unary { expr, .. } | ExprKind::Attr { value: expr, .. } => {
+            expr_contains_await(expr)
+        }
+        ExprKind::Binary { left, right, .. }
+        | ExprKind::Index {
+            value: left,
+            index: right,
+        } => expr_contains_await(left) || expr_contains_await(right),
+        ExprKind::Compare { left, ops } => {
+            expr_contains_await(left) || ops.iter().any(|(_, r)| expr_contains_await(r))
+        }
+        ExprKind::Call { callee, args } => {
+            expr_contains_await(callee) || args.iter().any(|a| expr_contains_await(&a.value))
+        }
+        ExprKind::Slice {
+            value,
+            start,
+            stop,
+            step,
+        } => {
+            expr_contains_await(value)
+                || start.as_deref().map(expr_contains_await).unwrap_or(false)
+                || stop.as_deref().map(expr_contains_await).unwrap_or(false)
+                || step.as_deref().map(expr_contains_await).unwrap_or(false)
+        }
+        ExprKind::List(es) | ExprKind::Tuple(es) => es.iter().any(expr_contains_await),
+        ExprKind::Dict(entries) => entries
+            .iter()
+            .any(|(k, v)| expr_contains_await(k) || expr_contains_await(v)),
+        ExprKind::FString(parts) => parts.iter().any(|p| match p {
+            FStringPart::Expr { expr, .. } => expr_contains_await(expr),
+            _ => false,
+        }),
+        ExprKind::ListComp {
+            elt, iter, cond, ..
+        } => {
+            expr_contains_await(elt)
+                || expr_contains_await(iter)
+                || cond.as_deref().map(expr_contains_await).unwrap_or(false)
+        }
+        _ => false,
     }
 }
 

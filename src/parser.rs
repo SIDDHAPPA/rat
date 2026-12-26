@@ -91,8 +91,6 @@ impl Parser {
             TokenKind::With => "with",
             TokenKind::Lambda => "lambda",
             TokenKind::Yield => "yield",
-            TokenKind::Async => "async",
-            TokenKind::Await => "await",
             TokenKind::Global => "global",
             TokenKind::Nonlocal => "nonlocal",
             TokenKind::Del => "del",
@@ -118,7 +116,7 @@ impl Parser {
                 ));
             }
             let item = match self.peek_kind() {
-                TokenKind::Def => TopItem::Func(self.parse_def()?),
+                TokenKind::Def | TokenKind::Async => TopItem::Func(self.parse_def()?),
                 TokenKind::Class => TopItem::Class(self.parse_class()?),
                 TokenKind::Import | TokenKind::From => TopItem::Import(self.parse_import()?),
                 _ => {
@@ -227,6 +225,12 @@ impl Parser {
     }
 
     fn parse_def(&mut self) -> Result<FnDef, Diagnostic> {
+        let is_async = if matches!(self.peek_kind(), TokenKind::Async) {
+            self.advance();
+            true
+        } else {
+            false
+        };
         let def_tok = self.expect(&TokenKind::Def, "`def`")?;
         let (name, name_span) = self.expect_ident("function name")?;
         let type_params = self.parse_type_params()?;
@@ -277,6 +281,7 @@ impl Parser {
         Ok(FnDef {
             id: self.fresh_id(),
             name,
+            is_async,
             type_params,
             params,
             ret_ann,
@@ -340,6 +345,12 @@ impl Parser {
                     let m = self.parse_def()?;
                     end_span = m.span;
                     methods.push(m);
+                }
+                TokenKind::Async => {
+                    return Err(Diagnostic::new(
+                        "async methods aren't supported yet",
+                        self.peek().span,
+                    ));
                 }
                 TokenKind::Ident(_) => {
                     if !methods.is_empty() {
@@ -1104,6 +1115,16 @@ impl Parser {
     }
 
     fn parse_unary(&mut self) -> Result<Expr, Diagnostic> {
+        if matches!(self.peek_kind(), TokenKind::Await) {
+            let tok = self.advance();
+            let expr = self.parse_unary()?;
+            let span = tok.span.merge(expr.span);
+            return Ok(Expr {
+                id: self.fresh_id(),
+                kind: ExprKind::Await(Box::new(expr)),
+                span,
+            });
+        }
         let op = match self.peek_kind() {
             TokenKind::Minus => Some(UnaryOp::Neg),
             TokenKind::Plus => Some(UnaryOp::Pos),

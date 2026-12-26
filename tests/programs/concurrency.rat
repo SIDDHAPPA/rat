@@ -1,0 +1,46 @@
+async def compute(x: int) -> int:
+    return x * x
+
+async def compute_sum(a: int, b: int) -> int:
+    ra = await compute(a)
+    rb = await compute(b)
+    return ra + rb
+
+def sum_range(start: int, stop: int) -> int:
+    total = 0
+    for i in range(start, stop):
+        total += i
+    return total
+
+def update_shared(m: Mutex[int], val: int):
+    m.set(val)
+
+def fail_worker() -> int:
+    raise ValueError("worker failed")
+
+def main():
+    print(await compute_sum(3, 4))
+    tasks = [compute(1), compute(2), compute(3), compute(4)]
+    print(gather(tasks))
+
+    workers = [
+        spawn(sum_range, 1, 26),
+        spawn(sum_range, 26, 51),
+        spawn(sum_range, 51, 76),
+        spawn(sum_range, 76, 101),
+    ]
+    parts = gather(workers)
+    print(sum(parts))
+
+    shared = Mutex(0)
+    t = spawn(update_shared, shared, 99)
+    t.join()
+    print(shared.get())
+
+    sleep_ms(1)
+
+    bad = spawn(fail_worker)
+    try:
+        print(bad.join())
+    except ValueError as e:
+        print("caught thread error:", e)

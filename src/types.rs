@@ -14,6 +14,8 @@ pub enum Type {
     GenericClass(String, Vec<Type>),
     Protocol(String),
     Optional(Box<Type>),
+    Task(Box<Type>),
+    Mutex(Box<Type>),
     Param(String),
     Exception,
     Range,
@@ -49,6 +51,8 @@ impl Type {
             Type::Var(_) | Type::Unknown => true,
             Type::List(t)
             | Type::Optional(t)
+            | Type::Task(t)
+            | Type::Mutex(t)
             | Type::Enumerate(t)
             | Type::Reversed(t)
             | Type::DictKeys(t)
@@ -82,6 +86,8 @@ impl Type {
             }
             Type::Protocol(name) => unmangle_display(name),
             Type::Optional(inner) => format!("{} | None", inner.display()),
+            Type::Task(inner) => format!("Task[{}]", inner.display()),
+            Type::Mutex(inner) => format!("Mutex[{}]", inner.display()),
             Type::Param(name) => name.clone(),
             Type::Exception => "Exception".into(),
             Type::Range => "range".into(),
@@ -154,6 +160,8 @@ impl Type {
                 }
                 other => format!("Option<{}>", other.to_rust_with(dyn_classes)),
             },
+            Type::Task(inner) => format!("RatTask<{}>", inner.to_rust_with(dyn_classes)),
+            Type::Mutex(inner) => format!("RatMutex<{}>", inner.to_rust_with(dyn_classes)),
             Type::Param(name) => name.clone(),
             Type::Exception => "RatException".into(),
             Type::Range => "RatRange".into(),
@@ -302,6 +310,8 @@ impl TypeStore {
         match self.resolve(ty) {
             Type::List(t) => Type::List(Box::new(self.deep_resolve(&t))),
             Type::Optional(t) => Type::Optional(Box::new(self.deep_resolve(&t))),
+            Type::Task(t) => Type::Task(Box::new(self.deep_resolve(&t))),
+            Type::Mutex(t) => Type::Mutex(Box::new(self.deep_resolve(&t))),
             Type::Dict(k, v) => {
                 Type::Dict(Box::new(self.deep_resolve(&k)), Box::new(self.deep_resolve(&v)))
             }
@@ -329,6 +339,8 @@ impl TypeStore {
             Type::Var(id) => id == var,
             Type::List(t)
             | Type::Optional(t)
+            | Type::Task(t)
+            | Type::Mutex(t)
             | Type::Enumerate(t)
             | Type::Reversed(t)
             | Type::DictKeys(t)
@@ -371,6 +383,14 @@ impl TypeStore {
             (Type::Optional(x), Type::Optional(y)) => {
                 let inner = self.unify(x, y)?;
                 Ok(Type::Optional(Box::new(inner)))
+            }
+            (Type::Task(x), Type::Task(y)) => {
+                let inner = self.unify(x, y)?;
+                Ok(Type::Task(Box::new(inner)))
+            }
+            (Type::Mutex(x), Type::Mutex(y)) => {
+                let inner = self.unify(x, y)?;
+                Ok(Type::Mutex(Box::new(inner)))
             }
             (Type::Dict(k1, v1), Type::Dict(k2, v2)) => {
                 let k = self.unify(k1, k2)?;
