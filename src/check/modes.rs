@@ -89,6 +89,17 @@ pub fn analyze_modes(program: &Program, typed: &mut Typed) {
                 }
             }
 
+            // `self.next = next` in `__init__` keeps the value, so a new one needn't be copied.
+            let is_kept = |name: &str| {
+                fdef.name == "__init__"
+                    && fdef.body.iter().any(|s| match &s.kind {
+                        StmtKind::Assign { target, value, .. } => {
+                            matches!(target.kind, ExprKind::Attr { .. })
+                                && matches!(&value.kind, ExprKind::Name(n) if n == name)
+                        }
+                        _ => false,
+                    })
+            };
             for (i, p) in sig.params.iter().enumerate() {
                 if p.ty.is_copy() {
                     continue;
@@ -96,7 +107,7 @@ pub fn analyze_modes(program: &Program, typed: &mut Typed) {
                 let old = sig.param_modes[i];
                 let new_mode = if mutated.contains(&p.name) {
                     ParamMode::BorrowMut
-                } else if sig.is_async || rebound.contains(&p.name) {
+                } else if sig.is_async || rebound.contains(&p.name) || is_kept(&p.name) {
                     ParamMode::Owned
                 } else {
                     ParamMode::Borrow

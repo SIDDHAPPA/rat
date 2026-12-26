@@ -1,0 +1,157 @@
+# Exceptions show the values that nodes had, also where nodes are moved instead of copied.
+class Node:
+    val: int
+    left: Node | None
+    right: Node | None
+    tags: list[int]
+
+    def __init__(self, val: int, left: Node | None = None, right: Node | None = None):
+        self.val = val
+        self.left = left
+        self.right = right
+        self.tags = []
+
+
+class Picky:
+    val: int
+    next: Picky | None
+
+    def __init__(self, val: int, next: Picky | None = None):
+        self.next = next
+        if val < 0:
+            raise ValueError("negative")
+        self.val = val
+
+
+class Plain:
+    val: int
+    next: Plain | None = None
+    extra: int = 0
+
+
+def check(n: int) -> int:
+    if n % 3 == 0:
+        raise ValueError(f"bad {n}")
+    return n
+
+
+def touch(n: Node, v: int):
+    n.val = check(n.val + v)
+
+
+def cut(n: Node, v: int):
+    if n.right is not None:
+        n.right.left = None
+    n.val = check(n.val + v)
+
+
+def cut_deep(n: Node, v: int):
+    cut(n, v)
+
+
+def up(y: Node, v: int) -> Node:
+    x = y.left
+    if x is None:
+        return y
+    y.left = x.right
+    y.tags.append(v)
+    x.right = y
+    touch(x, v)
+    return x
+
+
+def up_and_cut(y: Node, v: int) -> Node:
+    x = y.left
+    if x is None:
+        return y
+    y.left = x.right
+    x.right = y
+    cut_deep(x, v)
+    return x
+
+
+def up_twice(y: Node, v: int) -> Node:
+    x = y.left
+    if x is None:
+        return y
+    y.left = None
+    x.right = y
+    if v > 3:
+        touch(x, v)
+        return x
+    z = x
+    touch(z, v)
+    z.right = None
+    return z
+
+
+def up_field(y: Node, v: int) -> Node:
+    x = Node(v)
+    x.left = y.left
+    for i in range(3):
+        touch(x, i + v)
+    return x
+
+
+def link(a: Node, b: Node, v: int) -> Node:
+    a.left = b
+    touch(a, v)
+    return a
+
+
+class Box:
+    top: Node
+    list: Picky | None = None
+    plain: Plain | None = None
+
+    def step(self, kind: int, v: int):
+        if kind == 0:
+            self.top = up(self.top, v)
+        elif kind == 1:
+            self.top = up_and_cut(self.top, v)
+        elif kind == 2:
+            self.top = up_twice(self.top, v)
+        elif kind == 3:
+            self.top = up_field(self.top, v)
+        elif kind == 4:
+            self.list = Picky(v - 4, self.list)
+        elif kind == 5:
+            self.plain = Plain(check(v), self.plain, 1)
+        elif kind == 6:
+            self.plain = Plain(v, self.plain, check(v))
+        else:
+            spare = Node(100)
+            try:
+                self.top = link(spare, self.top, v)
+            finally:
+                print("spare", spare.val, spare.left is None)
+
+
+def tree() -> Node:
+    return Node(5, Node(4, Node(1), Node(2)), Node(7))
+
+
+def inside():
+    a: Plain | None = Plain(1, Plain(2))
+    b: Plain | None = None
+    for v in range(1, 5):
+        try:
+            if a is not None:
+                b = a.next
+                a.next = Plain(check(v))
+                a = Plain(v, a, check(v + 1))
+        except ValueError as e:
+            print(e)
+        print(a, b)
+
+
+for kind in range(8):
+    for v in range(1, 9):
+        box = Box(tree(), Picky(1), Plain(1))
+        for again in range(2):
+            try:
+                box.step(kind, v)
+            except ValueError as e:
+                print("error:", e)
+            print(kind, v, box)
+inside()

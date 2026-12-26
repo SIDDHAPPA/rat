@@ -1,6 +1,6 @@
 use crate::ast::*;
 use crate::check::changes::{field_path, is_inside};
-use crate::check::{AttrKind, CallKind, ParamMode};
+use crate::check::{AttrKind, ParamMode};
 use crate::codegen::expr::{literal_index, tuple_position};
 use crate::codegen::{Codegen, FnCtx, Frame};
 use crate::types::{escape_rust_ident, escape_rust_type_name, Type};
@@ -34,6 +34,63 @@ impl<'a> Codegen<'a> {
             Some(Frame::TryClosure) => self.line("return RatFlow::Continue;"),
             _ => self.line("continue;"),
         }
+    }
+
+    pub fn emit_block(&mut self, stmts: &[Stmt], ctx: &FnCtx) {
+        for (i, s) in stmts.iter().enumerate() {
+            self.emit_stmt(s, ctx);
+            if let Some((from, to)) = self.put_back(s) {
+                self.emit_put_back(&from, &to, &stmts[i + 1..], ctx);
+                return;
+            }
+        }
+    }
+
+    /// Runs `rest`, and copies `from` to `to` if there is an exception.
+    fn emit_put_back(&mut self, from: &Expr, to: &Expr, rest: &[Stmt], ctx: &FnCtx) {
+        let result = self.fresh_tmp();
+        let ret = self.rt(&ctx.ret_ty);
+        self.line(&format!("let {} = rat_try(|| -> RatFlow<{}> {{", result, ret));
+        self.indent += 1;
+        self.frames.push(Frame::TryClosure);
+        self.last_loc = ("", 0);
+        let var = field_path(from).and_then(|p| p.split('.').next().map(str::to_string));
+        self.kept_var = var;
+        self.emit_block(rest, ctx);
+        self.kept_var = None;
+        self.frames.pop();
+        self.indent -= 1;
+        self.line("});");
+        self.line(&format!("match {} {{", result));
+        self.indent += 1;
+        self.line("Ok(RatFlow::Return(__rat_v)) => {");
+        self.indent += 1;
+        self.emit_return_val("__rat_v", false);
+        self.indent -= 1;
+        self.line("}");
+        self.line("Ok(RatFlow::Raise(__rat_p)) | Err(__rat_p) => {");
+        self.indent += 1;
+        self.lent_raw = Some(from.id);
+        let source = self.emit_mut_ref(from, ctx);
+        self.lent_raw = Some(to.id);
+        let place = self.emit_mut_ref(to, ctx);
+        self.lent_raw = None;
+        if self.declared_type(from) == self.declared_type(to) {
+            self.line(&format!("let __rat_v = (*({})).clone();", source));
+            self.line(&format!("*({}) = __rat_v;", place));
+        } else {
+            let is_boxed = matches!(self.declared_type(to), Type::Class(_));
+            self.line(&format!("if let Some(__rat_v) = (*({})).clone() {{", source));
+            self.line(&format!("    *({}) = {}__rat_v;", place, if is_boxed { "*" } else { "" }));
+            self.line("}");
+        }
+        self.line(&self.raise_payload("__rat_p"));
+        self.indent -= 1;
+        self.line("}");
+        self.line("_ => unreachable!(),");
+        self.indent -= 1;
+        self.line("}");
+        self.last_loc = ("", 0);
     }
 
     pub fn emit_stmt(&mut self, stmt: &Stmt, ctx: &FnCtx) {
@@ -182,9 +239,7 @@ impl<'a> Codegen<'a> {
                     && else_body.is_none()
                     && is_name_main_guard(&branches[0].0)
                 {
-                    for s in &branches[0].1 {
-                        self.emit_stmt(s, ctx);
-                    }
+                    self.emit_block(&branches[0].1, ctx);
                     return;
                 }
                 for (i, (cond, body)) in branches.iter().enumerate() {
@@ -196,18 +251,14 @@ impl<'a> Codegen<'a> {
                     }
                     self.indent += 1;
                     self.last_loc = ("", 0);
-                    for s in body {
-                        self.emit_stmt(s, ctx);
-                    }
+                    self.emit_block(body, ctx);
                     self.indent -= 1;
                 }
                 if let Some(eb) = else_body {
                     self.line("} else {");
                     self.indent += 1;
                     self.last_loc = ("", 0);
-                    for s in eb {
-                        self.emit_stmt(s, ctx);
-                    }
+                    self.emit_block(eb, ctx);
                     self.indent -= 1;
                 }
                 self.line("}");
@@ -219,9 +270,7 @@ impl<'a> Codegen<'a> {
                 self.indent += 1;
                 self.last_loc = ("", 0);
                 self.frames.push(Frame::Loop);
-                for s in body {
-                    self.emit_stmt(s, ctx);
-                }
+                self.emit_block(body, ctx);
                 self.frames.pop();
                 self.indent -= 1;
                 self.line("}");
@@ -244,9 +293,7 @@ impl<'a> Codegen<'a> {
                     }
                 }
                 self.frames.push(Frame::Loop);
-                for s in body {
-                    self.emit_stmt(s, ctx);
-                }
+                self.emit_block(body, ctx);
                 self.frames.pop();
                 self.indent -= 1;
                 self.line("}");
@@ -277,9 +324,7 @@ impl<'a> Codegen<'a> {
         ));
         self.indent += 1;
         self.frames.push(Frame::TryClosure);
-        for s in body {
-            self.emit_stmt(s, ctx);
-        }
+        self.emit_block(body, ctx);
         self.frames.pop();
         self.line("RatFlow::Normal");
         self.indent -= 1;
@@ -299,9 +344,7 @@ impl<'a> Codegen<'a> {
             ));
             self.indent += 1;
             self.frames.push(Frame::TryClosure);
-            for s in eb {
-                self.emit_stmt(s, ctx);
-            }
+            self.emit_block(eb, ctx);
             self.frames.pop();
             self.line("RatFlow::Normal");
             self.indent -= 1;
@@ -346,9 +389,7 @@ impl<'a> Codegen<'a> {
                 self.indent += 1;
                 self.frames.push(Frame::TryClosure);
                 self.exc_var_stack.push(e_var.clone());
-                for s in &h.body {
-                    self.emit_stmt(s, ctx);
-                }
+                self.emit_block(&h.body, ctx);
                 self.exc_var_stack.pop();
                 self.frames.pop();
                 self.line("RatFlow::Normal");
@@ -374,9 +415,7 @@ impl<'a> Codegen<'a> {
 
         // Run finally inline before propagating control flow or uncaught errors.
         if let Some(fb) = finally_body {
-            for s in fb {
-                self.emit_stmt(s, ctx);
-            }
+            self.emit_block(fb, ctx);
         }
 
         let has_enclosing_loop_or_try = !self.frames.is_empty();
@@ -427,9 +466,8 @@ impl<'a> Codegen<'a> {
         true
     }
 
-    /// In `cur = cur.next` and `self.head = Node(v, self.head)`, the old value of the target
-    /// isn't needed any more, so it can be taken instead of copied. Copying would make building
-    /// or walking a list take quadratic time. Gives the part of `value` to take.
+    /// In `cur = cur.next`, the old value of the target isn't needed any more, so it can be taken
+    /// instead of copied. Copying would make walking a list take quadratic time. Gives the part of `value` to take.
     fn part_to_take<'e>(&self, target: &Expr, value: &'e Expr, ctx: &FnCtx) -> Option<&'e Expr> {
         let path = field_path(target)?;
         let can_change = match &target.kind {
@@ -446,25 +484,6 @@ impl<'a> Codegen<'a> {
             ExprKind::Attr { .. } => {
                 field_path(value).filter(|p| is_inside(p, &path))?;
                 (self.declared_type(value) == self.declared_type(target)).then_some(value)?
-            }
-            // Nothing else here can read the target or raise an exception once it is taken.
-            ExprKind::Call { args, .. } => {
-                let kind = &self.typed.call_info.get(&value.id)?.kind;
-                if !matches!(kind, CallKind::ClassFieldInit(_)) {
-                    return None;
-                }
-                let (same, others): (Vec<&Expr>, Vec<&Expr>) = args
-                    .iter()
-                    .map(|a| &a.value)
-                    .partition(|a| field_path(a).as_ref() == Some(&path));
-                let is_apart = |e: &&Expr| match field_path(e) {
-                    Some(p) => !is_inside(&p, &path) && !is_inside(&path, &p),
-                    None => is_literal(e),
-                };
-                if same.len() != 1 || !others.iter().all(is_apart) {
-                    return None;
-                }
-                same[0]
             }
             _ => return None,
         };
@@ -782,9 +801,7 @@ impl<'a> Codegen<'a> {
         ));
         self.indent += 1;
         self.frames.push(Frame::TryClosure);
-        for s in body {
-            self.emit_stmt(s, ctx);
-        }
+        self.emit_block(body, ctx);
         self.frames.pop();
         self.line("RatFlow::Normal");
         self.indent -= 1;
@@ -852,16 +869,12 @@ impl<'a> Codegen<'a> {
                 self.line(&format!("if {} {{", gv));
                 self.indent += 1;
                 self.line(&format!("{} = true;", matched_flag));
-                for s in &arm.body {
-                    self.emit_stmt(s, ctx);
-                }
+                self.emit_block(&arm.body, ctx);
                 self.indent -= 1;
                 self.line("}");
             } else {
                 self.line(&format!("{} = true;", matched_flag));
-                for s in &arm.body {
-                    self.emit_stmt(s, ctx);
-                }
+                self.emit_block(&arm.body, ctx);
             }
             self.indent -= 1;
             self.line("}");
@@ -1095,17 +1108,5 @@ impl<'a> Codegen<'a> {
                 }
             }
         }
-    }
-}
-
-fn is_literal(e: &Expr) -> bool {
-    match &e.kind {
-        ExprKind::Int(_)
-        | ExprKind::Float(_)
-        | ExprKind::Str(_)
-        | ExprKind::Bool(_)
-        | ExprKind::None => true,
-        ExprKind::Unary { op: UnaryOp::Neg, expr } => is_literal(expr),
-        _ => false,
     }
 }

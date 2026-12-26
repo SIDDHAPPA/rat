@@ -41,6 +41,9 @@ pub struct Codegen<'a> {
     pub version: Option<Version>,
     /// The argument that is lent as it is declared, even if it is known not to be None.
     pub lent_raw: Option<crate::ast::NodeId>,
+    /// A variable that is still needed after an exception, so it isn't moved in a way that Rust
+    /// can see.
+    pub kept_var: Option<String>,
     /// The fields of `self` that methods read.
     pub self_reads: HashMap<String, Option<HashSet<String>>>,
     /// Working out a constant doesn't change which line the program is at.
@@ -151,6 +154,7 @@ pub fn generate_with_mode(
         giving: Giving::default(),
         version: None,
         lent_raw: None,
+        kept_var: None,
         self_reads: HashMap::new(),
         in_constant: false,
         boxed_classes: find_boxed_classes(typed),
@@ -1461,9 +1465,7 @@ impl<'a> Codegen<'a> {
             if needs_stack_check {
                 self.line("rat_stack_check();");
             }
-            for s in &f.body {
-                self.emit_stmt(s, &ctx);
-            }
+            self.emit_block(&f.body, &ctx);
             if sig.ret == Type::None {
                 self.line("()");
             } else if matches!(sig.ret, Type::Optional(_)) {
@@ -1491,9 +1493,7 @@ impl<'a> Codegen<'a> {
                 self.line(&format!("let mut {} = RatParam::new({});", rname, rname));
             }
             self.emit_hoisted_locals(f.id, &ctx);
-            for s in &f.body {
-                self.emit_stmt(s, &ctx);
-            }
+            self.emit_block(&f.body, &ctx);
             if self.returns_err && matches!(sig.ret, Type::Optional(_) | Type::None) {
                 self.line("return Ok(Default::default());");
             } else if matches!(sig.ret, Type::Optional(_)) {

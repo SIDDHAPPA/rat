@@ -132,7 +132,7 @@ def insert(node: Node | None, key: int) -> Node:
     return node
 ```
 
-Values are copied when they are assigned or returned, but Rat moves a node instead when nobody can tell, as in `node.left = insert(node.left, key)`.
+Values are copied when they are assigned or returned, but Rat moves a node instead when nobody can tell, as in `node.left = insert(node.left, key)`. That also works inside a `try`: if an exception happens, every node has the value it would have had with copies.
 
 ### Constants, `hashdict` & Sorting by a Key
 ```python

@@ -633,7 +633,7 @@ impl<'a> Codegen<'a> {
                 let p = self.emit_place_name(n, ctx);
                 let is_moved = self.typed.moved_nodes.contains(&expr.id);
                 if is_moved || self.is_taken(expr) {
-                    let v = if is_moved { p } else { format!("std::mem::take(&mut {})", p) };
+                    let v = if is_moved && self.kept_var.as_ref() != Some(n) { p } else { format!("std::mem::take(&mut {})", p) };
                     return match (self.typed.narrowed.contains(&expr.id), &ty) {
                         (false, _) => v,
                         (true, Type::Class(_) | Type::GenericClass(_, _)) => format!("(*({}).unwrap())", v),
@@ -1988,7 +1988,15 @@ impl<'a> Codegen<'a> {
     }
 
     fn given_arg(&self, call_id: NodeId, arg_map: &[Option<usize>], args: &[CallArg]) -> Option<NodeId> {
-        arg_map[self.given_param(call_id)?].map(|ai| args[ai].value.id)
+        let param = self.given_param(call_id)?;
+        let arg = &args[arg_map[param]?].value;
+        // A parameter that can't be None gets the object inside.
+        let key = match &self.typed.call_info.get(&call_id)?.kind {
+            CallKind::UserFn(f) => f.clone(),
+            CallKind::ClassMethod { class_name, method } => format!("{}::{}", class_name, method),
+            _ => return None,
+        };
+        (self.declared_type(arg) == self.typed.func_sigs[&key].params[param].ty).then_some(arg.id)
     }
 
     #[allow(clippy::too_many_arguments)]
