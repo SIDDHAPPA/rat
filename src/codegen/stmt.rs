@@ -11,6 +11,8 @@ impl<'a> Codegen<'a> {
     fn emit_return_val(&mut self, val: &str, is_async: bool) {
         if self.in_try_closure() {
             self.line(&format!("return RatFlow::Return({});", val));
+        } else if self.returns_err {
+            self.line(&format!("return Ok({});", val));
         } else if is_async {
             self.line(&format!("break 'rat_body {};", val));
         } else {
@@ -63,6 +65,8 @@ impl<'a> Codegen<'a> {
                     self.emit_return_val(&v, ctx.is_async);
                 } else if self.in_try_closure() {
                     self.line("return RatFlow::Return(());");
+                } else if self.returns_err {
+                    self.line("return Ok(());");
                 } else if ctx.is_async {
                     self.line("break 'rat_body ();");
                 } else {
@@ -72,14 +76,14 @@ impl<'a> Codegen<'a> {
             StmtKind::Raise(opt) => match opt {
                 None => {
                     if let Some(ev) = self.exc_var_stack.last().cloned() {
-                        self.line(&format!("rat_raise_exc({}.clone());", ev));
+                        self.line(&format!("{};", self.raise_again(&format!("{}.clone()", ev))));
                     } else {
-                        self.line("rat_raise(\"RuntimeError\", String::new());");
+                        self.line(&format!("{};", self.raise_new("RuntimeError", "String::new()")));
                     }
                 }
                 Some(e) => match &e.kind {
                     ExprKind::Name(n) => {
-                        self.line(&format!("rat_raise({:?}, String::new());", n));
+                        self.line(&format!("{};", self.raise_new(n, "String::new()")));
                     }
                     ExprKind::Call { callee, args } => {
                         let kind = match &callee.kind {
@@ -97,9 +101,9 @@ impl<'a> Codegen<'a> {
                         } else {
                             "String::new()".to_string()
                         };
-                        self.line(&format!("rat_raise({:?}, {});", kind, msg));
+                        self.line(&format!("{};", self.raise_new(kind, &msg)));
                     }
-                    _ => self.line("rat_raise(\"RuntimeError\", String::new());"),
+                    _ => self.line(&format!("{};", self.raise_new("RuntimeError", "String::new()"))),
                 },
             },
             StmtKind::Assert { cond, msg } => {
@@ -110,8 +114,9 @@ impl<'a> Codegen<'a> {
                     "String::new()".to_string()
                 };
                 self.line(&format!(
-                    "if !({}) {{ rat_raise(\"AssertionError\", {}); }}",
-                    cs, m
+                    "if !({}) {{ {}; }}",
+                    cs,
+                    self.raise_new("AssertionError", &m)
                 ));
             }
             StmtKind::Delete(targets) => {
@@ -260,7 +265,7 @@ impl<'a> Codegen<'a> {
 
         // Run try body inside catch_unwind closure.
         self.line(&format!(
-            "let {}: Result<RatFlow<{}>, RatPayload> = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> RatFlow<{}> {{",
+            "let {}: Result<RatFlow<{}>, RatPayload> = rat_try(|| -> RatFlow<{}> {{",
             r_var, ret_r, ret_r
         ));
         self.indent += 1;
@@ -271,7 +276,7 @@ impl<'a> Codegen<'a> {
         self.frames.pop();
         self.line("RatFlow::Normal");
         self.indent -= 1;
-        self.line("}));");
+        self.line("});");
 
         // Match result to run else or except handlers.
         self.line(&format!(
@@ -282,7 +287,7 @@ impl<'a> Codegen<'a> {
 
         if let Some(eb) = else_body {
             self.line(&format!(
-                "Ok(RatFlow::Normal) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> RatFlow<{}> {{",
+                "Ok(RatFlow::Normal) => rat_try(|| -> RatFlow<{}> {{",
                 ret_r
             ));
             self.indent += 1;
@@ -293,7 +298,7 @@ impl<'a> Codegen<'a> {
             self.frames.pop();
             self.line("RatFlow::Normal");
             self.indent -= 1;
-            self.line("})),");
+            self.line("}),");
         } else {
             self.line("Ok(RatFlow::Normal) => Ok(RatFlow::Normal),");
         }
@@ -328,7 +333,7 @@ impl<'a> Codegen<'a> {
                     self.line(&format!("{} = {}.clone();", self.bind_place(n), e_var));
                 }
                 self.line(&format!(
-                    "std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> RatFlow<{}> {{",
+                    "rat_try(|| -> RatFlow<{}> {{",
                     ret_r
                 ));
                 self.indent += 1;
@@ -341,7 +346,7 @@ impl<'a> Codegen<'a> {
                 self.frames.pop();
                 self.line("RatFlow::Normal");
                 self.indent -= 1;
-                self.line("}))");
+                self.line("})");
                 self.indent -= 1;
             }
             if has_bare {
@@ -373,6 +378,8 @@ impl<'a> Codegen<'a> {
         self.line("Ok(RatFlow::Normal) => {},");
         if self.in_try_closure() {
             self.line("Ok(RatFlow::Return(__rat_v)) => return RatFlow::Return(__rat_v),");
+        } else if self.returns_err {
+            self.line("Ok(RatFlow::Return(__rat_v)) => return Ok(__rat_v),");
         } else {
             self.line("Ok(RatFlow::Return(__rat_v)) => return __rat_v,");
         }
@@ -391,7 +398,9 @@ impl<'a> Codegen<'a> {
         } else {
             self.line("Ok(RatFlow::Break) | Ok(RatFlow::Continue) => unreachable!(),");
         }
-        self.line("Err(__rat_p) => std::panic::resume_unwind(__rat_p),");
+        self.line("Ok(RatFlow::Raise(__rat_p)) | Err(__rat_p) => {");
+        self.line(&format!("    {}", self.raise_payload("__rat_p")));
+        self.line("}");
         self.indent -= 1;
         self.line("}");
 
@@ -438,9 +447,8 @@ impl<'a> Codegen<'a> {
                 self.line("}");
             }
             ExprKind::Attr { .. } => {
-                let val_ty = self.typed.node_types.get(&target.id);
                 let rhs_tmp = self.fresh_tmp();
-                let rhs = self.emit_value_coerced(value, val_ty, ctx);
+                let rhs = self.emit_field_value(target, value, ctx);
                 let mut temps = Vec::new();
                 let lhs = self.emit_mut_place_with_temps(target, ctx, &mut temps);
                 self.line("{");
@@ -637,7 +645,7 @@ impl<'a> Codegen<'a> {
                 let root = self.typed.place_root(recv);
                 let arg_map = &self.typed.call_info[&expr.id].arg_map;
                 let call =
-                    self.emit_method_on(&format!("&mut {}", place), root, &key, arg_map, args, ctx);
+                    self.emit_method_on(expr.id, &format!("&mut {}", place), root, &key, arg_map, args, ctx);
                 temps.push((self.fresh_tmp(), call));
                 place
             }
@@ -698,7 +706,7 @@ impl<'a> Codegen<'a> {
 
         let ret_r = self.rt(&ctx.ret_ty);
         self.line(&format!(
-            "let {} = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> RatFlow<{}> {{",
+            "let {} = rat_try(|| -> RatFlow<{}> {{",
             res_tmp, ret_r
         ));
         self.indent += 1;
@@ -709,7 +717,7 @@ impl<'a> Codegen<'a> {
         self.frames.pop();
         self.line("RatFlow::Normal");
         self.indent -= 1;
-        self.line("}));");
+        self.line("});");
 
         if is_file {
             self.line(&format!("rat_file_close(&{});", ctx_tmp));
@@ -727,6 +735,8 @@ impl<'a> Codegen<'a> {
         } else {
             if ctx.is_async {
                 self.line("Ok(RatFlow::Return(__rat_v)) => break 'rat_body __rat_v,");
+            } else if self.returns_err {
+                self.line("Ok(RatFlow::Return(__rat_v)) => return Ok(__rat_v),");
             } else {
                 self.line("Ok(RatFlow::Return(__rat_v)) => return __rat_v,");
             }
@@ -737,7 +747,9 @@ impl<'a> Codegen<'a> {
                 self.line("Ok(RatFlow::Break | RatFlow::Continue) => unreachable!(),");
             }
         }
-        self.line("Err(__rat_p) => std::panic::resume_unwind(__rat_p),");
+        self.line("Ok(RatFlow::Raise(__rat_p)) | Err(__rat_p) => {");
+        self.line(&format!("    {}", self.raise_payload("__rat_p")));
+        self.line("}");
         self.indent -= 1;
         self.line("}");
     }

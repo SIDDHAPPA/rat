@@ -40,6 +40,15 @@ enum RatFlow<R> {
     Return(R),
     Break,
     Continue,
+    Raise(RatPayload),
+}
+
+/// Runs the code of a `try`, where an exception can be returned or can unwind.
+fn rat_try<R>(body: impl FnOnce() -> RatFlow<R>) -> Result<RatFlow<R>, RatPayload> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)) {
+        Ok(RatFlow::Raise(payload)) => Err(payload),
+        result => result,
+    }
 }
 
 fn rat_builtin_exc_parent(kind: &str) -> Option<&'static str> {
@@ -130,6 +139,11 @@ fn rat_raise(kind: &str, msg: String) -> ! {
     std::panic::resume_unwind(Box::new(RatException::new(kind, msg)));
 }
 
+#[cold]
+fn rat_payload(kind: &str, msg: String) -> RatPayload {
+    Box::new(RatException::new(kind, msg))
+}
+
 fn rat_raise_exc(exc: RatException) -> ! {
     std::panic::resume_unwind(Box::new(exc));
 }
@@ -202,6 +216,13 @@ fn rat_print_error(exc: &RatException) {
     if !exc.file.is_empty() && exc.line > 0 {
         eprintln!("  --> {}:{}", exc.file, exc.line);
     }
+}
+
+fn rat_div_or(a: f64, b: f64) -> Result<f64, RatPayload> {
+    if b == 0.0 {
+        return Err(rat_payload("ZeroDivisionError", "division by zero".to_string()));
+    }
+    Ok(a / b)
 }
 
 fn rat_div(a: f64, b: f64) -> f64 {
@@ -674,6 +695,13 @@ fn rat_at<T>(xs: &Vec<T>, idx: i64) -> &T {
     }
 }
 
+fn rat_at_or<T>(xs: &Vec<T>, idx: i64) -> Result<&T, RatPayload> {
+    match rat_norm_index(xs.len(), idx) {
+        Some(i) => Ok(&xs[i]),
+        None => Err(rat_payload("IndexError", "list index out of range".to_string())),
+    }
+}
+
 fn rat_at_mut<T>(xs: &mut Vec<T>, idx: i64) -> &mut T {
     match rat_norm_index(xs.len(), idx) {
         Some(i) => &mut xs[i],
@@ -749,6 +777,13 @@ fn rat_dict_ref<'a, K: Ord + RatShow, V>(
     }
 }
 
+fn rat_dict_ref_or<'a, K: Ord + RatShow, V>(
+    d: &'a std::collections::BTreeMap<K, V>,
+    k: &K,
+) -> Result<&'a V, RatPayload> {
+    d.get(k).ok_or_else(|| rat_payload("KeyError", k.rat_repr()))
+}
+
 fn rat_dict_mut<'a, K: Ord + RatShow, V>(
     d: &'a mut std::collections::BTreeMap<K, V>,
     k: &K,
@@ -767,6 +802,20 @@ fn rat_dict_pop<K: Ord + RatShow, V>(
         Some(v) => v,
         None => panic!("KeyError: {}", k.rat_repr()),
     }
+}
+
+fn rat_floordiv_or(a: i64, b: i64) -> Result<i64, RatPayload> {
+    if b == 0 {
+        return Err(rat_payload("ZeroDivisionError", "division by zero".to_string()));
+    }
+    Ok(rat_floordiv(a, b))
+}
+
+fn rat_mod_or(a: i64, b: i64) -> Result<i64, RatPayload> {
+    if b == 0 {
+        return Err(rat_payload("ZeroDivisionError", "division by zero".to_string()));
+    }
+    Ok(rat_mod(a, b))
 }
 
 fn rat_floordiv(a: i64, b: i64) -> i64 {
@@ -1145,6 +1194,82 @@ impl<T> std::ops::DerefMut for RatParam<'_, T> {
     }
 }
 
+/// Where a task leaves a value that it was lent.
+struct RatLoan<T>(std::sync::Arc<std::sync::Mutex<Option<T>>>);
+
+impl<T> RatLoan<T> {
+    fn new() -> Self {
+        RatLoan(std::sync::Arc::new(std::sync::Mutex::new(None)))
+    }
+
+    fn lend(&self, value: T) -> RatLent<T> {
+        RatLent { value: Some(value), loan: Some(RatLoan(std::sync::Arc::clone(&self.0))) }
+    }
+
+    /// The value that the task gave back.
+    fn take(&self) -> Option<T> {
+        rat_lock(&self.0).take()
+    }
+}
+
+/// A parameter that an `async def` changes. It goes back to the caller when the task ends.
+struct RatLent<T> {
+    value: Option<T>,
+    loan: Option<RatLoan<T>>,
+}
+
+impl<T> RatLent<T> {
+    fn new(value: T) -> Self {
+        RatLent { value: Some(value), loan: None }
+    }
+}
+
+impl<T> std::ops::Deref for RatLent<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        self.value.as_ref().unwrap()
+    }
+}
+
+impl<T> std::ops::DerefMut for RatLent<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        self.value.as_mut().unwrap()
+    }
+}
+
+impl<T> Drop for RatLent<T> {
+    fn drop(&mut self) {
+        if let Some(loan) = &self.loan {
+            *rat_lock(&loan.0) = self.value.take();
+        }
+    }
+}
+
+/// Awaits a task and gives its error as a value.
+struct RatOutcome<R>(RatTask<R>);
+
+impl<R: Send + 'static> std::future::Future for RatOutcome<R> {
+    type Output = Result<R, RatPayload>;
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        let task = std::pin::Pin::new(&mut self.0);
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| task.poll(cx))) {
+            Ok(poll) => poll.map(Ok),
+            Err(p) => std::task::Poll::Ready(Err(p)),
+        }
+    }
+}
+
+fn rat_outcome<R: Send + 'static>(task: RatTask<R>) -> Result<R, RatPayload> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| task.wait()))
+}
+
+fn rat_unwrap_outcome<R>(outcome: Result<R, RatPayload>) -> R {
+    outcome.unwrap_or_else(|p| std::panic::resume_unwind(p))
+}
+
 #[derive(Default)]
 struct RatRange {
     cur: i64,
@@ -1219,6 +1344,18 @@ fn rat_input(prompt: &str) -> String {
         }
     }
     line
+}
+
+fn rat_parse_int_or(s: &str) -> Result<i64, RatPayload> {
+    s.trim().parse().map_err(|_| {
+        rat_payload("ValueError", format!("invalid literal for int(): '{}'", s))
+    })
+}
+
+fn rat_parse_float_or(s: &str) -> Result<f64, RatPayload> {
+    s.trim().parse().map_err(|_| {
+        rat_payload("ValueError", format!("could not convert string to float: '{}'", s))
+    })
 }
 
 fn rat_parse_int(s: &str) -> i64 {

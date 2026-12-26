@@ -1,6 +1,8 @@
 pub mod expr;
 pub mod stmt;
+mod raising;
 
+use crate::codegen::raising::{find_raising, Raising, RETURNS_ERR};
 use crate::ast::*;
 use crate::check::{holds_by_value, order_methods};
 use crate::check::{FuncSig, ParamMode, Typed, TOPLEVEL_ID};
@@ -30,6 +32,9 @@ pub struct Codegen<'a> {
     pub rebound_params: HashSet<String>,
     /// Classes that enums hold in a `Box`, because objects of them contain that enum again.
     pub boxed_classes: HashSet<String>,
+    pub raising: Raising,
+    /// Is this the version of a function that returns its exceptions?
+    pub returns_err: bool,
 }
 
 pub struct FnCtx {
@@ -128,6 +133,8 @@ pub fn generate_with_mode(
         exc_var_stack: Vec::new(),
         rebound_params: HashSet::new(),
         boxed_classes: find_boxed_classes(typed),
+        raising: find_raising(program, typed),
+        returns_err: false,
     };
 
     cg.line("#![allow(warnings, arithmetic_overflow, unconditional_panic)]");
@@ -1356,6 +1363,9 @@ impl<'a> Codegen<'a> {
             match mode {
                 ParamMode::Owned => params.push(format!("mut {}: {}", rname, rty)),
                 ParamMode::Borrow => params.push(format!("mut {}: &{}", rname, rty)),
+                ParamMode::BorrowMut if sig.is_async => {
+                    params.push(format!("mut {}: RatLent<{}>", rname, rty))
+                }
                 ParamMode::BorrowMut => params.push(format!("mut {}: &mut {}", rname, rty)),
             }
         }
@@ -1365,9 +1375,12 @@ impl<'a> Codegen<'a> {
         } else {
             Self::rust_fn_name(&f.name)
         };
+        let fn_name = if self.returns_err { fn_name + RETURNS_ERR } else { fn_name };
         let generics = self.format_type_params_decl(&sig.type_params);
         let ret_str = if sig.is_async {
             format!(" -> RatTask<{}>", self.rt(&sig.ret))
+        } else if self.returns_err {
+            format!(" -> Result<{}, RatPayload>", self.rt(&sig.ret))
         } else if sig.ret == Type::None {
             String::new()
         } else {
@@ -1384,6 +1397,16 @@ impl<'a> Codegen<'a> {
         if sig.is_async {
             self.line("RatTask::from_future(async move {");
             self.indent += 1;
+            for p in &sig.params {
+                if self.rebound_params.contains(&p.name) {
+                    let rname = escape_rust_ident(&p.name);
+                    self.line(&format!("let mut __rat_lent_{} = {};", p.name, rname));
+                    self.line(&format!(
+                        "let mut {} = RatParam::new(&mut *__rat_lent_{});",
+                        rname, p.name
+                    ));
+                }
+            }
             self.emit_hoisted_locals(f.id, &ctx);
             self.line("'rat_body: {");
             self.indent += 1;
@@ -1423,7 +1446,9 @@ impl<'a> Codegen<'a> {
             for s in &f.body {
                 self.emit_stmt(s, &ctx);
             }
-            if matches!(sig.ret, Type::Optional(_)) {
+            if self.returns_err && matches!(sig.ret, Type::Optional(_) | Type::None) {
+                self.line("return Ok(Default::default());");
+            } else if matches!(sig.ret, Type::Optional(_)) {
                 self.line("return None;");
             } else if sig.ret != Type::None {
                 self.line("unreachable!();");
@@ -1432,5 +1457,10 @@ impl<'a> Codegen<'a> {
         self.indent -= 1;
         self.line("}");
         self.rebound_params.clear();
+        if self.raising.fns.contains(sig_key) && !self.returns_err {
+            self.returns_err = true;
+            self.emit_func(f, sig_key, class_name);
+            self.returns_err = false;
+        }
     }
 }

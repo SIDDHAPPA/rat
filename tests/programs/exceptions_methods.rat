@@ -1,0 +1,44 @@
+class Acc:
+    bal: int
+    log: list[str]
+    def __init__(self, bal: int):
+        self.bal = bal
+        self.log = []
+    def take(self, n: int) -> int:
+        self.log.append("take")
+        if n > self.bal:
+            raise ValueError(f"need {n - self.bal} more")
+        self.bal -= n
+        return self.bal
+    def twice(self, n: int) -> "Acc":
+        self.take(n)
+        self.take(n)
+        return self
+    def chk(self) -> None:
+        assert self.bal > 5, "low"
+a = Acc(100)
+for n in [10, 30, 25]:
+    try:
+        a.twice(n).chk()
+        print(a.bal)
+    except ValueError as e:
+        print("no", e, a.bal, len(a.log))
+    except AssertionError as e:
+        print("as", e)
+def push(xs: list[int], n: int) -> int:
+    xs.append(n)
+    if n > 2:
+        raise ValueError("big")
+    return n
+xs: list[int] = []
+t = 0
+for i in range(5):
+    try:
+        t += push(xs, i)
+        while push(xs, i) > 1:
+            break
+        if push(xs, 0) == 0 and not push(xs, 1) == 0:
+            print([push(xs, i), 2], {"a": push(xs, 1)}, f"{push(xs, 2)}", push(xs, 3) if i > 1 else 0)
+    except ValueError as e:
+        print(e, len(xs))
+print(xs, t)

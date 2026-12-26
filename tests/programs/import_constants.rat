@@ -1,0 +1,22 @@
+import os
+import lib.deep.util
+from lib.deep import util
+from lib.deep import util as u
+from math import e, inf, pi
+from math import pi as PI
+
+
+def area(r: float) -> float:
+    return pi * r * r
+
+
+print(pi, PI == pi, e, -inf, round(area(2.0), 3), [pi][0] > 3)
+print(os.path.exists("/"), os.path.exists("/no/such/file"))
+
+print(lib.deep.util.double(2), util.double(3), u.double(4))
+b: lib.deep.util.Box = util.Box(5)
+print(b.n, isinstance(b, lib.deep.util.Box))
+try:
+    lib.deep.util.double(-1)
+except lib.deep.util.Bad as err:
+    print("bad", err)

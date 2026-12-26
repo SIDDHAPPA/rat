@@ -90,20 +90,13 @@ pub fn analyze_modes(program: &Program, typed: &mut Typed) {
             }
 
             for (i, p) in sig.params.iter().enumerate() {
-                if sig.is_async {
-                    if sig.param_modes[i] != ParamMode::Owned {
-                        sig.param_modes[i] = ParamMode::Owned;
-                        changed = true;
-                    }
-                    continue;
-                }
                 if p.ty.is_copy() {
                     continue;
                 }
                 let old = sig.param_modes[i];
                 let new_mode = if mutated.contains(&p.name) {
                     ParamMode::BorrowMut
-                } else if rebound.contains(&p.name) {
+                } else if sig.is_async || rebound.contains(&p.name) {
                     ParamMode::Owned
                 } else {
                     ParamMode::Borrow

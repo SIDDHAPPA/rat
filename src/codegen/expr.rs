@@ -1,6 +1,7 @@
 use crate::ast::*;
 use crate::check::builtins::is_mutating_builtin_method;
 use crate::check::{AttrKind, CallKind, FormatPart, ParamMode};
+use crate::codegen::raising::RETURNS_ERR;
 use crate::codegen::{Codegen, FnCtx};
 use crate::types::{escape_rust_ident, escape_rust_type_name, Type};
 use std::collections::HashSet;
@@ -61,6 +62,11 @@ impl<'a> Codegen<'a> {
     pub fn emit_place(&mut self, expr: &Expr, ctx: &FnCtx) -> String {
         match &expr.kind {
             ExprKind::Name(n) => {
+                match self.typed.attr_info.get(&expr.id) {
+                    Some(AttrKind::MathConst(mc)) => return math_const_rust(mc).to_string(),
+                    Some(AttrKind::SysArgv) => return "rat_sys_argv()".to_string(),
+                    _ => {}
+                }
                 let p = self.emit_place_name(n, ctx);
                 self.narrowed_place(expr, p, false)
             }
@@ -107,11 +113,12 @@ impl<'a> Codegen<'a> {
                 match vt {
                     Type::List(_) => {
                         let base = self.emit_ref(value, ctx);
-                        format!("(*rat_at({}, {}))", base, idx)
+                        format!("(*{})", self.emit_checked(expr.id, "rat_at", &format!("{}, {}", base, idx)))
                     }
                     Type::Dict(_, _) => {
                         let base = self.emit_ref(value, ctx);
-                        format!("(*rat_dict_ref({}, &({})))", base, idx)
+                        let args = format!("{}, &({})", base, idx);
+                        format!("(*{})", self.emit_checked(expr.id, "rat_dict_ref", &args))
                     }
                     Type::Str => {
                         let base = self.emit_ref(value, ctx);
@@ -159,7 +166,10 @@ impl<'a> Codegen<'a> {
         if let Some(e) = self.self_enum(expr, ctx) {
             return format!("&({}::from((*self).clone()))", e);
         }
-        if is_place_expr(expr) && !self.typed.fn_values.contains_key(&expr.id) {
+        if is_place_expr(expr)
+            && !self.typed.fn_values.contains_key(&expr.id)
+            && !self.gives_unboxed(expr)
+        {
             let p = self.emit_place(expr, ctx);
             format!("&({})", p)
         } else {
@@ -186,7 +196,7 @@ impl<'a> Codegen<'a> {
                 } else if n == "self" && ctx.has_self {
                     "self".to_string()
                 } else if ctx.param_modes.get(n) == Some(&ParamMode::BorrowMut) {
-                    if self.rebound_params.contains(n) {
+                    if ctx.is_async || self.rebound_params.contains(n) {
                         format!("&mut *{}", rname)
                     } else {
                         rname
@@ -434,7 +444,85 @@ impl<'a> Codegen<'a> {
         }
     }
 
+    /// Generic code holds a `T | None` as `Option<T>`, but elsewhere an `A | None` is an
+    /// `Option<Box<A>>`. Is this the first when `T` is filled in as `actual`?
+    fn is_unboxed(declared: &Type, actual: &Type) -> bool {
+        let (Type::Optional(d), Type::Optional(a)) = (declared, actual) else {
+            return false;
+        };
+        matches!(**d, Type::Param(_)) && matches!(**a, Type::Class(_) | Type::GenericClass(_, _))
+    }
+
+    /// Does `expr` get an unboxed option out of generic code?
+    fn gives_unboxed(&self, expr: &Expr) -> bool {
+        let declared = match &expr.kind {
+            ExprKind::Attr { value, name } => {
+                let Type::GenericClass(c, _) = self.node_type(value) else {
+                    return false;
+                };
+                let fields = self.typed.classes.get(&c).map(|c| c.fields.iter());
+                fields.and_then(|mut fs| fs.find(|f| f.name == *name)).map(|f| &f.ty)
+            }
+            ExprKind::Await(call) if matches!(call.kind, ExprKind::Call { .. }) => {
+                self.declared_return(call)
+            }
+            ExprKind::Call { .. } => self.declared_return(expr),
+            _ => None,
+        };
+        declared.is_some_and(|d| Self::is_unboxed(d, &self.node_type(expr)))
+    }
+
+    fn declared_return(&self, call: &Expr) -> Option<&Type> {
+        let key = match &self.typed.call_info.get(&call.id)?.kind {
+            CallKind::UserFn(f) => f.clone(),
+            CallKind::ClassMethod { class_name: owner, method }
+            | CallKind::EnumMethod { enum_name: owner, method } => format!("{}::{}", owner, method),
+            _ => return None,
+        };
+        Some(&self.typed.func_sigs.get(&key)?.ret)
+    }
+
+    /// Emits `arg` for a parameter, or a field, that is declared as `declared`.
+    fn emit_arg(&mut self, arg: &Expr, declared: &Type, ctx: &FnCtx) -> String {
+        let want = self.arg_type(arg, declared);
+        let v = self.emit_value_coerced(arg, Some(&want), ctx);
+        if Self::is_unboxed(declared, &want) {
+            self.unbox_option(arg, v)
+        } else {
+            v
+        }
+    }
+
+    /// Turns the `Option<Box<A>>` that `v` makes out of `arg` into an `Option<A>`.
+    fn unbox_option(&self, arg: &Expr, v: String) -> String {
+        if matches!(arg.kind, ExprKind::None) {
+            v
+        } else {
+            format!("({}).map(|__rat_b| *__rat_b)", v)
+        }
+    }
+
+    /// Emits a value to store in the field `target`.
+    pub fn emit_field_value(&mut self, target: &Expr, value: &Expr, ctx: &FnCtx) -> String {
+        let want = self.node_type(target);
+        let v = self.emit_value_coerced(value, Some(&want), ctx);
+        if self.gives_unboxed(target) {
+            self.unbox_option(value, v)
+        } else {
+            v
+        }
+    }
+
     pub fn emit_expr_val(&mut self, expr: &Expr, ctx: &FnCtx) -> String {
+        let v = self.emit_plain_val(expr, ctx);
+        if self.gives_unboxed(expr) {
+            format!("({}).map(std::boxed::Box::new)", v)
+        } else {
+            v
+        }
+    }
+
+    fn emit_plain_val(&mut self, expr: &Expr, ctx: &FnCtx) -> String {
         let ty = self
             .typed
             .node_types
@@ -454,15 +542,10 @@ impl<'a> Codegen<'a> {
             ExprKind::None => "()".to_string(),
             ExprKind::Str(s) => format!("String::from({:?})", s),
             ExprKind::Name(n) => {
-                if let Some(mc) = self.typed.imports.math_from.get(n) {
-                    if matches!(mc.as_str(), "pi" | "e" | "inf") {
-                        return math_const_rust(mc).to_string();
-                    }
-                }
-                if let Some(si) = self.typed.imports.sys_from.get(n) {
-                    if si == "argv" {
-                        return "rat_sys_argv()".to_string();
-                    }
+                match self.typed.attr_info.get(&expr.id) {
+                    Some(AttrKind::MathConst(mc)) => return math_const_rust(mc).to_string(),
+                    Some(AttrKind::SysArgv) => return "rat_sys_argv()".to_string(),
+                    _ => {}
                 }
                 if let Some(fname) = self.typed.fn_values.get(&expr.id).cloned() {
                     let sig = self.typed.func_sigs.get(&fname).unwrap().clone();
@@ -621,6 +704,9 @@ impl<'a> Codegen<'a> {
                 format!("[{}].concat()", pieces.join(", "))
             }
             ExprKind::Await(inner) => {
+                if let Some(call) = self.emit_lending_await(inner, ctx) {
+                    return call;
+                }
                 let v = self.emit_expr_val(inner, ctx);
                 if ctx.is_async {
                     format!("({}).await", v)
@@ -720,7 +806,7 @@ impl<'a> Codegen<'a> {
                     }
                 }
             }
-            ExprKind::Binary { op, left, right } => self.emit_binary(*op, left, right, ctx),
+            ExprKind::Binary { op, left, right } => self.emit_binary(expr.id, *op, left, right, ctx),
             ExprKind::Compare { left, ops } => self.emit_compare(left, ops, ctx),
             ExprKind::List(elts) => {
                 if elts.is_empty() {
@@ -941,7 +1027,7 @@ impl<'a> Codegen<'a> {
         out
     }
 
-    fn emit_binary(&mut self, op: BinOp, left: &Expr, right: &Expr, ctx: &FnCtx) -> String {
+    fn emit_binary(&mut self, id: NodeId, op: BinOp, left: &Expr, right: &Expr, ctx: &FnCtx) -> String {
         let lt = self
             .typed
             .node_types
@@ -1005,7 +1091,7 @@ impl<'a> Codegen<'a> {
         if op == BinOp::Div {
             let l = self.emit_expr_val(left, ctx);
             let r = self.emit_expr_val(right, ctx);
-            return format!("rat_div(({}) as f64, ({}) as f64)", l, r);
+            return self.emit_checked(id, "rat_div", &format!("({}) as f64, ({}) as f64", l, r));
         }
 
         let is_float = lt == Type::Float || rt == Type::Float;
@@ -1043,14 +1129,14 @@ impl<'a> Codegen<'a> {
                 if is_float {
                     format!("rat_floordiv_f({}, {})", lv, rv)
                 } else {
-                    format!("rat_floordiv({}, {})", lv, rv)
+                    self.emit_checked(id, "rat_floordiv", &format!("{}, {}", lv, rv))
                 }
             }
             BinOp::Mod => {
                 if is_float {
                     format!("rat_mod_f({}, {})", lv, rv)
                 } else {
-                    format!("rat_mod({}, {})", lv, rv)
+                    self.emit_checked(id, "rat_mod", &format!("{}, {}", lv, rv))
                 }
             }
             BinOp::Pow => {
@@ -1272,6 +1358,68 @@ impl<'a> Codegen<'a> {
         call
     }
 
+    /// `await f(xs)` where `f` changes `xs`: lends `xs` to the task and takes it back when the
+    /// task ends, also if it ends with an error.
+    fn emit_lending_await(&mut self, call: &Expr, ctx: &FnCtx) -> Option<String> {
+        let ExprKind::Call { args, .. } = &call.kind else {
+            return None;
+        };
+        let cinfo = self.typed.call_info.get(&call.id)?;
+        let CallKind::UserFn(fname) = &cinfo.kind else {
+            return None;
+        };
+        let sig = self.typed.func_sigs.get(fname)?;
+        if !sig.is_async || !sig.param_modes.contains(&ParamMode::BorrowMut) {
+            return None;
+        }
+        let modes = lent_modes(sig);
+        let mut call_args =
+            self.emit_mapped_args(&sig.params, &modes, &cinfo.arg_map, args, None, ctx);
+        let mut before = String::new();
+        let mut after = String::new();
+        for (i, mode) in sig.param_modes.iter().enumerate() {
+            if *mode != ParamMode::BorrowMut {
+                continue;
+            }
+            let loan = self.fresh_tmp();
+            before.push_str(&format!("let {} = RatLoan::new(); ", loan));
+            let given = cinfo.arg_map[i].map(|ai| &args[ai].value);
+            if let Some(arg) = given.filter(|a| self.typed.place_root(a).is_some()) {
+                let (got, want) = (self.node_type(arg), &self.arg_type(arg, &sig.params[i].ty));
+                let is_self = self.self_enum(arg, ctx).is_some();
+                let place = if is_self {
+                    "self".to_string()
+                } else if self.is_repeatable(arg) {
+                    self.emit_mut_ref(arg, ctx)
+                } else {
+                    // Evaluate `xs[next()]` only once.
+                    let mut temps = Vec::new();
+                    let place = self.emit_mut_place_with_temps(arg, ctx, &mut temps);
+                    before.push_str(&join_lets(temps));
+                    let value = format!("({}).clone()", place);
+                    call_args.args[i] = self.coerce(value, &got, want);
+                    format!("&mut {}", place)
+                };
+                let back = self.uncoerce("__rat_v", &got, want, is_self);
+                after.push_str(&format!(
+                    "if let Some(__rat_v) = {}.take() {{ *({}) = {}; }} ",
+                    loan, place, back
+                ));
+            }
+            call_args.args[i] = format!("{}.lend({})", loan, call_args.args[i]);
+        }
+        let task = format!("{}({})", Self::rust_fn_name(fname), call_args.args.join(", "));
+        let outcome = if ctx.is_async {
+            format!("RatOutcome({}).await", task)
+        } else {
+            format!("rat_outcome({})", task)
+        };
+        Some(format!(
+            "{{ {}{}let __rat_ret = {}; {}rat_unwrap_outcome(__rat_ret) }}",
+            call_args.before, before, outcome, after
+        ))
+    }
+
     fn emit_plain_call(
         &mut self,
         call_id: NodeId,
@@ -1285,16 +1433,16 @@ impl<'a> Codegen<'a> {
         match &cinfo.kind {
             CallKind::UserFn(fname) => {
                 let sig = self.typed.func_sigs.get(fname).unwrap();
-                let call_args = self.emit_mapped_args(
-                    &sig.params,
-                    &sig.param_modes,
-                    &cinfo.arg_map,
-                    args,
-                    None,
-                    ctx,
-                );
+                let modes = lent_modes(sig);
+                let mut call_args =
+                    self.emit_mapped_args(&sig.params, &modes, &cinfo.arg_map, args, None, ctx);
+                for (arg, mode) in call_args.args.iter_mut().zip(&sig.param_modes) {
+                    if sig.is_async && *mode == ParamMode::BorrowMut {
+                        *arg = format!("RatLent::new({})", arg);
+                    }
+                }
                 let rname = Self::rust_fn_name(fname);
-                call_args.call(&rname)
+                self.call_or_return(call_id, fname, &rname, &call_args)
             }
             CallKind::ExternFn { rust_path } => {
                 let types: Vec<Type> = self
@@ -1340,7 +1488,7 @@ impl<'a> Codegen<'a> {
                 let mut fields = Vec::new();
                 for (i, f) in cinfo_cls.fields.iter().enumerate() {
                     let (order, val) = if let Some(Some(ai)) = cinfo.arg_map.get(i) {
-                        (*ai, self.emit_value_coerced(&args[*ai].value, Some(&f.ty), ctx))
+                        (*ai, self.emit_arg(&args[*ai].value, &f.ty, ctx))
                     } else if let Some(d) = &f.default {
                         (args.len(), self.emit_value_coerced(d, Some(&f.ty), &FnCtx::empty()))
                     } else {
@@ -1368,7 +1516,7 @@ impl<'a> Codegen<'a> {
                 let key = format!("{}::{}", class_name, method);
                 if !self.typed.func_sigs[&key].self_mut {
                     let recv_str = self.emit_receiver(recv, ctx);
-                    return self.emit_method_on(&recv_str, None, &key, &cinfo.arg_map, args, ctx);
+                    return self.emit_method_on(call_id, &recv_str, None, &key, &cinfo.arg_map, args, ctx);
                 }
                 let root = self.typed.place_root(recv);
                 if root.is_some() && self.typed.returned_receiver(recv).is_some() {
@@ -1377,11 +1525,11 @@ impl<'a> Codegen<'a> {
                     let place = self.emit_mut_place_with_temps(recv, ctx, &mut temps);
                     let recv_str = format!("&mut {}", place);
                     let call =
-                        self.emit_method_on(&recv_str, root, &key, &cinfo.arg_map, args, ctx);
+                        self.emit_method_on(call_id, &recv_str, root, &key, &cinfo.arg_map, args, ctx);
                     return format!("{{ {}{} }}", join_lets(temps), call);
                 }
                 let recv_str = self.emit_mut_ref(recv, ctx);
-                self.emit_method_on(&recv_str, root, &key, &cinfo.arg_map, args, ctx)
+                self.emit_method_on(call_id, &recv_str, root, &key, &cinfo.arg_map, args, ctx)
             }
             CallKind::ProtocolMethod { protocol, method } => {
                 let ExprKind::Attr { value: recv, .. } = &callee.kind else {
@@ -1455,7 +1603,7 @@ impl<'a> Codegen<'a> {
             }
             CallKind::Builtin(bname) => {
                 let result = self.typed.node_types.get(&call_id).cloned().unwrap_or(Type::Unknown);
-                self.emit_builtin(bname, args, &cinfo.arg_map, &result, ctx)
+                self.emit_builtin(call_id, bname, args, &cinfo.arg_map, &result, ctx)
             }
             CallKind::FileMethod(method) => {
                 let ExprKind::Attr { value: recv, .. } = &callee.kind else {
@@ -1712,8 +1860,20 @@ impl<'a> Codegen<'a> {
 
     /// Calls the method `key` on the Rust expression `recv`. `mut_root` is the variable that a
     /// method taking `&mut self` changes.
+    /// Calls the user function or method `key` as `callee`. If the code here can return an
+    /// exception, uses the version of the function that does too.
+    fn call_or_return(&self, call_id: NodeId, key: &str, callee: &str, args: &MappedArgs) -> String {
+        if self.raising.fns.contains(key) && self.can_return_from(call_id) {
+            self.or_return(&args.call(&format!("{}{}", callee, RETURNS_ERR)))
+        } else {
+            args.call(callee)
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub fn emit_method_on(
         &mut self,
+        call_id: NodeId,
         recv: &str,
         mut_root: Option<&str>,
         key: &str,
@@ -1725,7 +1885,8 @@ impl<'a> Codegen<'a> {
         let call_args =
             self.emit_mapped_args(&sig.params, &sig.param_modes, arg_map, args, mut_root, ctx);
         let method = key.rsplit("::").next().unwrap_or(key);
-        call_args.call(&format!("({}).{}", recv, escape_rust_ident(method)))
+        let callee = format!("({}).{}", recv, escape_rust_ident(method));
+        self.call_or_return(call_id, key, &callee, &call_args)
     }
 
     /// The parameter types of an `extern` function.
@@ -1753,7 +1914,7 @@ impl<'a> Codegen<'a> {
     ) -> (String, Vec<String>) {
         let order: Vec<(usize, &Expr)> = vals.iter().map(|(i, e, _)| (*i, *e)).collect();
         let mut out: Vec<String> =
-            vals.iter().map(|(_, e, t)| self.emit_value_coerced(e, t.as_ref(), ctx)).collect();
+            vals.iter().map(|(_, e, t)| self.emit_arg(e, t.as_ref().unwrap_or(&Type::Unknown), ctx)).collect();
         if !self.needs_call_order(&order) {
             return (String::new(), out);
         }
@@ -1765,6 +1926,12 @@ impl<'a> Codegen<'a> {
         }
         lets.sort_by_key(|(i, _)| *i);
         (lets.into_iter().map(|(_, l)| l).collect(), out)
+    }
+
+    /// The type that `arg` is passed as, for a parameter declared as `declared`.
+    fn arg_type(&self, arg: &Expr, declared: &Type) -> Type {
+        let known = self.typed.arg_types.get(&arg.id).filter(|t| !t.has_unresolved_var());
+        known.filter(|t| **t != Type::Unknown).unwrap_or(declared).clone()
     }
 
     /// Emits the arguments of a call to a user function.
@@ -1817,15 +1984,18 @@ impl<'a> Codegen<'a> {
                 lets.push((order, format!("let mut {} = {}; ", tmp, v)));
                 tmp
             };
+            let want = self.arg_type(expr_ref, &p.ty);
             let got_ty = self.node_type(expr_ref);
-            let converts = got_ty != p.ty
-                && !matches!(got_ty, Type::Unknown)
-                && self.coerce("x".to_string(), &got_ty, &p.ty) != "x";
+            let unboxed = Self::is_unboxed(&p.ty, &want);
+            let converts = unboxed
+                || got_ty != want
+                    && !matches!(got_ty, Type::Unknown)
+                    && self.coerce("x".to_string(), &got_ty, &want) != "x";
             let is_self = self.self_enum(expr_ref, ctx).is_some();
 
             match mode {
                 ParamMode::Owned => {
-                    let v = self.emit_value_coerced(expr_ref, Some(&p.ty), ctx);
+                    let v = self.emit_arg(expr_ref, &p.ty, ctx);
                     if has_any_mut || reorder {
                         let tmp = in_temp(self, v);
                         out.args.push(tmp);
@@ -1839,11 +2009,11 @@ impl<'a> Codegen<'a> {
                         .unwrap_or(false);
                     let by_value = converts || is_self || !is_place_expr(expr_ref);
                     if aliases_mut || (by_value && (has_any_mut || reorder)) {
-                        let v = self.emit_value_coerced(expr_ref, Some(&p.ty), ctx);
+                        let v = self.emit_arg(expr_ref, &p.ty, ctx);
                         let tmp = in_temp(self, v);
                         out.args.push(format!("&{}", tmp));
                     } else if converts {
-                        let v = self.emit_value_coerced(expr_ref, Some(&p.ty), ctx);
+                        let v = self.emit_arg(expr_ref, &p.ty, ctx);
                         out.args.push(format!("&({})", v));
                     } else {
                         out.args.push(self.emit_ref(expr_ref, ctx));
@@ -1852,7 +2022,7 @@ impl<'a> Codegen<'a> {
                 ParamMode::BorrowMut if converts || is_self => {
                     // `f(sub)` where `f` changes its `Base` parameter: pass a copy as the base
                     // class, then take the changed object back.
-                    let v = self.emit_value_coerced(expr_ref, Some(&p.ty), ctx);
+                    let v = self.emit_arg(expr_ref, &p.ty, ctx);
                     let tmp = in_temp(self, v);
                     if is_place_expr(expr_ref)
                         && self.is_repeatable(expr_ref)
@@ -1863,11 +2033,12 @@ impl<'a> Codegen<'a> {
                         } else {
                             self.emit_mut_ref(expr_ref, ctx)
                         };
-                        let back = if is_self {
-                            self.uncoerce(&tmp, &got_ty, &p.ty, true)
+                        let given = if unboxed {
+                            format!("({}).map(std::boxed::Box::new)", tmp)
                         } else {
-                            self.uncoerce(&tmp, &got_ty, &p.ty, false)
+                            tmp.clone()
                         };
+                        let back = self.uncoerce(&given, &got_ty, &want, is_self);
                         out.after.push_str(&format!("*({}) = {}; ", place, back));
                     }
                     out.args.push(format!("&mut {}", tmp));
@@ -1875,7 +2046,7 @@ impl<'a> Codegen<'a> {
                 ParamMode::BorrowMut => {
                     let r = self.emit_mut_ref(expr_ref, ctx);
                     if reorder && !is_place_expr(expr_ref) {
-                        let v = self.emit_value_coerced(expr_ref, Some(&p.ty), ctx);
+                        let v = self.emit_arg(expr_ref, &p.ty, ctx);
                         let tmp = in_temp(self, v);
                         out.args.push(format!("&mut {}", tmp));
                     } else {
@@ -2229,7 +2400,10 @@ impl<'a> Codegen<'a> {
     /// rustc what they are.
     fn emit_empty(&self, ty: &Type) -> String {
         match ty {
-            Type::List(_) | Type::Dict(_, _) | Type::Set(_) => format!("<{}>::new()", self.rt(ty)),
+            Type::List(_) | Type::Dict(_, _) | Type::Set(_) => {
+                // A default value can be used outside the generic code that names `T`.
+                format!("<{}>::new()", self.rt(&ty.with_params_as("_")))
+            }
             _ => "Default::default()".to_string(),
         }
     }
@@ -2284,6 +2458,7 @@ impl<'a> Codegen<'a> {
 
     fn emit_builtin(
         &mut self,
+        call_id: NodeId,
         name: &str,
         args: &[CallArg],
         map: &[Option<usize>],
@@ -2364,7 +2539,10 @@ impl<'a> Codegen<'a> {
             "int" => {
                 let a0 = &args[0].value;
                 match self.node_type(a0) {
-                    Type::Str => format!("rat_parse_int({})", self.emit_ref(a0, ctx)),
+                    Type::Str => {
+                        let arg = self.emit_ref(a0, ctx);
+                        self.emit_checked(call_id, "rat_parse_int", &arg)
+                    },
                     Type::Float => format!("rat_float_to_int({})", self.emit_expr_val(a0, ctx)),
                     Type::Bool => format!("(({}) as i64)", self.emit_expr_val(a0, ctx)),
                     _ => self.emit_expr_val(a0, ctx),
@@ -2373,7 +2551,10 @@ impl<'a> Codegen<'a> {
             "float" => {
                 let a0 = &args[0].value;
                 match self.node_type(a0) {
-                    Type::Str => format!("rat_parse_float({})", self.emit_ref(a0, ctx)),
+                    Type::Str => {
+                        let arg = self.emit_ref(a0, ctx);
+                        self.emit_checked(call_id, "rat_parse_float", &arg)
+                    },
                     Type::Int | Type::Bool => self.emit_number(a0, &Type::Float, ctx),
                     _ => self.emit_expr_val(a0, ctx),
                 }
@@ -2702,6 +2883,17 @@ fn same_place(a: &Expr, b: &Expr) -> bool {
         }
         _ => false,
     }
+}
+
+/// How to pass arguments to a function. An `async def` gets values, even to change them.
+fn lent_modes(sig: &crate::check::FuncSig) -> Vec<ParamMode> {
+    let modes = sig.param_modes.iter();
+    modes
+        .map(|m| match m {
+            ParamMode::BorrowMut if sig.is_async => ParamMode::Owned,
+            m => *m,
+        })
+        .collect()
 }
 
 fn is_place_expr(expr: &Expr) -> bool {

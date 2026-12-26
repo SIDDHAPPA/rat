@@ -1,0 +1,21 @@
+def bad(x: int) -> int:
+    if x == 2:
+        raise ValueError("two")
+    return x
+def key(x: int) -> int:
+    return -bad(x)
+for xs in [[1, 3], [1, 2]]:
+    try:
+        print([bad(x) for x in xs])
+    except ValueError as e:
+        print(e)
+    try:
+        print(sum(bad(x) for x in xs))
+    except ValueError as e:
+        print(e)
+    try:
+        f = lambda: bad(xs[1])
+        print(f())
+        print(max(bad(xs[0]), bad(xs[1])), any(bad(x) > 1 for x in xs), abs(bad(xs[1])))
+    except ValueError as e:
+        print(e)

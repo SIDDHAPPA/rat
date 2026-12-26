@@ -1,0 +1,24 @@
+err zero
+fin 0
+sub one
+fin 1
+err 
+fin 2
+h 3
+None 6
+else
+fin 3
+h 4
+None 8
+else
+fin 4
+8 10
+else
+fin 5
+10 12
+else
+fin 6
+12 14
+else
+fin 7
+bottom

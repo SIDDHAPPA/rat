@@ -29,7 +29,7 @@ pub fn load_project(
         Err(d) => return Err((vec![d.with_span_file(main_file)], map)),
     };
     set_file(&mut main_tokens, main_file);
-    let mut main_prog = match parse_with(main_tokens, main_file, next_id) {
+    let main_prog = match parse_with(main_tokens, main_file, next_id) {
         Ok(p) => p,
         Err(d) => return Err((vec![d], map)),
     };
@@ -39,7 +39,7 @@ pub fn load_project(
     let mut main_from: HashMap<String, String> = HashMap::new(); // local_name -> mod_prefix__orig
     let mut kept_main_items: Vec<TopItem> = Vec::new();
 
-    for item in main_prog.items.drain(..) {
+    for item in split_package_imports(main_prog.items, &base_dir) {
         match item {
             TopItem::Import(imp) => match &imp {
                 ImportStmt::Import {
@@ -157,6 +157,43 @@ fn module_to_path(base_dir: &Path, module: &str) -> PathBuf {
     p
 }
 
+/// Turns `from pkg import util` into `import pkg.util as util` if `pkg` is a folder.
+fn split_package_imports(items: Vec<TopItem>, base_dir: &Path) -> Vec<TopItem> {
+    let mut out = Vec::new();
+    for item in items {
+        let TopItem::Import(ImportStmt::FromImport { module, names, span }) = item else {
+            out.push(item);
+            continue;
+        };
+        let is_std = matches!(module.as_str(), "math" | "typing" | "os" | "sys");
+        let is_folder = !is_std && !module_to_path(base_dir, &module).exists();
+        let (files, names): (Vec<_>, Vec<_>) = names.into_iter().partition(|(name, _)| {
+            is_folder && module_to_path(base_dir, &format!("{}.{}", module, name)).exists()
+        });
+        let has_files = !files.is_empty();
+        for (name, alias) in files {
+            out.push(TopItem::Import(ImportStmt::Import {
+                module: format!("{}.{}", module, name),
+                alias: Some(alias.unwrap_or(name)),
+                span,
+            }));
+        }
+        if !names.is_empty() || !has_files {
+            out.push(TopItem::Import(ImportStmt::FromImport { module, names, span }));
+        }
+    }
+    out
+}
+
+/// Splits `util.f`, or `pkg.util.f` after `import pkg.util`, into the module's prefix and `f`.
+fn split_module<'n>(
+    name: &'n str,
+    aliases: &HashMap<String, String>,
+) -> Option<(String, &'n str)> {
+    name.rmatch_indices('.')
+        .find_map(|(i, _)| Some((aliases.get(&name[..i])?.clone(), &name[i + 1..])))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn load_module(
     module: &str,
@@ -206,7 +243,7 @@ fn load_module(
         }
     };
     set_file(&mut tokens, file_id);
-    let mut prog = match parse_with(tokens, file_id, *next_id) {
+    let prog = match parse_with(tokens, file_id, *next_id) {
         Ok(p) => p,
         Err(d) => {
             diags.push(d);
@@ -222,7 +259,7 @@ fn load_module(
     let mut own_items: Vec<TopItem> = Vec::new();
     let mut own_names: HashMap<String, String> = HashMap::new();
 
-    for item in prog.items.drain(..) {
+    for item in split_package_imports(prog.items, base_dir) {
         match item {
             TopItem::Import(imp) => match &imp {
                 ImportStmt::Import {
@@ -355,10 +392,8 @@ fn rewrite_type_name(
     from: &HashMap<String, String>,
     aliases: &HashMap<String, String>,
 ) -> String {
-    if let Some((alias, rest)) = name.split_once('.') {
-        if let Some(prefix) = aliases.get(alias) {
-            return format!("{}__{}", prefix, rest.replace('.', "__"));
-        }
+    if let Some((prefix, rest)) = split_module(name, aliases) {
+        return format!("{}__{}", prefix, rest.replace('.', "__"));
     }
     if let Some(m) = from.get(name) {
         return m.clone();
@@ -623,13 +658,8 @@ fn rewrite_stmt(
                 ExprKind::Call { callee, args } => {
                     if let ExprKind::Name(n) = &mut callee.kind {
                         *n = rewrite_type_name(n, own, from, aliases);
-                    } else if let ExprKind::Attr { value, name } = &callee.kind {
-                        if let ExprKind::Name(an) = &value.kind {
-                            if let Some(prefix) = aliases.get(an) {
-                                let new_name = format!("{}__{}", prefix, name);
-                                callee.kind = ExprKind::Name(new_name);
-                            }
-                        }
+                    } else {
+                        rewrite_expr(callee, shadowed, own, from, aliases);
                     }
                     for a in args {
                         rewrite_expr(&mut a.value, shadowed, own, from, aliases);
@@ -797,12 +827,11 @@ fn rewrite_expr(
     // while keeping `alias.Enum.Variant` as `Attr(Name("prefix__Enum"), "Variant")`.
     if let ExprKind::Attr { .. } = &e.kind {
         if let Some(dotted) = extract_dotted_attr(e) {
-            if let Some((alias, rest)) = dotted.split_once('.') {
-                if !rest.contains('.') && !shadowed.contains(alias) {
-                    if let Some(prefix) = aliases.get(alias) {
-                        e.kind = ExprKind::Name(format!("{}__{}", prefix, rest.replace('.', "__")));
-                        return;
-                    }
+            let root = dotted.split('.').next().unwrap_or_default();
+            if let Some((prefix, rest)) = split_module(&dotted, aliases) {
+                if !rest.contains('.') && !shadowed.contains(root) {
+                    e.kind = ExprKind::Name(format!("{}__{}", prefix, rest));
+                    return;
                 }
             }
         }

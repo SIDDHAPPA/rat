@@ -1,0 +1,12 @@
+class Bad(Exception):
+    pass
+
+
+class Box:
+    n: int
+
+
+def double(n: int) -> int:
+    if n < 0:
+        raise Bad("negative")
+    return n * 2

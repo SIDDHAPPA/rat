@@ -1,0 +1,41 @@
+class A:
+    n: int = 0
+class B(A):
+    m: int = 1
+class Reg[T]:
+    last: T | None = None
+    xs: list[T] = []
+    def set(self, v: T | None, k: bool = True) -> T | None:
+        old = self.last
+        if k:
+            self.last = v
+        return old
+    def find(self, i: int) -> T | None:
+        if i < len(self.xs):
+            return self.xs[i]
+        return None
+def show(a: A | None) -> str:
+    if a is None:
+        return "none"
+    return str(a.n)
+def same[T](x: T | None) -> T | None:
+    return x
+r: Reg[A] = Reg()
+print(show(r.set(B(1))), show(r.set(None)), show(r.set(A(5))), show(r.last))
+r.last = B(7)
+print(show(r.last), r.last is None, r.last)
+o: A | None = A(2)
+r.set(o)
+r.last = o
+o = r.last
+print(o, same(o), same(r.last), r.find(0))
+r.xs.append(B(4))
+y = r.find(0)
+if y is not None and isinstance(y, B):
+    print(y.m, y.n)
+r.last = None
+print(r)
+q: Reg[int] = Reg(3)
+print(q.set(4), q.last, same(q.last), q.find(1))
+fs: list[A | None] = [r.find(0), same(r.last), None]
+print(fs)

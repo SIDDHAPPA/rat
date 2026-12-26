@@ -1,0 +1,12 @@
+class P:
+    n: int
+
+
+def f(ps: list[P]) -> int:
+    top: P | None = None
+    for p in ps:
+        top = p
+    return top.n
+
+
+print(f([]))

@@ -1,0 +1,44 @@
+f 0
+0
+c 0
+f 0
+f 1
+1
+c 0
+f 0
+f 1
+f 2
+2
+c 0
+f 0
+f 1
+c 2
+again 2
+f 2
+f 3
+3
+c 0
+f 0
+f 1
+c 2
+again 2
+f 2
+f 3
+-1
+f 0
+done
+inner
+0 T from 'k'
+c 0
+f 0
+f 1
+done
+inner
+out v
+c 0
+f 0
+f 1
+f 2
+done
+inner
+2 ok

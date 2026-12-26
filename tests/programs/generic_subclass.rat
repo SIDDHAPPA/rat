@@ -1,0 +1,46 @@
+class A:
+    n: int = 0
+
+
+class B(A):
+    m: int = 1
+
+
+class Reg[T]:
+    xs: list[T] = []
+    last: T | None = None
+
+    def put(self, v: T) -> None:
+        self.xs.append(v)
+        self.last = v
+
+
+def put[T](xs: list[T], v: T) -> None:
+    xs.append(v)
+
+
+def put_first[T](v: T, xs: list[T]) -> None:
+    xs.insert(0, v)
+
+
+def pick[T](a: T, b: T, first: bool) -> T:
+    if first:
+        return a
+    return b
+
+
+xs: list[A] = [A()]
+put(xs, B())
+put_first(B(2, 3), xs)
+print(xs)
+print(pick(A(), B(), False))
+
+r: Reg[A] = Reg()
+r.put(A(5))
+r.put(B())
+print(r)
+
+f: Reg[float] = Reg()
+f.put(2)
+put_first(1, f.xs)
+print(f)

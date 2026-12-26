@@ -2,7 +2,7 @@ use crate::ast::*;
 use crate::check::builtins::*;
 use crate::check::*;
 use crate::diagnostics::{find_similar, Diagnostic, Span};
-use crate::types::{Type, TypeStore};
+use crate::types::{unmangle_display, Type, TypeStore};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -10,6 +10,13 @@ enum VisitState {
     Unvisited,
     Visiting,
     Done,
+}
+
+/// How a loop starts: `while cond` or `for target in items`.
+#[derive(Clone, Copy)]
+enum LoopHead<'e> {
+    While(&'e Expr),
+    For(&'e ForTarget, &'e Type, Span),
 }
 
 /// What a condition says about a variable.
@@ -21,6 +28,19 @@ enum Fact {
 
 type Facts = HashSet<(String, Fact)>;
 
+/// What is known at each `break` and `continue` of a loop.
+#[derive(Clone, Default)]
+struct LoopEnds {
+    breaks: Vec<Facts>,
+    continues: Vec<Facts>,
+}
+
+/// What holds after any one of `ends`, or `None` if there are none.
+fn common_facts(ends: Vec<Facts>) -> Option<Facts> {
+    ends.into_iter().reduce(|a, b| a.intersection(&b).cloned().collect())
+}
+
+#[derive(Clone)]
 struct Checker<'a> {
     program: &'a Program,
     store: TypeStore,
@@ -36,8 +56,11 @@ struct Checker<'a> {
     cur_locals: HashMap<String, Type>,
     cur_local_spans: HashMap<String, Span>,
     cur_params: HashMap<String, Type>,
-    cur_for_vars: HashSet<String>,
     cur_narrowed: Facts,
+    /// The loops around the current statement.
+    cur_loops: Vec<LoopEnds>,
+    /// The facts that stopped being true since each enclosing `try` or `finally` started.
+    lost_facts: Vec<Facts>,
     /// Types of operands that are part of an operator being checked.
     known_types: HashMap<NodeId, Type>,
     /// The last id given to an expression that isn't in the source.
@@ -96,6 +119,7 @@ fn infer_with(
             enums: HashMap::new(),
             locals: HashMap::new(),
             call_info: HashMap::new(),
+            arg_types: HashMap::new(),
             attr_info: HashMap::new(),
             narrowed: HashSet::new(),
             narrowed_class: HashMap::new(),
@@ -129,8 +153,9 @@ fn infer_with(
         cur_locals: HashMap::new(),
         cur_local_spans: HashMap::new(),
         cur_params: HashMap::new(),
-        cur_for_vars: HashSet::new(),
         cur_narrowed: HashSet::new(),
+        cur_loops: Vec::new(),
+        lost_facts: Vec::new(),
         known_types: HashMap::new(),
         next_synthetic: 1 << 31,
         cur_except_depth: 0,
@@ -183,7 +208,6 @@ fn infer_with(
         checker.cur_locals = HashMap::new();
         checker.cur_local_spans = HashMap::new();
         checker.cur_params = HashMap::new();
-        checker.cur_for_vars = HashSet::new();
         checker.cur_narrowed = HashSet::new();
         checker.cur_ret_ty = Type::None;
         checker.cur_ret_annotated = true;
@@ -205,6 +229,9 @@ fn infer_with(
         .map(|(k, v)| (*k, checker.store.deep_resolve(v)))
         .collect();
     checker.typed.node_types = resolved_nodes;
+    for ty in checker.typed.arg_types.values_mut() {
+        *ty = checker.store.deep_resolve(ty);
+    }
 
     for sig in checker.typed.func_sigs.values_mut() {
         sig.ret = checker.store.deep_resolve(&sig.ret);
@@ -377,6 +404,11 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+    }
+
+    /// Does `name` mean the `os` module here?
+    fn is_os(&self, name: &str) -> bool {
+        self.typed.imports.os_alias.as_deref() == Some(name) && self.lookup_declared(name).is_none()
     }
 
     fn is_exception_class(&self, name: &str) -> bool {
@@ -1636,8 +1668,9 @@ impl<'a> Checker<'a> {
         let saved_locals = std::mem::take(&mut self.cur_locals);
         let saved_local_spans = std::mem::take(&mut self.cur_local_spans);
         let saved_params = std::mem::take(&mut self.cur_params);
-        let saved_for_vars = std::mem::take(&mut self.cur_for_vars);
         let saved_narrowed = std::mem::take(&mut self.cur_narrowed);
+        let saved_loops = std::mem::take(&mut self.cur_loops);
+        let saved_lost = std::mem::take(&mut self.lost_facts);
         let saved_tps = std::mem::take(&mut self.cur_type_params);
         let saved_bounds = std::mem::take(&mut self.cur_type_param_bounds);
         let saved_is_async = std::mem::replace(&mut self.cur_is_async, sig.is_async);
@@ -1732,8 +1765,9 @@ impl<'a> Checker<'a> {
         self.cur_locals = saved_locals;
         self.cur_local_spans = saved_local_spans;
         self.cur_params = saved_params;
-        self.cur_for_vars = saved_for_vars;
         self.cur_narrowed = saved_narrowed;
+        self.cur_loops = saved_loops;
+        self.lost_facts = saved_lost;
         self.cur_type_params = saved_tps;
         self.cur_type_param_bounds = saved_bounds;
         self.cur_is_async = saved_is_async;
@@ -1883,10 +1917,6 @@ impl<'a> Checker<'a> {
         None
     }
 
-    fn lookup_var(&self, name: &str) -> Option<Type> {
-        self.lookup_declared(name)
-    }
-
     fn compat(&mut self, expected: &Type, got: &Type) -> Result<Type, (Type, Type)> {
         let re = self.store.deep_resolve(expected);
         let rg = self.store.deep_resolve(got);
@@ -1933,7 +1963,7 @@ impl<'a> Checker<'a> {
     }
 
     fn bind_var(&mut self, name: &str, new_ty: Type, span: Span, is_int_lit: bool) {
-        self.cur_narrowed.retain(|(n, f)| n != name || *f == Fact::NotNone);
+        self.lose_facts(|(n, f)| n == name && *f != Fact::NotNone);
         if let Some(existing) = self
             .cur_params
             .get(name)
@@ -1966,7 +1996,7 @@ impl<'a> Checker<'a> {
                 if !matches!(rn, Type::None | Type::Optional(_) | Type::Var(_)) {
                     self.cur_narrowed.insert((name.to_string(), Fact::NotNone));
                 } else {
-                    self.cur_narrowed.remove(&(name.to_string(), Fact::NotNone));
+                    self.lose_facts(|(n, _)| n == name);
                 }
             }
         } else {
@@ -2019,6 +2049,9 @@ impl<'a> Checker<'a> {
                         stmt.span,
                     ));
                 }
+                if let Some(l) = self.cur_loops.last_mut() {
+                    l.breaks.push(self.cur_narrowed.clone());
+                }
             }
             StmtKind::Continue => {
                 if self.cur_finally_depth > 0 {
@@ -2026,6 +2059,9 @@ impl<'a> Checker<'a> {
                         "`continue` isn't supported inside `finally` yet",
                         stmt.span,
                     ));
+                }
+                if let Some(l) = self.cur_loops.last_mut() {
+                    l.continues.push(self.cur_narrowed.clone());
                 }
             }
             StmtKind::Raise(opt) => {
@@ -2162,15 +2198,27 @@ impl<'a> Checker<'a> {
                         stmt.span,
                     ));
                 }
-                self.forget_classes(body);
-                let base_narrow = self.cur_narrowed.clone();
+                let before = self.cur_narrowed.clone();
+                let loop_ends = self
+                    .cur_loops
+                    .last()
+                    .map_or((0, 0), |l| (l.breaks.len(), l.continues.len()));
+                self.lost_facts.push(Facts::new());
                 for s in body {
                     self.check_stmt(s);
                 }
-                if let Some(eb) = else_body {
-                    for s in eb {
-                        self.check_stmt(s);
-                    }
+                // An error can happen anywhere in the body.
+                let at_error: Facts =
+                    before.difference(self.lost_facts.last().unwrap()).cloned().collect();
+                for s in else_body.iter().flatten() {
+                    self.check_stmt(s);
+                }
+                // What holds at the end of each part that goes on after the `try`.
+                let mut ends = Vec::new();
+                if !body_always_exits(body)
+                    && !else_body.as_ref().is_some_and(|b| body_always_exits(b))
+                {
+                    ends.push(self.cur_narrowed.clone());
                 }
                 for h in handlers {
                     for (tname, tspan) in &h.types {
@@ -2181,7 +2229,7 @@ impl<'a> Checker<'a> {
                             ));
                         }
                     }
-                    self.cur_narrowed = base_narrow.clone();
+                    self.cur_narrowed = at_error.clone();
                     self.cur_except_depth += 1;
                     if let Some((ename, eid, espan)) = &h.name {
                         self.typed.node_types.insert(*eid, Type::Exception);
@@ -2191,24 +2239,42 @@ impl<'a> Checker<'a> {
                         self.check_stmt(s);
                     }
                     self.cur_except_depth -= 1;
+                    if !body_always_exits(&h.body) {
+                        ends.push(self.cur_narrowed.clone());
+                    }
                 }
-                self.cur_narrowed = base_narrow;
-                for h in handlers {
-                    self.forget_classes(&h.body);
-                }
-                self.forget_classes(else_body.as_deref().unwrap_or_default());
+                let lost = self.lost_facts.pop().unwrap_or_default();
+                let anywhere: Facts = before.difference(&lost).cloned().collect();
+                let mut after = common_facts(ends).unwrap_or_else(|| anywhere.clone());
                 if let Some(fb) = finally_body {
+                    self.cur_narrowed = anywhere;
+                    self.lost_facts.push(Facts::new());
                     self.cur_finally_depth += 1;
                     for s in fb {
                         self.check_stmt(s);
                     }
                     self.cur_finally_depth -= 1;
+                    // The `finally` also runs on the way out of a `break` or `continue`.
+                    let lost = self.lost_facts.pop().unwrap_or_default();
+                    after.retain(|f| !lost.contains(f));
+                    after.extend(self.cur_narrowed.iter().cloned());
+                    if let Some(l) = self.cur_loops.last_mut() {
+                        let breaks = l.breaks.iter_mut().skip(loop_ends.0);
+                        for facts in breaks.chain(l.continues.iter_mut().skip(loop_ends.1)) {
+                            facts.retain(|f| !lost.contains(f));
+                        }
+                    }
                 }
+                self.cur_narrowed = after;
             }
             StmtKind::Match { subject, arms } => {
                 let subj_ty = self.check_expr(subject, None, false);
                 let subj_resolved = self.store.deep_resolve(&subj_ty);
+                let before = self.cur_narrowed.clone();
+                // What holds at the end of each arm that goes on after the `match`.
+                let mut ends = Vec::new();
                 for arm in arms {
+                    self.cur_narrowed = before.clone();
                     let mut binds = Vec::new();
                     let mut seen_binds = HashSet::new();
                     self.check_pattern(
@@ -2218,6 +2284,7 @@ impl<'a> Checker<'a> {
                         &mut seen_binds,
                     );
                     for (bname, bty, bspan) in binds {
+                        self.lose_facts(|(n, _)| *n == bname);
                         if let Some(existing) = self.cur_locals.get(&bname).cloned() {
                             if let Err((a, b)) = self.compat(&existing, &bty) {
                                 self.diags.push(Diagnostic::new(
@@ -2235,7 +2302,6 @@ impl<'a> Checker<'a> {
                             self.cur_local_spans.insert(bname, bspan);
                         }
                     }
-                    let before = self.cur_narrowed.clone();
                     if let Some(g) = &arm.guard {
                         let _ = self.check_expr(g, Some(&Type::Bool), true);
                         let (yes, _) = self.known_facts(g);
@@ -2244,11 +2310,11 @@ impl<'a> Checker<'a> {
                     for s in &arm.body {
                         self.check_stmt(s);
                     }
-                    self.cur_narrowed = before;
+                    if !body_always_exits(&arm.body) {
+                        ends.push(self.cur_narrowed.clone());
+                    }
                 }
-                for arm in arms {
-                    self.forget_classes(&arm.body);
-                }
+                self.cur_narrowed = common_facts(ends).unwrap_or(before);
                 self.check_match_exhaustive(&subj_resolved, arms, stmt.span);
             }
             StmtKind::With {
@@ -2382,7 +2448,8 @@ impl<'a> Checker<'a> {
                         copied.retain(|(_, f)| matches!(f, Fact::IsClass(_)));
                     }
                 }
-                let val_ty = self.check_stored(value, ann_ty.as_ref());
+                let want = ann_ty.clone().or_else(|| self.target_type(target));
+                let val_ty = self.check_stored(value, want.as_ref());
                 let is_int_lit = matches!(value.kind, ExprKind::Int(_));
 
                 if let Some(at) = ann_ty {
@@ -2394,22 +2461,6 @@ impl<'a> Checker<'a> {
                 self.cur_narrowed.extend(copied);
             }
             StmtKind::AugAssign { target, op, value } => {
-                // Check mutating non-Copy for-loop variable.
-                if let Some(root) = target_root_name(target) {
-                    if self.cur_for_vars.contains(root) {
-                        if let Some(rty) = self.lookup_var(root) {
-                            if !rty.is_copy() {
-                                self.diags.push(Diagnostic::new(
-                                    format!(
-                                        "changing `{}` here won't change the list (Rat copies items in a for loop); use `for i in range(len(points)): points[i].x += 1`",
-                                        root
-                                    ),
-                                    stmt.span,
-                                ));
-                            }
-                        }
-                    }
-                }
                 let tgt_ty = self.check_expr(target, None, false);
                 let val_ty = self.check_expr(value, None, false);
                 let rt = self.store.deep_resolve(&tgt_ty);
@@ -2487,45 +2538,72 @@ impl<'a> Checker<'a> {
                 if !else_body.as_ref().is_some_and(|b| body_always_exits(b)) {
                     ends.push(self.cur_narrowed.clone());
                 }
-                self.cur_narrowed = ends
-                    .into_iter()
-                    .reduce(|a, b| a.intersection(&b).cloned().collect())
-                    .unwrap_or(false_acc);
+                self.cur_narrowed = common_facts(ends).unwrap_or(false_acc);
             }
-            StmtKind::While { cond, body } => {
-                // Pre-scan: drop narrowing for any variable assigned Optional/None in the loop body.
-                let mut assigned_in_loop = HashSet::new();
-                collect_loop_assigned_vars(body, &mut assigned_in_loop);
-                self.cur_narrowed.retain(|(n, _)| !assigned_in_loop.contains(n));
-                let base_narrowed = self.cur_narrowed.clone();
-                let (t_facts, _f_facts) = self.check_condition_facts(cond);
-                let mut body_narrow = base_narrowed.clone();
-                body_narrow.extend(t_facts);
-                self.cur_narrowed = body_narrow;
-                for s in body {
-                    self.check_stmt(s);
-                }
-                self.cur_narrowed = base_narrowed;
-            }
+            StmtKind::While { cond, body } => self.check_loop(LoopHead::While(cond), body),
             StmtKind::For { target, iter, body } => {
-                let added_for_vars = self.bind_for_target(target, iter);
-                self.forget_classes(body);
-                for s in body {
-                    self.check_stmt(s);
+                let items = self.check_expr(iter, None, false);
+                self.check_loop(LoopHead::For(target, &items, iter.span), body);
+            }
+        }
+    }
+
+    /// Checks a loop. A fact from before the loop holds in the body only if it still holds
+    /// whenever the body starts again, so the body is checked again without the others.
+    fn check_loop(&mut self, head: LoopHead, body: &[Stmt]) {
+        let mut assigned = HashSet::new();
+        collect_loop_assigned_vars(body, &mut assigned);
+        if let LoopHead::For(target, ..) = head {
+            collect_for_names(target, &mut assigned);
+        }
+        let mut known = self.cur_narrowed.clone();
+        let can_change = known.iter().any(|(n, _)| assigned.contains(n));
+        loop {
+            let start = can_change.then(|| self.clone());
+            self.cur_loops.push(LoopEnds::default());
+            // What holds when the loop ends by itself, if it can.
+            let mut done = Some(known.clone());
+            match head {
+                LoopHead::While(cond) => {
+                    let (yes, no) = self.check_condition_facts(cond);
+                    self.cur_narrowed.extend(yes);
+                    done = match cond.kind {
+                        ExprKind::Bool(true) => None,
+                        _ => Some(known.iter().cloned().chain(no).collect()),
+                    };
                 }
-                self.forget_classes(body);
-                for v in added_for_vars {
-                    self.cur_for_vars.remove(&v);
+                LoopHead::For(target, items, span) => {
+                    self.bind_for_target(target, items, span);
+                }
+            }
+            for s in body {
+                self.check_stmt(s);
+            }
+            let ends = self.cur_loops.pop().unwrap_or_default();
+            let mut again = ends.continues;
+            if !body_always_exits(body) {
+                again.push(self.cur_narrowed.clone());
+            }
+            let still: Facts =
+                known.iter().filter(|f| again.iter().all(|a| a.contains(f))).cloned().collect();
+            match start {
+                Some(start) if still.len() < known.len() => {
+                    *self = start;
+                    self.lose_facts(|f| !still.contains(f));
+                    known = still;
+                }
+                _ => {
+                    let exits = ends.breaks.into_iter().chain(done).collect();
+                    self.cur_narrowed = common_facts(exits).unwrap_or(known);
+                    return;
                 }
             }
         }
     }
 
-    /// Declares the variables of `for target in iter`. Returns the ones that aren't
-    /// plain numbers and that this call added to `cur_for_vars`.
-    fn bind_for_target(&mut self, target: &ForTarget, iter: &Expr) -> Vec<String> {
-        let iter_ty = self.check_expr(iter, None, false);
-        let item_ty = self.iter_item(&iter_ty, iter.span);
+    /// Declares the variables of a `for` over a value of type `iter_ty`.
+    fn bind_for_target(&mut self, target: &ForTarget, iter_ty: &Type, span: Span) {
+        let item_ty = self.iter_item(iter_ty, span);
         let vars: Vec<(&String, NodeId, Span, Type)> = match target {
             ForTarget::Name(name, id, span) => vec![(name, *id, *span, item_ty)],
             ForTarget::Tuple(items) => {
@@ -2545,7 +2623,7 @@ impl<'a> Checker<'a> {
                                 other.display(),
                                 items.len()
                             ),
-                            iter.span,
+                            span,
                         ));
                         vec![Type::Unknown; items.len()]
                     }
@@ -2553,15 +2631,10 @@ impl<'a> Checker<'a> {
                 items.iter().zip(types).map(|((n, id, span), t)| (n, *id, *span, t)).collect()
             }
         };
-        let mut added = Vec::new();
         for (name, id, span, ty) in vars {
             self.typed.node_types.insert(id, ty.clone());
-            self.bind_var(name, ty.clone(), span, false);
-            if !ty.is_copy() && self.cur_for_vars.insert(name.clone()) {
-                added.push(name.clone());
-            }
+            self.bind_var(name, ty, span, false);
         }
-        added
     }
 
     /// The type of the items a comprehension makes.
@@ -2571,7 +2644,12 @@ impl<'a> Checker<'a> {
         if ra == Type::Unknown || rb == Type::Unknown {
             return if ra == Type::Unknown { rb } else { ra };
         }
-        if let Some(want) = expected.map(|t| self.store.deep_resolve(t)) {
+        if let Some(mut want) = expected.map(|t| self.store.deep_resolve(t)) {
+            // If neither side can be None, the variable isn't None after the assignment.
+            let maybe_none = |t: &Type| matches!(t, Type::None | Type::Optional(_));
+            if let (Type::Optional(t), false) = (&want, maybe_none(&ra) || maybe_none(&rb)) {
+                want = (**t).clone();
+            }
             let is_known = !matches!(want, Type::Unknown | Type::Var(_));
             if is_known && self.compat(&want, &ra).is_ok() && self.compat(&want, &rb).is_ok() {
                 return self.store.deep_resolve(&want);
@@ -2629,9 +2707,8 @@ impl<'a> Checker<'a> {
         cond: Option<&Expr>,
         expected: Option<&Type>,
     ) -> Type {
-        for v in self.bind_for_target(target, iter) {
-            self.cur_for_vars.remove(&v);
-        }
+        let items = self.check_expr(iter, None, false);
+        self.bind_for_target(target, &items, iter.span);
         let saved = self.cur_narrowed.clone();
         if let Some(c) = cond {
             let (yes, _) = self.check_condition_facts(c);
@@ -2656,6 +2733,42 @@ impl<'a> Checker<'a> {
             }
             _ => got,
         }
+    }
+
+    /// The type of a place that already exists, so that `self.prices = [1, 2]` can store floats.
+    fn target_type(&self, target: &Expr) -> Option<Type> {
+        let ty = match &target.kind {
+            ExprKind::Name(n) => self.lookup_declared(n)?,
+            ExprKind::Attr { value, name } => {
+                let (class, args) = match self.target_type(value)? {
+                    Type::Class(c) => (c, Vec::new()),
+                    Type::GenericClass(c, args) => (c, args),
+                    Type::Optional(t) => match *t {
+                        Type::Class(c) => (c, Vec::new()),
+                        Type::GenericClass(c, args) => (c, args),
+                        _ => return None,
+                    },
+                    _ => return None,
+                };
+                let info = self.typed.classes.get(&class)?;
+                let names = info.type_params.iter().map(|tp| tp.name.clone());
+                let field = info.fields.iter().find(|f| f.name == *name)?;
+                subst_type_params(&field.ty, &names.zip(args).collect())
+            }
+            ExprKind::Index { value, .. } => match self.target_type(value)? {
+                Type::List(t) | Type::Dict(_, t) => *t,
+                _ => return None,
+            },
+            ExprKind::Tuple(items) => {
+                let parts = items.iter().map(|t| self.target_type(t).unwrap_or(Type::Unknown));
+                Type::Tuple(parts.collect())
+            }
+            _ => return None,
+        };
+        let ty = self.store.deep_resolve(&ty);
+        // New variables in a tuple have no type yet.
+        let is_tuple = matches!(target.kind, ExprKind::Tuple(_));
+        (is_tuple || !ty.has_unresolved_var()).then_some(ty)
     }
 
     fn assign_target(&mut self, target: &Expr, val_ty: Type, span: Span, is_int_lit: bool) {
@@ -2696,21 +2809,6 @@ impl<'a> Checker<'a> {
                 }
             }
             ExprKind::Attr { .. } | ExprKind::Index { .. } => {
-                if let Some(root) = target_root_name(target) {
-                    if self.cur_for_vars.contains(root) {
-                        if let Some(rty) = self.lookup_var(root) {
-                            if !rty.is_copy() {
-                                self.diags.push(Diagnostic::new(
-                                    format!(
-                                        "changing `{}` here won't change the list (Rat copies items in a for loop); use `for i in range(len(points)): points[i].x += 1`",
-                                        root
-                                    ),
-                                    target.span,
-                                ));
-                            }
-                        }
-                    }
-                }
                 if let ExprKind::Index { value, index } = &target.kind {
                     let vt = self.check_expr(value, None, false);
                     let rvt = self.store.deep_resolve(&vt);
@@ -2973,12 +3071,14 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Drops what `isinstance` told about the variables that `stmts` assign.
-    fn forget_classes(&mut self, stmts: &[Stmt]) {
-        let mut assigned = HashSet::new();
-        collect_loop_assigned_vars(stmts, &mut assigned);
-        self.cur_narrowed
-            .retain(|(n, f)| *f == Fact::NotNone || !assigned.contains(n));
+    /// Drops the facts that `is_lost` picks, which stopped being true.
+    fn lose_facts(&mut self, is_lost: impl Fn(&(String, Fact)) -> bool) {
+        let (lost, kept): (Facts, Facts) =
+            std::mem::take(&mut self.cur_narrowed).into_iter().partition(is_lost);
+        self.cur_narrowed = kept;
+        for all in &mut self.lost_facts {
+            all.extend(lost.iter().cloned());
+        }
     }
 
     fn check_condition(&mut self, expr: &Expr) {
@@ -2996,6 +3096,22 @@ impl<'a> Checker<'a> {
         if let Some(t) = self.known_types.get(&expr.id) {
             return t.clone();
         }
+        // `[1]` as a `list[float] | None` is a list of floats.
+        let inner = match (expected.map(|t| self.store.deep_resolve(t)), &expr.kind) {
+            (
+                Some(Type::Optional(t)),
+                ExprKind::List(_)
+                | ExprKind::Dict(_)
+                | ExprKind::Set(_)
+                | ExprKind::Tuple(_)
+                | ExprKind::Lambda { .. }
+                | ExprKind::ListComp { .. }
+                | ExprKind::SetComp { .. }
+                | ExprKind::DictComp { .. },
+            ) => Some(*t),
+            _ => None,
+        };
+        let expected = inner.as_ref().or(expected);
         let ty = match &expr.kind {
             ExprKind::Int(_) => {
                 if matches!(expected.map(|t| self.store.resolve(t)), Some(Type::Float)) {
@@ -3692,6 +3808,16 @@ impl<'a> Checker<'a> {
                         ));
                         return self.record_type(expr.id, Type::Unknown);
                     }
+                    if self.is_os(obj_name) {
+                        self.diags.push(
+                            Diagnostic::new(format!("`os` has no attribute `{}`", name), expr.span)
+                                .with_help(format!(
+                                    "supported os functions: {}",
+                                    OS_FUNCTIONS.join(", ")
+                                )),
+                        );
+                        return self.record_type(expr.id, Type::Unknown);
+                    }
                     if self.typed.imports.sys_alias.as_deref() == Some(obj_name.as_str()) {
                         if name == "argv" {
                             self.typed.attr_info.insert(expr.id, AttrKind::SysArgv);
@@ -3854,11 +3980,14 @@ impl<'a> Checker<'a> {
         }
         if let Some(math_item) = self.typed.imports.math_from.get(name) {
             if MATH_CONSTANTS.contains(&math_item.as_str()) {
+                let constant = AttrKind::MathConst(math_item.clone());
+                self.typed.attr_info.insert(node_id, constant);
                 return Type::Float;
             }
         }
         if let Some(sys_item) = self.typed.imports.sys_from.get(name) {
             if sys_item == "argv" {
+                self.typed.attr_info.insert(node_id, AttrKind::SysArgv);
                 return Type::List(Box::new(Type::Str));
             }
         }
@@ -4418,7 +4547,7 @@ impl<'a> Checker<'a> {
                 if self.typed.imports.math_alias.as_deref() == Some(obj_name.as_str()) {
                     return self.check_math_call(call_id, name, args, span);
                 }
-                if self.typed.imports.os_alias.as_deref() == Some(obj_name.as_str()) {
+                if self.is_os(obj_name) {
                     return self.check_os_call(call_id, name, args, span);
                 }
                 if self.typed.imports.sys_alias.as_deref() == Some(obj_name.as_str()) {
@@ -4429,6 +4558,17 @@ impl<'a> Checker<'a> {
                         return self.check_enum_variant_call(call_id, &ei, None, name, args, span);
                     }
                 }
+            } else if matches!(&value.kind, ExprKind::Attr { value: v, name: n }
+                if n == "path" && matches!(&v.kind, ExprKind::Name(os) if self.is_os(os)))
+            {
+                if name == "exists" {
+                    return self.check_os_call(call_id, name, args, span);
+                }
+                self.diags.push(
+                    Diagnostic::new(format!("`os.path` has no function `{}`", name), span)
+                        .with_help("supported os.path functions: exists"),
+                );
+                return Type::Unknown;
             } else if let ExprKind::Index { value: ev, index } = &value.kind {
                 if let ExprKind::Name(ename) = &ev.kind {
                     if self.lookup_declared(ename).is_none() {
@@ -4702,7 +4842,12 @@ impl<'a> Checker<'a> {
                         arg_map,
                     },
                 );
-                return self.store.deep_resolve(&inst_ret);
+                let ret_ty = self.store.deep_resolve(&inst_ret);
+                return if sig.is_async {
+                    Type::Task(Box::new(ret_ty))
+                } else {
+                    ret_ty
+                };
             }
         }
 
@@ -4959,7 +5104,10 @@ impl<'a> Checker<'a> {
         cands.extend(BUILTIN_NAMES.iter().copied());
         cands.extend(self.typed.func_sigs.keys().map(|s| s.as_str()).filter(|k| !k.contains("::")));
         cands.extend(self.typed.classes.keys().map(|s| s.as_str()));
-        let mut d = Diagnostic::new(format!("unknown function `{}`", name), callee.span);
+        let mut d = Diagnostic::new(
+            format!("unknown function `{}`", unmangle_display(name)),
+            callee.span,
+        );
         if let Some(s) = find_similar(name, cands) {
             d = d.with_help(format!("did you mean `{}`?", s));
         } else {
@@ -5024,10 +5172,7 @@ impl<'a> Checker<'a> {
         }
 
         for (pi, p) in params.iter().enumerate() {
-            if let Some(ai) = map[pi] {
-                let got = self.check_expr(&args[ai].value, Some(&p.ty), false);
-                self.check_assign_compat(&p.ty, &got, &args[ai].value, None);
-            } else if p.default.is_none() {
+            if map[pi].is_none() && p.default.is_none() {
                 self.diags.push(Diagnostic::new(
                     format!("missing required argument `{}` for `{}`", p.name, fn_name),
                     span,
@@ -5035,7 +5180,38 @@ impl<'a> Checker<'a> {
             }
         }
 
+        let given: Vec<(&Type, &Expr)> = params
+            .iter()
+            .zip(&map)
+            .filter_map(|(p, ai)| Some((&p.ty, &args[(*ai)?].value)))
+            .collect();
+        // In `put(B(), xs)` with a `list[A]`, `T` has to come from `xs`. So if the arguments
+        // don't fit in the order of the parameters, try plain `T` values last.
+        let is_open = |t: &Type| matches!(self.store.deep_resolve(t), Type::Var(_));
+        let (plain, mut last): (Vec<_>, Vec<_>) =
+            given.iter().copied().partition(|(t, _)| !is_open(t));
+        let start = (!plain.is_empty() && !last.is_empty()).then(|| self.clone());
+        let errors = self.diags.len();
+        self.check_args(&given);
+        if let Some(start) = start.filter(|_| self.diags.len() > errors) {
+            let mut reordered = plain;
+            reordered.append(&mut last);
+            let first_try = std::mem::replace(self, start);
+            self.check_args(&reordered);
+            if self.diags.len() > errors {
+                *self = first_try;
+            }
+        }
+
         map
+    }
+
+    fn check_args(&mut self, given: &[(&Type, &Expr)]) {
+        for (want, arg) in given {
+            let got = self.check_expr(arg, Some(want), false);
+            self.check_assign_compat(want, &got, arg, None);
+            self.typed.arg_types.insert(arg.id, (*want).clone());
+        }
     }
 
     fn check_math_call(
@@ -7273,12 +7449,7 @@ fn collect_stmt_assigned_vars(stmt: &Stmt, out: &mut HashSet<String>) {
         }
         StmtKind::While { body, .. } => collect_loop_assigned_vars(body, out),
         StmtKind::For { target, body, .. } => {
-            match target {
-                ForTarget::Name(n, _, _) => {
-                    out.insert(n.clone());
-                }
-                ForTarget::Tuple(items) => out.extend(items.iter().map(|(n, _, _)| n.clone())),
-            }
+            collect_for_names(target, out);
             collect_loop_assigned_vars(body, out);
         }
         StmtKind::With { var, body, .. } => {
@@ -7308,6 +7479,15 @@ fn collect_stmt_assigned_vars(stmt: &Stmt, out: &mut HashSet<String>) {
     }
 }
 
+fn collect_for_names(target: &ForTarget, out: &mut HashSet<String>) {
+    match target {
+        ForTarget::Name(n, _, _) => {
+            out.insert(n.clone());
+        }
+        ForTarget::Tuple(items) => out.extend(items.iter().map(|(n, _, _)| n.clone())),
+    }
+}
+
 fn collect_target_names(expr: &Expr, out: &mut HashSet<String>) {
     match &expr.kind {
         ExprKind::Name(n) => {
@@ -7319,14 +7499,6 @@ fn collect_target_names(expr: &Expr, out: &mut HashSet<String>) {
             }
         }
         _ => {}
-    }
-}
-
-fn target_root_name(expr: &Expr) -> Option<&str> {
-    match &expr.kind {
-        ExprKind::Name(n) => Some(n.as_str()),
-        ExprKind::Attr { value, .. } | ExprKind::Index { value, .. } => target_root_name(value),
-        _ => None,
     }
 }
 
@@ -7499,10 +7671,22 @@ fn holds_enum(ty: &Type) -> bool {
 }
 
 fn body_always_exits(stmts: &[Stmt]) -> bool {
-    matches!(
-        stmts.last().map(|s| &s.kind),
-        Some(StmtKind::Return(_) | StmtKind::Raise(_) | StmtKind::Break | StmtKind::Continue)
-    )
+    let exits = |b: &Option<Vec<Stmt>>| b.as_ref().is_some_and(|b| body_always_exits(b));
+    match stmts.last().map(|s| &s.kind) {
+        Some(StmtKind::Return(_) | StmtKind::Raise(_) | StmtKind::Break | StmtKind::Continue) => {
+            true
+        }
+        Some(StmtKind::If { branches, else_body }) => {
+            exits(else_body) && branches.iter().all(|(_, b)| body_always_exits(b))
+        }
+        Some(StmtKind::Match { arms, .. }) => arms.iter().all(|a| body_always_exits(&a.body)),
+        Some(StmtKind::With { body, .. }) => body_always_exits(body),
+        Some(StmtKind::Try { body, handlers, else_body, finally_body }) => {
+            let main = body_always_exits(body) || exits(else_body);
+            exits(finally_body) || main && handlers.iter().all(|h| body_always_exits(&h.body))
+        }
+        _ => false,
+    }
 }
 
 fn collect_loop_assigned_vars(stmts: &[Stmt], out: &mut HashSet<String>) {

@@ -1,0 +1,46 @@
+def a(n: int) -> int:
+    for i in range(5):
+        try:
+            if i == n:
+                return i
+            if i == 1:
+                continue
+            if i == 3:
+                break
+            raise ValueError(str(i))
+        except ValueError as e:
+            print("c", e)
+            if i == 2:
+                try:
+                    raise
+                except ValueError as e2:
+                    print("again", e2)
+        finally:
+            print("f", i)
+    return -1
+for n in [0, 1, 2, 3, 4]:
+    print(a(n))
+def b(n: int) -> int:
+    try:
+        return a(n)
+    finally:
+        print("done")
+def c(n: int) -> str:
+    try:
+        try:
+            if n == 0:
+                raise KeyError("k")
+            if n == 1:
+                raise ValueError("v")
+            return "ok"
+        except KeyError as e:
+            raise TypeError("from " + str(e))
+        finally:
+            print("inner")
+    except TypeError as e:
+        return "T " + str(e)
+for n in range(3):
+    try:
+        print(b(n), c(n))
+    except ValueError as e:
+        print("out", e)

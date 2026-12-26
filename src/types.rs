@@ -70,6 +70,26 @@ impl Type {
         }
     }
 
+    /// This type with every type parameter replaced by one called `name`.
+    pub fn with_params_as(&self, name: &str) -> Type {
+        let f = |t: &Type| t.with_params_as(name);
+        let all = |ts: &[Type]| ts.iter().map(f).collect::<Vec<_>>();
+        match self {
+            Type::Param(_) => Type::Param(name.to_string()),
+            Type::List(t) => Type::List(Box::new(f(t))),
+            Type::Set(t) => Type::Set(Box::new(f(t))),
+            Type::Optional(t) => Type::Optional(Box::new(f(t))),
+            Type::Task(t) => Type::Task(Box::new(f(t))),
+            Type::Mutex(t) => Type::Mutex(Box::new(f(t))),
+            Type::Dict(k, v) => Type::Dict(Box::new(f(k)), Box::new(f(v))),
+            Type::Tuple(ts) => Type::Tuple(all(ts)),
+            Type::Fn(ps, r) => Type::Fn(all(ps), Box::new(f(r))),
+            Type::GenericClass(n, ts) => Type::GenericClass(n.clone(), all(ts)),
+            Type::Enum(n, ts) => Type::Enum(n.clone(), all(ts)),
+            t => t.clone(),
+        }
+    }
+
     pub fn has_unresolved_var(&self) -> bool {
         match self {
             Type::Var(_) | Type::Unknown => true,
@@ -404,7 +424,7 @@ pub fn is_rust_keyword(name: &str) -> bool {
     )
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct TypeStore {
     next_var: u32,
     subs: HashMap<u32, Type>,

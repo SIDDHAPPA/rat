@@ -173,6 +173,8 @@ pub struct Typed {
     pub enums: HashMap<String, EnumInfo>,
     pub locals: HashMap<NodeId, HashMap<String, Type>>,
     pub call_info: HashMap<NodeId, CallInfo>,
+    /// The type each call argument is passed as. In generic calls, `T` is filled in.
+    pub arg_types: HashMap<NodeId, Type>,
     pub attr_info: HashMap<NodeId, AttrKind>,
     /// Uses of a `T | None` variable where it can't be None.
     pub narrowed: HashSet<NodeId>,
@@ -459,6 +461,8 @@ fn check_program(program: &mut Program) -> Result<Typed, Vec<Diagnostic>> {
         }
     }
     calls::check_mutation(program, &typed, &mut diags);
+    calls::check_lost_changes(program, &typed, &mut diags);
+    calls::check_async_changes(program, &typed, &mut diags);
     for item in &program.items {
         let (owner, fns) = match item {
             crate::ast::TopItem::Func(f) => (None, std::slice::from_ref(f)),

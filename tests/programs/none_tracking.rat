@@ -1,0 +1,42 @@
+class P:
+    n: int
+
+
+def best(ps: list[P]) -> P | None:
+    top: P | None = None
+    for p in ps:
+        if top is None or p.n > top.n:
+            top = p
+    return top
+
+
+def name(p: P | None) -> str:
+    if p is None:
+        return "nothing"
+    return str(p.n)
+
+
+def parse(s: str) -> int:
+    x: int | None = None
+    try:
+        x = int(s)
+    except ValueError:
+        x = None
+    if x is None:
+        return -1
+    return x
+
+
+print(name(best([])), name(best([P(2), P(7), P(3)])))
+print(parse("4"), parse("x"))
+
+q: int | None = None
+a = 3
+if q is None:
+    q = a if a > 5 else 6
+q += 1
+f: float | None = None
+f = a if q > 2 else 1
+f += 0.5
+g: float | None = None if q > 2 else 1
+print(q, f, g)

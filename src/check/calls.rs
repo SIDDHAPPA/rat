@@ -3,7 +3,7 @@
 use crate::ast::*;
 use crate::check::builtins::is_mutating_builtin_method;
 use crate::check::{is_read_only_method, CallInfo, CallKind, ParamMode, Typed};
-use crate::diagnostics::Diagnostic;
+use crate::diagnostics::{Diagnostic, Span};
 use crate::types::Type;
 use std::collections::{HashMap, HashSet};
 
@@ -130,6 +130,33 @@ fn same_simple_index(a: &Expr, b: &Expr) -> bool {
     }
 }
 
+/// The variables that the call `expr` itself definitely modifies in place.
+fn changed_by_call<'a>(expr: &'a Expr, typed: &Typed) -> Vec<&'a str> {
+    let ExprKind::Call { callee, args } = &expr.kind else {
+        return Vec::new();
+    };
+    let Some(cinfo) = typed.call_info.get(&expr.id) else {
+        return Vec::new();
+    };
+    let mut places = Vec::new();
+    if let (CallKind::BuiltinMethod { method }, ExprKind::Attr { value: recv, .. }) =
+        (&cinfo.kind, &callee.kind)
+    {
+        let ty = typed.node_types.get(&recv.id);
+        let is_list = matches!(ty, Some(Type::List(_)));
+        let is_dict = matches!(ty, Some(Type::Dict(_, _)));
+        if !matches!(ty, Some(Type::Str)) && is_mutating_builtin_method(is_list, is_dict, method) {
+            places.push(recv.as_ref());
+        }
+    }
+    if let Some(m) = call_modes(cinfo, callee, args, typed) {
+        places.extend(m.receiver.filter(|(_, is_mut)| *is_mut).map(|(r, _)| r));
+        let changed = m.args.iter().filter(|(_, mode)| *mode == ParamMode::BorrowMut);
+        places.extend(changed.map(|(a, _)| *a));
+    }
+    places.into_iter().filter_map(|p| typed.place_root(p)).collect()
+}
+
 /// Names of variables that `expr` definitely modifies in place.
 fn mutated_names(expr: &Expr, typed: &Typed, out: &mut HashSet<String>) {
     if let ExprKind::Lambda { params, body } = &expr.kind {
@@ -138,40 +165,282 @@ fn mutated_names(expr: &Expr, typed: &Typed, out: &mut HashSet<String>) {
         out.extend(inner.into_iter().filter(|n| params.iter().all(|p| p.name != *n)));
         return;
     }
-    if let ExprKind::Call { callee, args } = &expr.kind {
-        if let Some(cinfo) = typed.call_info.get(&expr.id) {
-            let mut add = |e: &Expr| {
-                if let Some((root, _)) = place_path(e) {
-                    out.insert(root.to_string());
-                }
-            };
-            if let (CallKind::BuiltinMethod { method }, ExprKind::Attr { value: recv, .. }) =
-                (&cinfo.kind, &callee.kind)
-            {
-                let ty = typed.node_types.get(&recv.id);
-                if is_mutating_builtin_method(
-                    matches!(ty, Some(Type::List(_))),
-                    matches!(ty, Some(Type::Dict(_, _))),
-                    method,
-                ) && !matches!(ty, Some(Type::Str))
-                {
-                    add(recv);
-                }
+    out.extend(changed_by_call(expr, typed).into_iter().map(str::to_string));
+    for c in expr.children() {
+        mutated_names(c, typed, out);
+    }
+}
+
+/// Whose items a loop variable holds copies of.
+#[derive(Clone, Copy, PartialEq)]
+enum CopiedFrom {
+    List,
+    Dict,
+}
+
+/// Reports changes to loop items: Rat copies them, so the change would be lost.
+struct LostChanges<'t, 'd> {
+    typed: &'t Typed,
+    diags: &'d mut Vec<Diagnostic>,
+    /// The variables that hold a copy now.
+    copies: HashMap<String, CopiedFrom>,
+}
+
+impl LostChanges<'_, '_> {
+    fn report(&mut self, name: &str, span: Span) {
+        let Some(from) = self.copies.get(name) else {
+            return;
+        };
+        let message = match from {
+            CopiedFrom::List => format!(
+                "changing `{}` here won't change the list (Rat copies items in a for loop); use `for i in range(len(points)): points[i].x += 1`",
+                name
+            ),
+            CopiedFrom::Dict => format!(
+                "changing `{}` here won't change the dict (Rat copies items in a for loop); use `for k in d: d[k].x += 1`",
+                name
+            ),
+        };
+        self.diags.push(Diagnostic::new(message, span).with_help(format!(
+            "if only the copy should change, give it a name of its own first: `new_{} = {}`",
+            name, name
+        )));
+    }
+
+    /// Where the items of `iter` come from, if they are also stored somewhere else.
+    fn source(&self, iter: &Expr) -> Option<CopiedFrom> {
+        let is_shared = |e: &Expr| {
+            let is_mutable = self.typed.node_types.get(&e.id).is_some_and(|t| t.is_mutable_value());
+            (is_mutable && self.typed.place_root(e).is_some()).then_some(CopiedFrom::List)
+        };
+        match &iter.kind {
+            ExprKind::Name(_) | ExprKind::Attr { .. } | ExprKind::Index { .. } => {
+                Some(CopiedFrom::List)
             }
-            if let Some(m) = call_modes(cinfo, callee, args, typed) {
-                if let Some((recv, true)) = m.receiver {
-                    add(recv);
-                }
-                for (a, mode) in m.args {
-                    if mode == ParamMode::BorrowMut {
-                        add(a);
+            ExprKind::Slice { value, .. } => self.source(value),
+            ExprKind::List(items) | ExprKind::Tuple(items) => items.iter().find_map(is_shared),
+            ExprKind::ListComp { elt, .. } | ExprKind::Generator { elt, .. } => is_shared(elt),
+            ExprKind::Binary { left, right, .. } => {
+                self.source(left).or_else(|| self.source(right))
+            }
+            ExprKind::IfElse { then, other, .. } => {
+                self.source(then).or_else(|| self.source(other))
+            }
+            ExprKind::Call { callee, args } => match &self.typed.call_info.get(&iter.id)?.kind {
+                CallKind::Builtin(f) => match f.as_str() {
+                    "enumerate" | "zip" | "reversed" | "sorted" | "list" | "filter" => {
+                        args.iter().find_map(|a| self.source(&a.value))
                     }
+                    _ => None,
+                },
+                CallKind::BuiltinMethod { method } => {
+                    let ExprKind::Attr { value: recv, .. } = &callee.kind else {
+                        return None;
+                    };
+                    let from = self.source(recv)?;
+                    match method.as_str() {
+                        "values" | "items" => Some(CopiedFrom::Dict),
+                        "copy" => Some(from),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Notes the new values of loop variables.
+    fn bind_target(&mut self, target: &ForTarget, from: Option<CopiedFrom>) {
+        let names: Vec<&String> = match target {
+            ForTarget::Name(n, _, _) => vec![n],
+            ForTarget::Tuple(items) => items.iter().map(|(n, _, _)| n).collect(),
+        };
+        for n in names {
+            match from {
+                Some(from) => self.copies.insert(n.clone(), from),
+                None => self.copies.remove(n),
+            };
+        }
+    }
+
+    fn exprs<'e>(&mut self, exprs: impl IntoIterator<Item = &'e Expr>) {
+        for e in exprs {
+            self.expr(e);
+        }
+    }
+
+    fn expr(&mut self, e: &Expr) {
+        match &e.kind {
+            ExprKind::ListComp { elt, target, iter, cond }
+            | ExprKind::SetComp { elt, target, iter, cond }
+            | ExprKind::DictComp { elt, target, iter, cond }
+            | ExprKind::Generator { elt, target, iter, cond } => {
+                self.expr(iter);
+                let outside = self.copies.clone();
+                let from = self.source(iter);
+                self.bind_target(target, from);
+                self.exprs(cond.as_deref());
+                self.expr(elt);
+                self.copies = outside;
+            }
+            // Changing a captured variable is an error of its own.
+            ExprKind::Lambda { .. } => {}
+            _ => {
+                self.exprs(e.children());
+                for name in changed_by_call(e, self.typed) {
+                    self.report(name, e.span);
                 }
             }
         }
     }
-    for c in expr.children() {
-        mutated_names(c, typed, out);
+
+    fn assign(&mut self, target: &Expr) {
+        match &target.kind {
+            ExprKind::Name(n) => {
+                self.copies.remove(n);
+            }
+            ExprKind::Tuple(items) => items.iter().for_each(|t| self.assign(t)),
+            _ => {
+                self.exprs(target.children());
+                if let Some(root) = self.typed.place_root(target) {
+                    self.report(root, target.span);
+                }
+            }
+        }
+    }
+
+    /// Checks blocks of which any one may run. A variable still holds a copy after them if it
+    /// does at the end of one of them.
+    fn branches<'e>(&mut self, blocks: impl IntoIterator<Item = &'e [Stmt]>, may_skip: bool) {
+        let before = self.copies.clone();
+        let mut after = if may_skip { before.clone() } else { HashMap::new() };
+        for b in blocks {
+            self.copies = before.clone();
+            self.block(b);
+            after.extend(self.copies.drain());
+        }
+        self.copies = after;
+    }
+
+    fn block(&mut self, stmts: &[Stmt]) {
+        stmts.iter().for_each(|s| self.stmt(s));
+    }
+
+    fn stmt(&mut self, s: &Stmt) {
+        match &s.kind {
+            StmtKind::Assign { target, value, .. } => {
+                self.expr(value);
+                self.assign(target);
+            }
+            StmtKind::AugAssign { target, value, .. } => {
+                self.expr(value);
+                let is_list = matches!(self.typed.node_types.get(&target.id), Some(Type::List(_)));
+                match &target.kind {
+                    ExprKind::Name(n) if is_list => self.report(n, s.span),
+                    _ => self.assign(target),
+                }
+            }
+            StmtKind::Expr(e) | StmtKind::Return(Some(e)) | StmtKind::Raise(Some(e)) => {
+                self.expr(e)
+            }
+            StmtKind::Assert { cond, msg } => {
+                self.expr(cond);
+                self.exprs(msg.as_ref());
+            }
+            StmtKind::Delete(targets) => targets.iter().for_each(|t| self.assign(t)),
+            StmtKind::If { branches, else_body } => {
+                self.exprs(branches.iter().map(|(c, _)| c));
+                let blocks = branches.iter().map(|(_, b)| b.as_slice()).chain(else_body.as_deref());
+                self.branches(blocks, else_body.is_none());
+            }
+            StmtKind::While { cond, body } => {
+                self.expr(cond);
+                self.branches([body.as_slice()], true);
+            }
+            StmtKind::For { target, iter, body } => {
+                self.expr(iter);
+                let from = self.source(iter);
+                let before = self.copies.clone();
+                self.bind_target(target, from);
+                self.block(body);
+                self.copies.extend(before);
+            }
+            StmtKind::With { ctx_expr, var, body } => {
+                self.expr(ctx_expr);
+                if let Some(Type::Class(c) | Type::GenericClass(c, _)) =
+                    self.typed.node_types.get(&ctx_expr.id)
+                {
+                    let changes = ["__enter__", "__exit__"].iter().any(|m| {
+                        let sig = self.typed.func_sigs.get(&format!("{}::{}", c, m));
+                        sig.is_some_and(|s| s.self_mut)
+                    });
+                    if let Some(root) = self.typed.place_root(ctx_expr).filter(|_| changes) {
+                        self.report(root, ctx_expr.span);
+                    }
+                }
+                if let Some((n, _, _)) = var {
+                    self.copies.remove(n);
+                }
+                self.block(body);
+            }
+            StmtKind::Try { body, handlers, else_body, finally_body } => {
+                self.branches([body.as_slice()], true);
+                self.branches(handlers.iter().map(|h| h.body.as_slice()), true);
+                self.branches(else_body.as_deref(), true);
+                self.block(finally_body.as_deref().unwrap_or_default());
+            }
+            StmtKind::Match { subject, arms } => {
+                self.expr(subject);
+                let before = self.copies.clone();
+                let mut after = HashMap::new();
+                for arm in arms {
+                    self.copies = before.clone();
+                    let mut names = HashSet::new();
+                    pattern_names(&arm.pattern, &mut names);
+                    self.copies.retain(|n, _| !names.contains(n));
+                    self.exprs(arm.guard.as_ref());
+                    self.block(&arm.body);
+                    after.extend(self.copies.drain());
+                }
+                self.copies = after;
+            }
+            StmtKind::Return(None)
+            | StmtKind::Raise(None)
+            | StmtKind::Break
+            | StmtKind::Continue
+            | StmtKind::Pass => {}
+        }
+    }
+}
+
+fn pattern_names(pat: &Pattern, out: &mut HashSet<String>) {
+    match &pat.kind {
+        PatternKind::Bind(n) => {
+            out.insert(n.clone());
+        }
+        PatternKind::Tuple(ps) | PatternKind::Or(ps) => {
+            ps.iter().for_each(|p| pattern_names(p, out));
+        }
+        PatternKind::Variant { args, .. } | PatternKind::Class { args, .. } => {
+            args.iter().for_each(|(_, p)| pattern_names(p, out));
+        }
+        _ => {}
+    }
+}
+
+/// Report changes to copies that the program wants to see in the original.
+pub fn check_lost_changes(program: &Program, typed: &Typed, diags: &mut Vec<Diagnostic>) {
+    let mut check = LostChanges { typed, diags, copies: HashMap::new() };
+    for (_, f) in bodies(program, typed) {
+        check.copies.clear();
+        check.block(&f.body);
+    }
+    check.copies.clear();
+    for item in &program.items {
+        if let TopItem::Stmt(s) = item {
+            check.stmt(s);
+        }
     }
 }
 
@@ -273,6 +542,62 @@ pub fn check_mutation(program: &Program, typed: &Typed, diags: &mut Vec<Diagnost
                 Diagnostic::new(format!("`{}` can't modify `{}`", f.name, name), f.name_span)
                     .with_help(format!("copy it to a new variable, or modify `{}` in another method", name)),
             );
+        }
+    }
+}
+
+/// `await f(xs)` gives `xs` back when `f` is done. Reports other uses of an `async def` that
+/// changes its arguments, where the change would be lost.
+pub fn check_async_changes(program: &Program, typed: &Typed, diags: &mut Vec<Diagnostic>) {
+    let changed_param = |f: &str| {
+        let sig = typed.func_sigs.get(f).filter(|s| s.is_async)?;
+        sig.param_modes.iter().position(|m| *m == ParamMode::BorrowMut)
+    };
+    let mut awaited: HashSet<NodeId> = HashSet::new();
+    let mut visit = |e: &Expr| {
+        if let ExprKind::Await(inner) = &e.kind {
+            awaited.insert(inner.id);
+        }
+        if let Some(f) = typed.fn_values.get(&e.id) {
+            if let Some(i) = changed_param(f) {
+                let param = &typed.func_sigs[f].params[i].name;
+                diags.push(Diagnostic::new(
+                    format!("`{}` changes `{}`, so it can only be called directly: `await {}(...)`", f, param, f),
+                    e.span,
+                ));
+            }
+        }
+        let ExprKind::Call { args, .. } = &e.kind else {
+            return;
+        };
+        let Some(cinfo) = typed.call_info.get(&e.id).filter(|_| !awaited.contains(&e.id)) else {
+            return;
+        };
+        let CallKind::UserFn(f) = &cinfo.kind else {
+            return;
+        };
+        if changed_param(f).is_none() {
+            return;
+        }
+        for (mode, ai) in typed.func_sigs[f].param_modes.iter().zip(&cinfo.arg_map) {
+            let arg = ai.map(|ai| &args[ai].value).filter(|_| *mode == ParamMode::BorrowMut);
+            if let Some(root) = arg.and_then(|a| typed.place_root(a)) {
+                diags.push(
+                    Diagnostic::new(
+                        format!("`{}` changes `{}`, but the change is lost unless the call is awaited right here", f, root),
+                        e.span,
+                    )
+                    .with_help(format!("write `await {}(...)`, or share the value with a `Mutex`", f)),
+                );
+            }
+        }
+    };
+    for (_, f) in bodies(program, typed) {
+        walk_stmts(&f.body, &mut visit);
+    }
+    for item in &program.items {
+        if let TopItem::Stmt(s) = item {
+            walk_stmts(std::slice::from_ref(s), &mut visit);
         }
     }
 }

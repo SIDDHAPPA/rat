@@ -1,0 +1,7 @@
+none 1 none 5
+7 False B(n=7, m=1)
+A(n=2) A(n=2) A(n=2) None
+1 4
+Reg(last=None, xs=[B(n=4, m=1)])
+3 4 4 None
+[B(n=4, m=1), None, None]

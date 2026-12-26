@@ -1,0 +1,36 @@
+class P:
+    n: int = 0
+    xs: list[int] = []
+
+
+async def nap() -> None:
+    sleep_ms(1)
+
+
+async def add(xs: list[int], n: int = 1) -> int:
+    xs.append(n)
+    await nap()
+    xs.append(n + 1)
+    return len(xs)
+
+
+async def outer(p: P) -> None:
+    p.n += 1
+    print(await add(p.xs, 5), await add(n=9, xs=p.xs))
+
+
+async def first[T](xs: list[T]) -> T:
+    await nap()
+    return xs[0]
+
+
+async def main() -> None:
+    xs = [0]
+    print(await add(xs), xs)
+    p = P()
+    await outer(p)
+    print(p)
+    grid = [[1], [2]]
+    await add(grid[1])
+    print(grid)
+    print(await first(["a", "b"]), await first(xs))

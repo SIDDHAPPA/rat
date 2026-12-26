@@ -1,0 +1,8 @@
+async def add(xs: list[int]) -> None:
+    xs.append(1)
+
+
+async def main() -> None:
+    xs = [0]
+    t = add(xs)
+    await t

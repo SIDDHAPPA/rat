@@ -1,0 +1,46 @@
+class MyErr(Exception):
+    pass
+class Sub(MyErr):
+    pass
+def f(n: int) -> int:
+    if n == 0:
+        raise ValueError("zero")
+    if n == 1:
+        raise Sub("one")
+    if n == 2:
+        raise MyErr
+    return n * 2
+def g(n: int) -> int:
+    x = f(n) + 1
+    return x
+def h(n: int) -> None:
+    if g(n) > 10:
+        return
+    print("h", n)
+def opt(n: int) -> int | None:
+    if n > 3:
+        return f(n)
+    if n < 0:
+        raise KeyError("neg")
+def deep(n: int) -> int:
+    if n == 0:
+        raise RuntimeError("bottom")
+    return deep(n - 1) + 1
+for i in range(8):
+    try:
+        h(i)
+        print(opt(i - 1), f(i))
+    except Sub as e:
+        print("sub", e)
+    except (ValueError, MyErr) as e:
+        print("err", e)
+    except KeyError as e:
+        print("key", e)
+    else:
+        print("else")
+    finally:
+        print("fin", i)
+try:
+    print(deep(5))
+except RuntimeError as e:
+    print(e)
