@@ -10,6 +10,21 @@ use std::collections::{HashMap, HashSet};
 
 pub const TOPLEVEL_ID: NodeId = NodeId(u32::MAX);
 
+pub const BUILTIN_EXCEPTIONS: &[&str] = &[
+    "Exception",
+    "ArithmeticError",
+    "ZeroDivisionError",
+    "OverflowError",
+    "LookupError",
+    "IndexError",
+    "KeyError",
+    "ValueError",
+    "TypeError",
+    "RuntimeError",
+    "AssertionError",
+    "NotImplementedError",
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParamMode {
     Owned,
@@ -93,6 +108,7 @@ pub struct Typed {
     pub call_info: HashMap<NodeId, CallInfo>,
     pub attr_info: HashMap<NodeId, AttrKind>,
     pub narrowed: HashSet<NodeId>,
+    pub user_exceptions: Vec<(String, String)>,
     pub imports: ImportInfo,
     pub has_toplevel_stmts: bool,
     pub has_user_main: bool,

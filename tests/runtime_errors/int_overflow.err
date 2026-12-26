@@ -1,1 +1,1 @@
-RatError: integer overflow
+RatError: OverflowError: integer overflow

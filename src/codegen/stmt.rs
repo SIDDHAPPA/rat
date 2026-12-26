@@ -1,13 +1,39 @@
 use crate::ast::*;
-use crate::codegen::{Codegen, FnCtx};
+use crate::codegen::{Codegen, FnCtx, Frame};
 use crate::types::{escape_rust_ident, Type};
 
 impl<'a> Codegen<'a> {
+    fn in_try_closure(&self) -> bool {
+        self.frames.contains(&Frame::TryClosure)
+    }
+
+    fn emit_return_val(&mut self, val: &str) {
+        if self.in_try_closure() {
+            self.line(&format!("return RatFlow::Return({});", val));
+        } else {
+            self.line(&format!("return {};", val));
+        }
+    }
+
+    fn emit_break(&mut self) {
+        match self.frames.last() {
+            Some(Frame::TryClosure) => self.line("return RatFlow::Break;"),
+            _ => self.line("break;"),
+        }
+    }
+
+    fn emit_continue(&mut self) {
+        match self.frames.last() {
+            Some(Frame::TryClosure) => self.line("return RatFlow::Continue;"),
+            _ => self.line("continue;"),
+        }
+    }
+
     pub fn emit_stmt(&mut self, stmt: &Stmt, ctx: &FnCtx) {
         match &stmt.kind {
             StmtKind::Pass => {}
-            StmtKind::Break => self.line("break;"),
-            StmtKind::Continue => self.line("continue;"),
+            StmtKind::Break => self.emit_break(),
+            StmtKind::Continue => self.emit_continue(),
             StmtKind::Expr(e) => {
                 if matches!(e.kind, ExprKind::Str(_)) {
                     // Docstring
@@ -19,10 +45,59 @@ impl<'a> Codegen<'a> {
             StmtKind::Return(opt) => {
                 if let Some(e) = opt {
                     let v = self.emit_value_coerced(e, Some(&ctx.ret_ty), ctx);
-                    self.line(&format!("return {};", v));
+                    self.emit_return_val(&v);
+                } else if self.in_try_closure() {
+                    self.line("return RatFlow::Return(());");
                 } else {
                     self.line("return;");
                 }
+            }
+            StmtKind::Raise(opt) => match opt {
+                None => {
+                    if let Some(ev) = self.exc_var_stack.last().cloned() {
+                        self.line(&format!("rat_raise_exc({}.clone());", ev));
+                    } else {
+                        self.line("rat_raise(\"RuntimeError\", String::new());");
+                    }
+                }
+                Some(e) => match &e.kind {
+                    ExprKind::Name(n) => {
+                        self.line(&format!("rat_raise({:?}, String::new());", n));
+                    }
+                    ExprKind::Call { callee, args } => {
+                        let kind = match &callee.kind {
+                            ExprKind::Name(n) => n.as_str(),
+                            _ => "RuntimeError",
+                        };
+                        let msg = if let Some(a) = args.first() {
+                            self.emit_expr_val(&a.value, ctx)
+                        } else {
+                            "String::new()".to_string()
+                        };
+                        self.line(&format!("rat_raise({:?}, {});", kind, msg));
+                    }
+                    _ => self.line("rat_raise(\"RuntimeError\", String::new());"),
+                },
+            },
+            StmtKind::Assert { cond, msg } => {
+                let cs = self.emit_truthy(cond, ctx);
+                let m = if let Some(me) = msg {
+                    self.emit_expr_val(me, ctx)
+                } else {
+                    "String::new()".to_string()
+                };
+                self.line(&format!(
+                    "if !({}) {{ rat_raise(\"AssertionError\", {}); }}",
+                    cs, m
+                ));
+            }
+            StmtKind::Try {
+                body,
+                handlers,
+                else_body,
+                finally_body,
+            } => {
+                self.emit_try(body, handlers, else_body.as_deref(), finally_body.as_deref(), ctx);
             }
             StmtKind::Assign { target, value, .. } => {
                 self.emit_assign(target, value, ctx);
@@ -70,9 +145,11 @@ impl<'a> Codegen<'a> {
                 let cs = self.emit_truthy(cond, ctx);
                 self.line(&format!("while {} {{", cs));
                 self.indent += 1;
+                self.frames.push(Frame::Loop);
                 for s in body {
                     self.emit_stmt(s, ctx);
                 }
+                self.frames.pop();
                 self.indent -= 1;
                 self.line("}");
             }
@@ -91,13 +168,171 @@ impl<'a> Codegen<'a> {
                         }
                     }
                 }
+                self.frames.push(Frame::Loop);
                 for s in body {
                     self.emit_stmt(s, ctx);
                 }
+                self.frames.pop();
                 self.indent -= 1;
                 self.line("}");
             }
         }
+    }
+
+    fn emit_try(
+        &mut self,
+        body: &[Stmt],
+        handlers: &[ExceptHandler],
+        else_body: Option<&[Stmt]>,
+        finally_body: Option<&[Stmt]>,
+        ctx: &FnCtx,
+    ) {
+        let r_var = self.fresh_tmp();
+        let e_var = self.fresh_tmp();
+        let ret_r = ctx.ret_ty.to_rust();
+
+        self.line("{");
+        self.indent += 1;
+
+        // Run try body inside catch_unwind closure.
+        self.line(&format!(
+            "let {}: Result<RatFlow<{}>, RatPayload> = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> RatFlow<{}> {{",
+            r_var, ret_r, ret_r
+        ));
+        self.indent += 1;
+        self.frames.push(Frame::TryClosure);
+        for s in body {
+            self.emit_stmt(s, ctx);
+        }
+        self.frames.pop();
+        self.line("RatFlow::Normal");
+        self.indent -= 1;
+        self.line("}));");
+
+        // Match result to run else or except handlers.
+        self.line(&format!(
+            "let {}: Result<RatFlow<{}>, RatPayload> = match {} {{",
+            r_var, ret_r, r_var
+        ));
+        self.indent += 1;
+
+        if let Some(eb) = else_body {
+            self.line(&format!(
+                "Ok(RatFlow::Normal) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> RatFlow<{}> {{",
+                ret_r
+            ));
+            self.indent += 1;
+            self.frames.push(Frame::TryClosure);
+            for s in eb {
+                self.emit_stmt(s, ctx);
+            }
+            self.frames.pop();
+            self.line("RatFlow::Normal");
+            self.indent -= 1;
+            self.line("})),");
+        } else {
+            self.line("Ok(RatFlow::Normal) => Ok(RatFlow::Normal),");
+        }
+        self.line("Ok(__rat_f) => Ok(__rat_f),");
+        self.line("Err(__rat_p) => {");
+        self.indent += 1;
+        self.line(&format!("let {} = rat_exc_from_payload(__rat_p);", e_var));
+        if handlers.is_empty() {
+            self.line(&format!("Err(Box::new({}) as RatPayload)", e_var));
+        } else {
+            let mut has_bare = false;
+            for (hi, h) in handlers.iter().enumerate() {
+                if h.types.is_empty() {
+                    has_bare = true;
+                    if hi == 0 {
+                        self.line("{");
+                    } else {
+                        self.line("} else {");
+                    }
+                } else {
+                    let type_lits: Vec<String> =
+                        h.types.iter().map(|(t, _)| format!("{:?}", t)).collect();
+                    let cond = format!("rat_exc_matches(&{}, &[{}])", e_var, type_lits.join(", "));
+                    if hi == 0 {
+                        self.line(&format!("if {} {{", cond));
+                    } else {
+                        self.line(&format!("}} else if {} {{", cond));
+                    }
+                }
+                self.indent += 1;
+                if let Some((n, _, _)) = &h.name {
+                    self.line(&format!("{} = {}.clone();", escape_rust_ident(n), e_var));
+                }
+                self.line(&format!(
+                    "std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> RatFlow<{}> {{",
+                    ret_r
+                ));
+                self.indent += 1;
+                self.frames.push(Frame::TryClosure);
+                self.exc_var_stack.push(e_var.clone());
+                for s in &h.body {
+                    self.emit_stmt(s, ctx);
+                }
+                self.exc_var_stack.pop();
+                self.frames.pop();
+                self.line("RatFlow::Normal");
+                self.indent -= 1;
+                self.line("}))");
+                self.indent -= 1;
+            }
+            if has_bare {
+                self.line("}");
+            } else {
+                self.line("} else {");
+                self.indent += 1;
+                self.line(&format!("Err(Box::new({}) as RatPayload)", e_var));
+                self.indent -= 1;
+                self.line("}");
+            }
+        }
+        self.indent -= 1;
+        self.line("}");
+
+        self.indent -= 1;
+        self.line("};");
+
+        // Run finally inline before propagating control flow or uncaught errors.
+        if let Some(fb) = finally_body {
+            for s in fb {
+                self.emit_stmt(s, ctx);
+            }
+        }
+
+        let has_enclosing_loop_or_try = !self.frames.is_empty();
+        self.line(&format!("match {} {{", r_var));
+        self.indent += 1;
+        self.line("Ok(RatFlow::Normal) => {},");
+        if self.in_try_closure() {
+            self.line("Ok(RatFlow::Return(__rat_v)) => return RatFlow::Return(__rat_v),");
+        } else {
+            self.line("Ok(RatFlow::Return(__rat_v)) => return __rat_v,");
+        }
+        if has_enclosing_loop_or_try {
+            match self.frames.last() {
+                Some(Frame::TryClosure) => {
+                    self.line("Ok(RatFlow::Break) => return RatFlow::Break,");
+                    self.line("Ok(RatFlow::Continue) => return RatFlow::Continue,");
+                }
+                Some(Frame::Loop) => {
+                    self.line("Ok(RatFlow::Break) => break,");
+                    self.line("Ok(RatFlow::Continue) => continue,");
+                }
+                None => {}
+            }
+        } else {
+            self.line("Ok(RatFlow::Break) | Ok(RatFlow::Continue) => unreachable!(),");
+        }
+        self.line("Err(__rat_p) => std::panic::resume_unwind(__rat_p),");
+        self.indent -= 1;
+        self.line("}");
+
+        self.indent -= 1;
+        self.line("};");
     }
 
     fn emit_assign(&mut self, target: &Expr, value: &Expr, ctx: &FnCtx) {
@@ -256,7 +491,7 @@ impl<'a> Codegen<'a> {
             }
         }
         self.indent -= 1;
-        self.line("}");
+        self.line("};");
     }
 
     fn emit_mut_place_no_dict_insert(&mut self, expr: &Expr, ctx: &FnCtx) -> String {

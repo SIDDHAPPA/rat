@@ -56,6 +56,81 @@ fn check_stmt(
             flow.reachable = false;
             flow
         }
+        StmtKind::Raise(opt) => {
+            if let Some(e) = opt {
+                match &e.kind {
+                    ExprKind::Call { args, .. } => {
+                        for a in args {
+                            check_expr(&a.value, &flow.assigned, if_only, diags);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            flow.reachable = false;
+            flow
+        }
+        StmtKind::Assert { cond, msg } => {
+            check_expr(cond, &flow.assigned, if_only, diags);
+            if let Some(m) = msg {
+                check_expr(m, &flow.assigned, if_only, diags);
+            }
+            flow
+        }
+        StmtKind::Try {
+            body,
+            handlers,
+            else_body,
+            finally_body,
+        } => {
+            let pre = flow.clone();
+            let mut try_flow = pre.clone();
+            for s in body {
+                try_flow = check_stmt(s, try_flow, if_only, diags, saw_break);
+            }
+            if let Some(eb) = else_body {
+                for s in eb {
+                    try_flow = check_stmt(s, try_flow, if_only, diags, saw_break);
+                }
+            }
+            let mut flows = vec![try_flow];
+            for h in handlers {
+                let mut hf = pre.clone();
+                if let Some((n, _, _)) = &h.name {
+                    hf.assigned.insert(n.clone());
+                }
+                for s in &h.body {
+                    hf = check_stmt(s, hf, if_only, diags, saw_break);
+                }
+                flows.push(hf);
+            }
+            let live: Vec<&Flow> = flows.iter().filter(|f| f.reachable).collect();
+            let mut after = if live.is_empty() {
+                Flow {
+                    assigned: pre.assigned.clone(),
+                    reachable: false,
+                }
+            } else {
+                let mut inter = live[0].assigned.clone();
+                for lf in &live[1..] {
+                    inter.retain(|x| lf.assigned.contains(x));
+                }
+                Flow {
+                    assigned: inter,
+                    reachable: true,
+                }
+            };
+            if let Some(fb) = finally_body {
+                let mut ff = pre.clone();
+                for s in fb {
+                    ff = check_stmt(s, ff, if_only, diags, saw_break);
+                }
+                for n in ff.assigned {
+                    after.assigned.insert(n);
+                }
+            }
+            after
+        }
         StmtKind::Break => {
             *saw_break = true;
             flow.reachable = false;

@@ -1,0 +1,2 @@
+bare `raise` is only allowed inside `except`
+2:5

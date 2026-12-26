@@ -28,6 +28,8 @@ struct Checker<'a> {
     cur_params: HashMap<String, Type>,
     cur_for_vars: HashSet<String>,
     cur_narrowed: HashSet<String>,
+    cur_except_depth: usize,
+    cur_finally_depth: usize,
     cur_ret_ty: Type,
     cur_ret_annotated: bool,
     cur_saw_return_value: bool,
@@ -45,6 +47,7 @@ pub fn infer_program(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
             call_info: HashMap::new(),
             attr_info: HashMap::new(),
             narrowed: HashSet::new(),
+            user_exceptions: Vec::new(),
             imports: ImportInfo::default(),
             has_toplevel_stmts: false,
             has_user_main: false,
@@ -61,6 +64,8 @@ pub fn infer_program(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
         cur_params: HashMap::new(),
         cur_for_vars: HashSet::new(),
         cur_narrowed: HashSet::new(),
+        cur_except_depth: 0,
+        cur_finally_depth: 0,
         cur_ret_ty: Type::None,
         cur_ret_annotated: true,
         cur_saw_return_value: false,
@@ -192,10 +197,61 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn is_exception_class(&self, name: &str) -> bool {
+        BUILTIN_EXCEPTIONS.contains(&name)
+            || self.typed.user_exceptions.iter().any(|(n, _)| n == name)
+    }
+
     fn collect_classes(&mut self) {
-        // First register class names so field types can reference other classes.
+        // First detect user exception classes (fixpoint handles chains like DbError(AppError)).
+        let mut exc_names: HashSet<String> = BUILTIN_EXCEPTIONS
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let mut user_exc_set: HashSet<String> = HashSet::new();
+        loop {
+            let mut added = false;
+            for item in &self.program.items {
+                if let TopItem::Class(c) = item {
+                    if user_exc_set.contains(&c.name) {
+                        continue;
+                    }
+                    if let Some((base, _)) = &c.base {
+                        if exc_names.contains(base) {
+                            // Exception classes may only have `pass` or docstrings in M2.
+                            if !c.fields.is_empty() || !c.methods.is_empty() {
+                                self.diags.push(Diagnostic::new(
+                                    "exception classes can't have fields or methods yet",
+                                    c.span,
+                                ));
+                            }
+                            user_exc_set.insert(c.name.clone());
+                            exc_names.insert(c.name.clone());
+                            self.typed
+                                .user_exceptions
+                                .push((c.name.clone(), base.clone()));
+                            added = true;
+                        }
+                    }
+                }
+            }
+            if !added {
+                break;
+            }
+        }
+
+        // Register regular class names so field types can reference other classes.
         for item in &self.program.items {
             if let TopItem::Class(c) = item {
+                if user_exc_set.contains(&c.name) {
+                    continue;
+                }
+                if let Some((_, bspan)) = &c.base {
+                    self.diags.push(Diagnostic::new(
+                        "inheritance isn't supported yet",
+                        *bspan,
+                    ));
+                }
                 if self.typed.classes.contains_key(&c.name) {
                     self.diags.push(Diagnostic::new(
                         format!("class `{}` is defined more than once", c.name),
@@ -219,6 +275,9 @@ impl<'a> Checker<'a> {
         // Now resolve field types.
         for item in &self.program.items {
             if let TopItem::Class(c) = item {
+                if user_exc_set.contains(&c.name) {
+                    continue;
+                }
                 let mut fields = Vec::new();
                 for f in &c.fields {
                     let ty = self.resolve_type_ann(&f.ann);
@@ -341,6 +400,9 @@ impl<'a> Checker<'a> {
                     self.register_func(&f.name, f, None);
                 }
                 TopItem::Class(c) => {
+                    if self.is_exception_class(&c.name) {
+                        continue;
+                    }
                     for m in &c.methods {
                         let key = format!("{}::{}", c.name, m.name);
                         self.register_func(&key, m, Some(&c.name));
@@ -803,7 +865,133 @@ impl<'a> Checker<'a> {
 
     fn check_stmt(&mut self, stmt: &Stmt) {
         match &stmt.kind {
-            StmtKind::Pass | StmtKind::Break | StmtKind::Continue => {}
+            StmtKind::Pass => {}
+            StmtKind::Break => {
+                if self.cur_finally_depth > 0 {
+                    self.diags.push(Diagnostic::new(
+                        "`break` isn't supported inside `finally` yet",
+                        stmt.span,
+                    ));
+                }
+            }
+            StmtKind::Continue => {
+                if self.cur_finally_depth > 0 {
+                    self.diags.push(Diagnostic::new(
+                        "`continue` isn't supported inside `finally` yet",
+                        stmt.span,
+                    ));
+                }
+            }
+            StmtKind::Raise(opt) => {
+                match opt {
+                    None => {
+                        if self.cur_except_depth == 0 {
+                            self.diags.push(Diagnostic::new(
+                                "bare `raise` is only allowed inside `except`",
+                                stmt.span,
+                            ));
+                        }
+                    }
+                    Some(e) => match &e.kind {
+                        ExprKind::Name(n) if self.is_exception_class(n) => {}
+                        ExprKind::Call { callee, args } => {
+                            if let ExprKind::Name(n) = &callee.kind {
+                                if self.is_exception_class(n) {
+                                    if args.len() > 1 {
+                                        self.diags.push(Diagnostic::new(
+                                            format!("`{}` takes at most 1 message argument", n),
+                                            e.span,
+                                        ));
+                                    }
+                                    if let Some(a) = args.first() {
+                                        let mt = self.check_expr(&a.value, Some(&Type::Str), false);
+                                        let rmt = self.store.deep_resolve(&mt);
+                                        if rmt != Type::Str && rmt != Type::Unknown {
+                                            self.diags.push(Diagnostic::new(
+                                                "exception message must be a `str`",
+                                                a.span,
+                                            ));
+                                        }
+                                    }
+                                } else {
+                                    self.diags.push(Diagnostic::new(
+                                        "can only raise exception classes",
+                                        e.span,
+                                    ));
+                                }
+                            } else {
+                                self.diags.push(Diagnostic::new(
+                                    "can only raise exception classes",
+                                    e.span,
+                                ));
+                            }
+                        }
+                        _ => {
+                            self.diags.push(Diagnostic::new(
+                                "can only raise exception classes",
+                                e.span,
+                            ));
+                        }
+                    },
+                }
+            }
+            StmtKind::Assert { cond, msg } => {
+                self.check_condition(cond);
+                if let Some(m) = msg {
+                    let mt = self.check_expr(m, Some(&Type::Str), false);
+                    let rmt = self.store.deep_resolve(&mt);
+                    if rmt != Type::Str && rmt != Type::Unknown {
+                        self.diags.push(Diagnostic::new(
+                            "assert message must be a `str`",
+                            m.span,
+                        ));
+                    }
+                }
+            }
+            StmtKind::Try {
+                body,
+                handlers,
+                else_body,
+                finally_body,
+            } => {
+                let base_narrow = self.cur_narrowed.clone();
+                for s in body {
+                    self.check_stmt(s);
+                }
+                if let Some(eb) = else_body {
+                    for s in eb {
+                        self.check_stmt(s);
+                    }
+                }
+                for h in handlers {
+                    for (tname, tspan) in &h.types {
+                        if !self.is_exception_class(tname) {
+                            self.diags.push(Diagnostic::new(
+                                format!("`{}` is not an exception class", tname),
+                                *tspan,
+                            ));
+                        }
+                    }
+                    self.cur_narrowed = base_narrow.clone();
+                    self.cur_except_depth += 1;
+                    if let Some((ename, eid, espan)) = &h.name {
+                        self.typed.node_types.insert(*eid, Type::Exception);
+                        self.bind_var(ename, Type::Exception, *espan, false);
+                    }
+                    for s in &h.body {
+                        self.check_stmt(s);
+                    }
+                    self.cur_except_depth -= 1;
+                }
+                self.cur_narrowed = base_narrow;
+                if let Some(fb) = finally_body {
+                    self.cur_finally_depth += 1;
+                    for s in fb {
+                        self.check_stmt(s);
+                    }
+                    self.cur_finally_depth -= 1;
+                }
+            }
             StmtKind::Expr(e) => {
                 // Bare string literal is a docstring and ignored.
                 if matches!(e.kind, ExprKind::Str(_)) {
@@ -812,6 +1000,12 @@ impl<'a> Checker<'a> {
                 self.check_expr(e, None, false);
             }
             StmtKind::Return(opt) => {
+                if self.cur_finally_depth > 0 {
+                    self.diags.push(Diagnostic::new(
+                        "`return` isn't supported inside `finally` yet",
+                        stmt.span,
+                    ));
+                }
                 if let Some(e) = opt {
                     self.cur_saw_return_value = true;
                     let ret_expected = self.store.deep_resolve(&self.cur_ret_ty);
@@ -2685,7 +2879,7 @@ fn target_root_name(expr: &Expr) -> Option<&str> {
 fn body_always_exits(stmts: &[Stmt]) -> bool {
     matches!(
         stmts.last().map(|s| &s.kind),
-        Some(StmtKind::Return(_) | StmtKind::Break | StmtKind::Continue)
+        Some(StmtKind::Return(_) | StmtKind::Raise(_) | StmtKind::Break | StmtKind::Continue)
     )
 }
 

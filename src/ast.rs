@@ -76,6 +76,7 @@ pub struct FieldDef {
 pub struct ClassDef {
     pub id: NodeId,
     pub name: String,
+    pub base: Option<(String, Span)>,
     pub fields: Vec<FieldDef>,
     pub methods: Vec<FnDef>,
     pub span: Span,
@@ -92,6 +93,14 @@ pub struct Stmt {
 pub enum ForTarget {
     Name(String, NodeId, Span),
     Tuple(Vec<(String, NodeId, Span)>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExceptHandler {
+    pub types: Vec<(String, Span)>, // empty = bare `except:`
+    pub name: Option<(String, NodeId, Span)>,
+    pub body: Vec<Stmt>,
+    pub span: Span,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -120,6 +129,17 @@ pub enum StmtKind {
         target: ForTarget,
         iter: Expr,
         body: Vec<Stmt>,
+    },
+    Try {
+        body: Vec<Stmt>,
+        handlers: Vec<ExceptHandler>,
+        else_body: Option<Vec<Stmt>>,
+        finally_body: Option<Vec<Stmt>>,
+    },
+    Raise(Option<Expr>),
+    Assert {
+        cond: Expr,
+        msg: Option<Expr>,
     },
     Break,
     Continue,

@@ -8,11 +8,19 @@ use std::collections::HashMap;
 
 const PRELUDE: &str = include_str!("../runtime/prelude.rs");
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Frame {
+    Loop,
+    TryClosure,
+}
+
 pub struct Codegen<'a> {
     pub typed: &'a Typed,
     pub out: String,
     pub indent: usize,
     pub tmp_counter: u32,
+    pub frames: Vec<Frame>,
+    pub exc_var_stack: Vec<String>,
 }
 
 pub struct FnCtx {
@@ -71,15 +79,40 @@ pub fn generate(program: &Program, typed: &Typed) -> String {
         out: String::new(),
         indent: 0,
         tmp_counter: 0,
+        frames: Vec::new(),
+        exc_var_stack: Vec::new(),
     };
 
     cg.line("#![allow(warnings, arithmetic_overflow, unconditional_panic)]");
     cg.out.push_str(PRELUDE);
     cg.out.push('\n');
 
+    // Emit user exception hierarchy lookup.
+    cg.line("fn rat_user_exc_parent(kind: &str) -> Option<&'static str> {");
+    cg.indent += 1;
+    if typed.user_exceptions.is_empty() {
+        cg.line("let _ = kind;");
+        cg.line("None");
+    } else {
+        cg.line("match kind {");
+        cg.indent += 1;
+        for (name, parent) in &typed.user_exceptions {
+            cg.line(&format!("{:?} => Some({:?}),", name, parent));
+        }
+        cg.line("_ => None,");
+        cg.indent -= 1;
+        cg.line("}");
+    }
+    cg.indent -= 1;
+    cg.line("}");
+    cg.out.push('\n');
+
     // Emit classes first.
     for item in &program.items {
         if let TopItem::Class(c) = item {
+            if !typed.classes.contains_key(&c.name) {
+                continue;
+            }
             cg.emit_class(c);
             cg.out.push('\n');
         }
@@ -121,9 +154,17 @@ pub fn generate(program: &Program, typed: &Typed) -> String {
     cg.indent += 1;
     cg.line("rat_init();");
     if typed.has_toplevel_stmts {
-        cg.line("__rat_toplevel();");
+        cg.line("if let Err(__rat_p) = std::panic::catch_unwind(|| __rat_toplevel()) {");
+        cg.indent += 1;
+        cg.line("rat_report_uncaught(__rat_p);");
+        cg.indent -= 1;
+        cg.line("}");
     } else if typed.has_user_main {
-        cg.line("rat_main();");
+        cg.line("if let Err(__rat_p) = std::panic::catch_unwind(|| rat_main()) {");
+        cg.indent += 1;
+        cg.line("rat_report_uncaught(__rat_p);");
+        cg.indent -= 1;
+        cg.line("}");
     }
     cg.indent -= 1;
     cg.line("}");
@@ -163,7 +204,7 @@ impl<'a> Codegen<'a> {
                     continue;
                 }
                 self.line(&format!(
-                    "let mut {}: {};",
+                    "let mut {}: {} = Default::default();",
                     escape_rust_ident(name),
                     ty.to_rust()
                 ));
@@ -338,6 +379,9 @@ impl<'a> Codegen<'a> {
         self.emit_hoisted_locals(f.id, &ctx);
         for s in &f.body {
             self.emit_stmt(s, &ctx);
+        }
+        if sig.ret != Type::None {
+            self.line("unreachable!();");
         }
         self.indent -= 1;
         self.line("}");

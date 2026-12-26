@@ -1,34 +1,120 @@
 // Embedded Rat runtime prelude (Rust 2021).
 
+#[derive(Clone, Debug, PartialEq, Default)]
+struct RatException {
+    kind: String,
+    msg: String,
+}
+
+impl RatException {
+    fn new(kind: impl Into<String>, msg: impl Into<String>) -> Self {
+        Self {
+            kind: kind.into(),
+            msg: msg.into(),
+        }
+    }
+}
+
+type RatPayload = Box<dyn std::any::Any + Send + 'static>;
+
+enum RatFlow<R> {
+    Normal,
+    Return(R),
+    Break,
+    Continue,
+}
+
+fn rat_builtin_exc_parent(kind: &str) -> Option<&'static str> {
+    match kind {
+        "ArithmeticError" | "LookupError" | "ValueError" | "TypeError" | "RuntimeError"
+        | "AssertionError" | "NotImplementedError" => Some("Exception"),
+        "ZeroDivisionError" | "OverflowError" => Some("ArithmeticError"),
+        "IndexError" | "KeyError" => Some("LookupError"),
+        _ => None,
+    }
+}
+
+fn rat_exc_parent(kind: &str) -> Option<String> {
+    if let Some(p) = rat_builtin_exc_parent(kind) {
+        return Some(p.to_string());
+    }
+    rat_user_exc_parent(kind).map(|s| s.to_string())
+}
+
+fn rat_exc_matches(exc: &RatException, targets: &[&str]) -> bool {
+    let mut cur = Some(exc.kind.clone());
+    while let Some(k) = cur {
+        if targets.iter().any(|t| *t == k) {
+            return true;
+        }
+        cur = rat_exc_parent(&k);
+    }
+    false
+}
+
+fn rat_raise(kind: &str, msg: String) -> ! {
+    std::panic::resume_unwind(Box::new(RatException::new(kind, msg)));
+}
+
+fn rat_raise_exc(exc: RatException) -> ! {
+    std::panic::resume_unwind(Box::new(exc));
+}
+
+fn rat_exc_from_payload(payload: RatPayload) -> RatException {
+    let payload = match payload.downcast::<RatException>() {
+        Ok(exc) => return *exc,
+        Err(p) => p,
+    };
+    let raw = if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "runtime error".to_string()
+    };
+    if raw.contains("list index out of range")
+        || raw.contains("string index out of range")
+        || raw.contains("pop from empty list")
+        || raw.contains("pop index out of range")
+    {
+        RatException::new("IndexError", raw)
+    } else if let Some(rest) = raw.strip_prefix("KeyError: ") {
+        RatException::new("KeyError", rest.to_string())
+    } else if let Some(rest) = raw.strip_prefix("ValueError: ") {
+        RatException::new("ValueError", rest.to_string())
+    } else if raw.contains("attempt to divide by zero")
+        || raw.contains("attempt to calculate the remainder with a divisor of zero")
+        || raw.contains("division by zero")
+    {
+        RatException::new("ZeroDivisionError", "division by zero")
+    } else if raw.contains("overflow") {
+        RatException::new("OverflowError", "integer overflow")
+    } else if raw.contains("negative exponent") {
+        RatException::new("ValueError", raw)
+    } else {
+        RatException::new("RuntimeError", raw)
+    }
+}
+
+fn rat_report_uncaught(payload: RatPayload) -> ! {
+    let exc = rat_exc_from_payload(payload);
+    if exc.msg.is_empty() {
+        eprintln!("RatError: {}", exc.kind);
+    } else {
+        eprintln!("RatError: {}: {}", exc.kind, exc.msg);
+    }
+    std::process::exit(1);
+}
+
+fn rat_div(a: f64, b: f64) -> f64 {
+    if b == 0.0 {
+        rat_raise("ZeroDivisionError", "division by zero".to_string());
+    }
+    a / b
+}
+
 fn rat_init() {
-    std::panic::set_hook(Box::new(|info| {
-        let raw = if let Some(s) = info.payload().downcast_ref::<&str>() {
-            (*s).to_string()
-        } else if let Some(s) = info.payload().downcast_ref::<String>() {
-            s.clone()
-        } else {
-            "runtime error".to_string()
-        };
-        let msg = if raw.contains("attempt to divide by zero")
-            || raw.contains("attempt to calculate the remainder with a divisor of zero")
-        {
-            "division by zero".to_string()
-        } else if raw.contains("attempt to add with overflow")
-            || raw.contains("attempt to subtract with overflow")
-            || raw.contains("attempt to multiply with overflow")
-            || raw.contains("attempt to divide with overflow")
-            || raw.contains("attempt to negate with overflow")
-            || raw.contains("attempt to shift left with overflow")
-            || raw.contains("attempt to shift right with overflow")
-            || raw.contains("overflow")
-        {
-            "integer overflow".to_string()
-        } else {
-            raw
-        };
-        eprintln!("RatError: {}", msg);
-        std::process::exit(1);
-    }));
+    std::panic::set_hook(Box::new(|_| {}));
 }
 
 trait RatShow {
@@ -96,6 +182,16 @@ impl RatShow for &str {
 impl RatShow for () {
     fn rat_repr(&self) -> String {
         "None".to_string()
+    }
+}
+
+impl RatShow for RatException {
+    fn rat_repr(&self) -> String {
+        let escaped = self.msg.replace('\\', "\\\\").replace('\'', "\\'");
+        format!("{}('{}')", self.kind, escaped)
+    }
+    fn rat_str(&self) -> String {
+        self.msg.clone()
     }
 }
 
@@ -416,6 +512,7 @@ fn rat_str_at(s: &str, idx: i64) -> String {
     }
 }
 
+#[derive(Default)]
 struct RatRange {
     cur: i64,
     stop: i64,

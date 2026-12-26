@@ -12,6 +12,7 @@ pub enum Type {
     Tuple(Vec<Type>),
     Class(String),
     Optional(Box<Type>),
+    Exception,
     Range,
     Enumerate(Box<Type>),
     Zip(Box<Type>, Box<Type>),
@@ -72,6 +73,7 @@ impl Type {
             }
             Type::Class(name) => name.clone(),
             Type::Optional(inner) => format!("{} | None", inner.display()),
+            Type::Exception => "Exception".into(),
             Type::Range => "range".into(),
             Type::Enumerate(t) => format!("enumerate[{}]", t.display()),
             Type::Zip(a, b) => format!("zip[{}, {}]", a.display(), b.display()),
@@ -107,6 +109,7 @@ impl Type {
                 Type::Class(cn) => format!("Option<Box<{}>>", escape_rust_type_name(cn)),
                 other => format!("Option<{}>", other.to_rust()),
             },
+            Type::Exception => "RatException".into(),
             Type::Range => "RatRange".into(),
             Type::Enumerate(t) => format!("Vec<(i64, {})>", t.to_rust()),
             Type::Zip(a, b) => format!("Vec<({}, {})>", a.to_rust(), b.to_rust()),

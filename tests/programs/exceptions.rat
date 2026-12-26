@@ -1,0 +1,85 @@
+class AppError(Exception):
+    pass
+
+class DbError(AppError):
+    pass
+
+class Counter:
+    n: int = 0
+
+    def inc_safe(self, bad: bool):
+        try:
+            self.n += 1
+            if bad:
+                raise ValueError("oops")
+        except ValueError:
+            self.n -= 1
+
+def fail_in_helper():
+    raise DbError("db down")
+
+def early_return_with_finally() -> int:
+    try:
+        return 42
+    finally:
+        print("finally before return")
+
+def main():
+    try:
+        print(int("x"))
+    except ValueError as e:
+        print("caught value:", e)
+
+    try:
+        z = 1 / 0
+        print(z)
+    except ZeroDivisionError:
+        print("caught zero div")
+
+    try:
+        xs = [1, 2]
+        print(xs[5])
+    except LookupError:
+        print("caught lookup")
+
+    try:
+        fail_in_helper()
+    except AppError as e:
+        print("caught custom:", e)
+
+    try:
+        print("try ok")
+    except Exception:
+        print("bad")
+    else:
+        print("else ran")
+    finally:
+        print("finally ran")
+
+    print(early_return_with_finally())
+
+    for i in range(5):
+        try:
+            if i == 2:
+                break
+        finally:
+            print(f"iter {i}")
+
+    try:
+        try:
+            raise ValueError("inner")
+        except ValueError:
+            print("reraising")
+            raise
+    except ValueError as e:
+        print("outer caught:", e)
+
+    try:
+        assert 2 + 2 == 5, "nope"
+    except AssertionError as e:
+        print("assert:", e)
+
+    c = Counter()
+    c.inc_safe(False)
+    c.inc_safe(True)
+    print("counter:", c.n)

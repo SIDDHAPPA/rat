@@ -1,1 +1,1 @@
-RatError: division by zero
+RatError: ZeroDivisionError: division by zero

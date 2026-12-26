@@ -581,7 +581,7 @@ impl<'a> Codegen<'a> {
         if op == BinOp::Div {
             let l = self.emit_expr_val(left, ctx);
             let r = self.emit_expr_val(right, ctx);
-            return format!("(({} as f64) / ({} as f64))", l, r);
+            return format!("rat_div(({}) as f64, ({}) as f64)", l, r);
         }
 
         let is_float = lt == Type::Float || rt == Type::Float;

@@ -1,0 +1,16 @@
+caught value: invalid literal for int(): 'x'
+caught zero div
+caught lookup
+caught custom: db down
+try ok
+else ran
+finally ran
+finally before return
+42
+iter 0
+iter 1
+iter 2
+reraising
+outer caught: inner
+assert: nope
+counter: 1

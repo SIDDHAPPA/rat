@@ -86,10 +86,6 @@ impl Parser {
 
     fn reserved_error(&self, tok: &Token) -> Option<Diagnostic> {
         let name = match tok.kind {
-            TokenKind::Try => "try",
-            TokenKind::Except => "except",
-            TokenKind::Finally => "finally",
-            TokenKind::Raise => "raise",
             TokenKind::With => "with",
             TokenKind::Lambda => "lambda",
             TokenKind::Yield => "yield",
@@ -98,7 +94,6 @@ impl Parser {
             TokenKind::Global => "global",
             TokenKind::Nonlocal => "nonlocal",
             TokenKind::Del => "del",
-            TokenKind::Assert => "assert",
             _ => return None,
         };
         Some(Diagnostic::new(
@@ -257,17 +252,32 @@ impl Parser {
     fn parse_class(&mut self) -> Result<ClassDef, Diagnostic> {
         let cls_tok = self.expect(&TokenKind::Class, "`class`")?;
         let (name, name_span) = self.expect_ident("class name")?;
-        if matches!(self.peek_kind(), TokenKind::LParen) {
-            let lp = self.peek().span;
+        let base = if matches!(self.peek_kind(), TokenKind::LParen) {
             self.advance();
-            if !matches!(self.peek_kind(), TokenKind::RParen) {
-                return Err(Diagnostic::new(
-                    "inheritance isn't supported yet",
-                    lp,
-                ));
+            if matches!(self.peek_kind(), TokenKind::RParen) {
+                self.advance();
+                None
+            } else {
+                let (mut bname, mut bspan) = self.expect_ident("base class name")?;
+                while matches!(self.peek_kind(), TokenKind::Dot) {
+                    self.advance();
+                    let (seg, sspan) = self.expect_ident("base class name")?;
+                    bname.push('.');
+                    bname.push_str(&seg);
+                    bspan = bspan.merge(sspan);
+                }
+                if matches!(self.peek_kind(), TokenKind::Comma) {
+                    return Err(Diagnostic::new(
+                        "multiple inheritance isn't supported in Rat yet",
+                        self.peek().span,
+                    ));
+                }
+                self.expect(&TokenKind::RParen, "`)`")?;
+                Some((bname, bspan))
             }
-            self.advance();
-        }
+        } else {
+            None
+        };
         self.expect(&TokenKind::Colon, "`:`")?;
         self.expect(&TokenKind::Newline, "newline after `:`")?;
         self.expect(&TokenKind::Indent, "indented class body")?;
@@ -337,6 +347,7 @@ impl Parser {
         Ok(ClassDef {
             id: self.fresh_id(),
             name,
+            base,
             fields,
             methods,
             span: cls_tok.span.merge(end_span),
@@ -447,6 +458,7 @@ impl Parser {
             TokenKind::If => self.parse_if(),
             TokenKind::While => self.parse_while(),
             TokenKind::For => self.parse_for(),
+            TokenKind::Try => self.parse_try(),
             TokenKind::Def => Err(Diagnostic::new(
                 "nested `def` isn't supported in Rat yet",
                 self.peek().span,
@@ -543,8 +555,148 @@ impl Parser {
         })
     }
 
+    fn parse_dotted_name(&mut self, what: &str) -> Result<(String, Span), Diagnostic> {
+        let (mut name, mut span) = self.expect_ident(what)?;
+        while matches!(self.peek_kind(), TokenKind::Dot) {
+            self.advance();
+            let (seg, sspan) = self.expect_ident(what)?;
+            name.push('.');
+            name.push_str(&seg);
+            span = span.merge(sspan);
+        }
+        Ok((name, span))
+    }
+
+    fn parse_try(&mut self) -> Result<Stmt, Diagnostic> {
+        let try_tok = self.expect(&TokenKind::Try, "`try`")?;
+        self.expect(&TokenKind::Colon, "`:`")?;
+        let body = self.parse_suite()?;
+        let mut end_span = body.last().map(|s| s.span).unwrap_or(try_tok.span);
+        let mut handlers = Vec::new();
+        self.skip_newlines();
+        while matches!(self.peek_kind(), TokenKind::Except) {
+            let ex_tok = self.advance();
+            let mut types = Vec::new();
+            let mut name = None;
+            if !matches!(self.peek_kind(), TokenKind::Colon) {
+                if matches!(self.peek_kind(), TokenKind::LParen) {
+                    self.advance();
+                    while !matches!(self.peek_kind(), TokenKind::RParen) {
+                        types.push(self.parse_dotted_name("exception type")?);
+                        if matches!(self.peek_kind(), TokenKind::Comma) {
+                            self.advance();
+                        } else {
+                            break;
+                        }
+                    }
+                    self.expect(&TokenKind::RParen, "`)`")?;
+                } else {
+                    types.push(self.parse_dotted_name("exception type")?);
+                }
+                if matches!(self.peek_kind(), TokenKind::As) {
+                    self.advance();
+                    let (n, nspan) = self.expect_ident("exception variable name")?;
+                    name = Some((n, self.fresh_id(), nspan));
+                }
+            }
+            self.expect(&TokenKind::Colon, "`:`")?;
+            let hbody = self.parse_suite()?;
+            let hend = hbody.last().map(|s| s.span).unwrap_or(ex_tok.span);
+            end_span = hend;
+            handlers.push(ExceptHandler {
+                types,
+                name,
+                body: hbody,
+                span: ex_tok.span.merge(hend),
+            });
+            self.skip_newlines();
+        }
+        let else_body = if matches!(self.peek_kind(), TokenKind::Else) {
+            if handlers.is_empty() {
+                return Err(Diagnostic::new(
+                    "`try` with `else` needs at least one `except` clause",
+                    self.peek().span,
+                ));
+            }
+            self.advance();
+            self.expect(&TokenKind::Colon, "`:`")?;
+            let eb = self.parse_suite()?;
+            end_span = eb.last().map(|s| s.span).unwrap_or(end_span);
+            Some(eb)
+        } else {
+            None
+        };
+        self.skip_newlines();
+        let finally_body = if matches!(self.peek_kind(), TokenKind::Finally) {
+            self.advance();
+            self.expect(&TokenKind::Colon, "`:`")?;
+            let fb = self.parse_suite()?;
+            end_span = fb.last().map(|s| s.span).unwrap_or(end_span);
+            Some(fb)
+        } else {
+            None
+        };
+        if handlers.is_empty() && finally_body.is_none() {
+            return Err(Diagnostic::new(
+                "`try` statement needs at least one `except` or `finally` clause",
+                try_tok.span,
+            ));
+        }
+        Ok(Stmt {
+            id: self.fresh_id(),
+            kind: StmtKind::Try {
+                body,
+                handlers,
+                else_body,
+                finally_body,
+            },
+            span: try_tok.span.merge(end_span),
+        })
+    }
+
     fn parse_simple_stmt(&mut self) -> Result<Stmt, Diagnostic> {
         match self.peek_kind() {
+            TokenKind::Raise => {
+                let tok = self.advance();
+                if matches!(
+                    self.peek_kind(),
+                    TokenKind::Newline | TokenKind::Semicolon | TokenKind::Dedent | TokenKind::Eof
+                ) {
+                    self.expect_stmt_end()?;
+                    return Ok(Stmt {
+                        id: self.fresh_id(),
+                        kind: StmtKind::Raise(None),
+                        span: tok.span,
+                    });
+                }
+                let val = self.parse_expr()?;
+                let span = tok.span.merge(val.span);
+                self.expect_stmt_end()?;
+                return Ok(Stmt {
+                    id: self.fresh_id(),
+                    kind: StmtKind::Raise(Some(val)),
+                    span,
+                });
+            }
+            TokenKind::Assert => {
+                let tok = self.advance();
+                let cond = self.parse_expr()?;
+                let mut end = cond.span;
+                let msg = if matches!(self.peek_kind(), TokenKind::Comma) {
+                    self.advance();
+                    let m = self.parse_expr()?;
+                    end = m.span;
+                    Some(m)
+                } else {
+                    None
+                };
+                self.expect_stmt_end()?;
+                return Ok(Stmt {
+                    id: self.fresh_id(),
+                    kind: StmtKind::Assert { cond, msg },
+                    span: tok.span.merge(end),
+                });
+            }
             TokenKind::Return => {
                 let tok = self.advance();
                 if matches!(
@@ -1372,8 +1524,8 @@ class Point:
 
     #[test]
     fn reserved_keyword_error() {
-        let err = parse(lex("try:\n    x = 1\n").unwrap()).unwrap_err();
-        assert!(err.message.contains("`try` isn't supported in Rat yet"));
+        let err = parse(lex("with open('a') as f:\n    pass\n").unwrap()).unwrap_err();
+        assert!(err.message.contains("`with` isn't supported in Rat yet"));
     }
 
     #[test]
@@ -1383,8 +1535,11 @@ class Point:
     }
 
     #[test]
-    fn inheritance_not_supported_error() {
-        let err = parse(lex("class Dog(Animal):\n    pass\n").unwrap()).unwrap_err();
-        assert!(err.message.contains("isn't supported yet"));
+    fn parses_class_inheritance() {
+        let p = parse_src("class Dog(Animal):\n    pass\n");
+        let TopItem::Class(c) = &p.items[0] else {
+            panic!("expected class");
+        };
+        assert_eq!(c.base.as_ref().map(|(b, _)| b.as_str()), Some("Animal"));
     }
 }

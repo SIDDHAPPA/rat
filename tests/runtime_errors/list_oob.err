@@ -1,1 +1,1 @@
-RatError: list index out of range
+RatError: IndexError: list index out of range

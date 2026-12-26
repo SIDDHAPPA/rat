@@ -201,6 +201,45 @@ fn visit_stmt(
                 visit_stmt(s, sigs, typed, rebound, mutated);
             }
         }
+        StmtKind::Try {
+            body,
+            handlers,
+            else_body,
+            finally_body,
+        } => {
+            for s in body {
+                visit_stmt(s, sigs, typed, rebound, mutated);
+            }
+            for h in handlers {
+                if let Some((n, _, _)) = &h.name {
+                    rebound.insert(n.clone());
+                }
+                for s in &h.body {
+                    visit_stmt(s, sigs, typed, rebound, mutated);
+                }
+            }
+            if let Some(eb) = else_body {
+                for s in eb {
+                    visit_stmt(s, sigs, typed, rebound, mutated);
+                }
+            }
+            if let Some(fb) = finally_body {
+                for s in fb {
+                    visit_stmt(s, sigs, typed, rebound, mutated);
+                }
+            }
+        }
+        StmtKind::Raise(opt) => {
+            if let Some(e) = opt {
+                visit_expr(e, sigs, typed, rebound, mutated);
+            }
+        }
+        StmtKind::Assert { cond, msg } => {
+            visit_expr(cond, sigs, typed, rebound, mutated);
+            if let Some(m) = msg {
+                visit_expr(m, sigs, typed, rebound, mutated);
+            }
+        }
     }
 }
 
