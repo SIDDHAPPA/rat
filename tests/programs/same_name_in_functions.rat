@@ -1,0 +1,26 @@
+def foo(n: int) -> int:
+    return n + 1
+def h(n: int) -> int:
+    return foo(n) * 2
+class C:
+    k: int = 1
+    def go(self) -> int:
+        return h(self.k) + foo(1)
+c = C()
+foo = c.go()
+print(foo, c.k)
+def size(n: int) -> int:
+    return n
+def g(k: int) -> int:
+    if k > 1:
+        return size(k)
+    return 0
+size = size(4) + g(3)
+print(size)
+def a(k: int) -> int:
+    return k
+def g2() -> int:
+    return a + 1
+b = a(3)
+a = 7
+print(g2(), b)

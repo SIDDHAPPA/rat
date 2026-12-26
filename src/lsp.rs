@@ -1,4 +1,5 @@
 use crate::parser::CHAIN_NAME;
+use crate::names;
 use crate::scope::original_names;
 use crate::ast::*;
 use crate::check::{self, Typed};
@@ -500,7 +501,9 @@ fn analyze_doc(src: &str, path: &str) -> DocState {
             let raw_program = program.clone();
             let mut diags = Vec::new();
             let mut typed = None;
-            if let Err(ds) = inherit::desugar_inheritance(&mut program) {
+            if let Err(ds) = names::separate(&mut program)
+                .and_then(|()| inherit::desugar_inheritance(&mut program))
+            {
                 diags.extend(ds);
             } else {
                 match check::check(&mut program) {

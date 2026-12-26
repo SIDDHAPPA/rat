@@ -58,6 +58,12 @@ pub fn resolve_names(program: &mut Program) {
     program.next_id = r.next_id;
 }
 
+/// The name of a function that shares `name` with a variable. Comprehension variables have a
+/// number at the end, so this is never one of them.
+pub fn function_name(name: &str) -> String {
+    format!("{}{}", name, MARK)
+}
+
 /// Turns the names made here back into what the user wrote.
 pub fn original_names(text: &str) -> String {
     let mut out = String::with_capacity(text.len());

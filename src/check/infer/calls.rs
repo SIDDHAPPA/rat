@@ -644,6 +644,9 @@ impl<'a> Checker<'a> {
             return self.check_builtin_call(call_id, name, args, span);
         }
 
+        if self.report_unreadable(name, span) {
+            return Type::Unknown;
+        }
         let mut cands: Vec<&str> = Vec::new();
         cands.extend(BUILTIN_NAMES.iter().copied());
         cands.extend(self.typed.func_sigs.keys().map(|s| s.as_str()).filter(|k| !k.contains("::")));

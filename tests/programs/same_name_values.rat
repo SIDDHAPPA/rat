@@ -1,0 +1,18 @@
+def a(n: int) -> int:
+    return n
+g = a
+a = lambda n: g(n) + 1
+print(a(4))
+def f(n: int) -> int:
+    return n * 3
+xs = [f(q) for q in range(3)]
+ys = [f for f in xs]
+k = lambda z: f(z)
+f = k(5)
+print(xs, ys, f, list(map(lambda f: f + 1, xs)))
+def foo(n: int = 3) -> int:
+    return n
+def g(k: int = 2) -> int:
+    return foo(k)
+foo = g() + foo()
+print(foo)

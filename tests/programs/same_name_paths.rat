@@ -1,0 +1,33 @@
+def step(n: int) -> int:
+    return n + 1
+n = 0
+while True:
+    n = step(n)
+    if n > 3:
+        step = 100
+        break
+print(n, step)
+def lim(n: int) -> int:
+    return n * 2
+for i in range(3):
+    if i == 2:
+        lim = 9
+        print(lim)
+        break
+    print(lim(i))
+def v(n: int) -> int:
+    return n
+if v(2) == 2:
+    v = 1
+else:
+    v = 2
+print(v)
+def p(s: str) -> int:
+    return int(s)
+try:
+    p = p("x")
+except ValueError as err:
+    p = 0
+finally:
+    print("done")
+print(p)

@@ -338,10 +338,11 @@ pub fn subst_type_params_pub(ty: &Type, subst: &HashMap<String, Type>) -> Type {
 }
 
 pub fn unmangle_display(name: &str) -> String {
+    let name = crate::scope::original_names(name);
     if !name.starts_with("__") && name.contains("__") {
         name.replace("__", ".")
     } else {
-        name.to_string()
+        name
     }
 }
 

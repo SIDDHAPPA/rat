@@ -1,3 +1,4 @@
+use crate::names;
 use crate::ast::*;
 use crate::constants;
 use crate::diagnostics::{Diagnostic, SourceMap};
@@ -112,6 +113,18 @@ pub fn load_project(
         return Err((diags, map));
     }
 
+    let is_class = |full: &str| {
+        merged_items.iter().any(|i| match i {
+            TopItem::Class(c) => c.name == full,
+            TopItem::Enum(e) => e.name == full,
+            _ => false,
+        })
+    };
+    let separated = names::separate_imported(&mut kept_main_items, &mut main_from, &is_class)
+        .and_then(|()| names::separate_imported(&mut kept_main_items, &mut main_aliases, &|_| false));
+    if let Err(diags) = separated {
+        return Err((diags, map));
+    }
     rewrite_items(
         &mut kept_main_items,
         &HashMap::new(),

@@ -168,7 +168,7 @@ fn target_names(target: &Expr, add: &mut dyn FnMut(&str)) {
     }
 }
 
-fn pattern_names(pattern: &Pattern, add: &mut dyn FnMut(&str)) {
+pub fn pattern_names(pattern: &Pattern, add: &mut dyn FnMut(&str)) {
     match &pattern.kind {
         PatternKind::Bind(n) => add(n),
         PatternKind::Tuple(ps) | PatternKind::Or(ps) => {
