@@ -2,6 +2,7 @@ pub mod expr;
 pub mod stmt;
 
 use crate::ast::*;
+use crate::check::order_methods;
 use crate::check::{FuncSig, ParamMode, Typed, TOPLEVEL_ID};
 use crate::diagnostics::SourceMap;
 use crate::types::{escape_rust_ident, escape_rust_type_name, Type};
@@ -112,6 +113,8 @@ pub fn generate_with_mode(
     };
 
     cg.line("#![allow(warnings, arithmetic_overflow, unconditional_panic)]");
+    // Long expressions become deeply nested macros.
+    cg.line("#![recursion_limit = \"8192\"]");
     cg.out.push_str(PRELUDE);
     cg.out.push('\n');
 
@@ -244,13 +247,15 @@ pub fn generate_with_mode(
             cg.indent += 1;
             cg.line("match std::panic::catch_unwind(__rat_fn) {");
             cg.indent += 1;
-            cg.line("Ok(()) => { println!(\"test {} ... ok\", __rat_name); __rat_passed += 1; }");
+            cg.line("Ok(()) => { rat_finish_threads(); println!(\"test {} ... ok\", __rat_name); __rat_passed += 1; }");
             cg.line("Err(__rat_p) => {");
             cg.indent += 1;
+            cg.line("rat_finish_threads();");
             cg.line("let __rat_exc = rat_exc_from_payload(__rat_p);");
             cg.line("let __rat_kind = rat_unmangle(&__rat_exc.kind);");
             cg.line("println!(\"test {} ... FAILED\", __rat_name);");
-            cg.line("if __rat_exc.msg.is_empty() { eprintln!(\"  RatError: {}\", __rat_kind); } else { eprintln!(\"  RatError: {}: {}\", __rat_kind, __rat_exc.msg); }");
+            cg.line("if __rat_exc.kind == RAT_SYS_EXIT { eprintln!(\"  sys.exit({}) was called\", __rat_exc.msg); }");
+            cg.line("else if __rat_exc.msg.is_empty() { eprintln!(\"  RatError: {}\", __rat_kind); } else { eprintln!(\"  RatError: {}: {}\", __rat_kind, __rat_exc.msg); }");
             cg.line("if !__rat_exc.file.is_empty() && __rat_exc.line > 0 { eprintln!(\"    --> {}:{}\", __rat_exc.file, __rat_exc.line); }");
             cg.line("__rat_failed += 1;");
             cg.indent -= 1;
@@ -276,6 +281,7 @@ pub fn generate_with_mode(
                 cg.indent -= 1;
                 cg.line("}");
             }
+            cg.line("rat_finish_threads();");
         }
     }
     cg.indent -= 1;
@@ -328,6 +334,102 @@ impl<'a> Codegen<'a> {
         }
     }
 
+    /// Comparison traits that aren't written by the user's own methods.
+    fn derives(&self, type_name: &str) -> String {
+        let ops = self.typed.compare_methods(type_name);
+        let mut traits = vec!["Clone", "Debug"];
+        if !ops.contains("__eq__") {
+            traits.push("PartialEq");
+        }
+        if !ops.iter().any(|m| !matches!(*m, "__eq__" | "__ne__")) {
+            traits.push("PartialOrd");
+        }
+        format!("#[derive({})]", traits.join(", "))
+    }
+
+    /// Makes Rust's operators call the user's `__eq__`, `__lt__`, ...
+    fn emit_compare_impls(&mut self, type_name: &str, rust_type: &str, tp_decl: &str) {
+        let ops = self.typed.compare_methods(type_name);
+        // `method(x)` with `x: &rust_type` converted to what the method takes.
+        let call = |recv: &str, method: &str, x: &str| {
+            let sig = &self.typed.func_sigs[&format!("{}::{}", type_name, method)];
+            let want = self.rt(&sig.params[0].ty);
+            let owned = if want == rust_type {
+                format!("{}.clone()", x)
+            } else {
+                format!("{}::from({}.clone())", want, x)
+            };
+            let arg = match sig.param_modes[0] {
+                ParamMode::Borrow if want == rust_type => x.to_string(),
+                ParamMode::Borrow => format!("&{}", owned),
+                ParamMode::BorrowMut => format!("&mut {}", owned),
+                ParamMode::Owned => owned,
+            };
+            format!("{}.{}({})", recv, method, arg)
+        };
+        let mut lines = Vec::new();
+        if ops.contains("__eq__") {
+            lines.push(format!("impl{} PartialEq for {} {{", tp_decl, rust_type));
+            lines.push(format!(
+                "    fn eq(&self, __rat_o: &Self) -> bool {{ {} }}",
+                call("self", "__eq__", "__rat_o")
+            ));
+            if ops.contains("__ne__") {
+                lines.push(format!(
+                    "    fn ne(&self, __rat_o: &Self) -> bool {{ {} }}",
+                    call("self", "__ne__", "__rat_o")
+                ));
+            }
+            lines.push("}".to_string());
+        }
+        // `a <op> b`, asked either way round.
+        let order = |op: CmpOp, a: &str, b: &str| {
+            let (own, swapped) = order_methods(op)?;
+            if ops.contains(own) {
+                Some(call(a, own, b))
+            } else if ops.contains(swapped) {
+                Some(call(b, swapped, a))
+            } else {
+                None
+            }
+        };
+        let (lt, le) = (CmpOp::Lt, CmpOp::LtEq);
+        let (a, b) = ("self", "__rat_o");
+        let by_lt = order(lt, a, b).zip(order(lt, b, a));
+        let by_le = order(le, a, b).zip(order(le, b, a));
+        if by_lt.is_some() || by_le.is_some() {
+            lines.push(format!("impl{} PartialOrd for {} {{", tp_decl, rust_type));
+            lines.push(
+                "    fn partial_cmp(&self, __rat_o: &Self) -> Option<std::cmp::Ordering> {".into(),
+            );
+            let ord = "std::cmp::Ordering";
+            lines.push(match (by_lt, by_le) {
+                (Some((x, y)), _) => format!(
+                    "        Some(if {x} {{ {ord}::Less }} else if {y} {{ {ord}::Greater }} else {{ {ord}::Equal }})"
+                ),
+                (None, Some((x, y))) => format!(
+                    "        Some(if !({y}) {{ {ord}::Less }} else if !({x}) {{ {ord}::Greater }} else {{ {ord}::Equal }})"
+                ),
+                (None, None) => String::new(),
+            });
+            lines.push("    }".to_string());
+            for (op, f) in [
+                (CmpOp::Lt, "lt"),
+                (CmpOp::LtEq, "le"),
+                (CmpOp::Gt, "gt"),
+                (CmpOp::GtEq, "ge"),
+            ] {
+                if let Some(c) = order(op, a, b) {
+                    lines.push(format!("    fn {}(&self, __rat_o: &Self) -> bool {{ {} }}", f, c));
+                }
+            }
+            lines.push("}".to_string());
+        }
+        for l in &lines {
+            self.line(l);
+        }
+    }
+
     fn emit_dyn_enum(&mut self, cname: &str) {
         let rc = escape_rust_type_name(cname);
         let enum_name = format!("{}Dyn", rc);
@@ -340,7 +442,7 @@ impl<'a> Codegen<'a> {
         let mut variants = vec![cname.to_string()];
         variants.extend(descs.iter().cloned());
 
-        self.line("#[derive(Clone, Debug, PartialEq, PartialOrd)]");
+        self.line(&self.derives(cname));
         self.line(&format!("enum {} {{", enum_name));
         self.indent += 1;
         for v in &variants {
@@ -350,6 +452,7 @@ impl<'a> Codegen<'a> {
         self.indent -= 1;
         self.line("}");
         self.out.push('\n');
+        self.emit_compare_impls(cname, &enum_name, "");
 
         // Default
         self.line(&format!("impl Default for {} {{", enum_name));
@@ -451,8 +554,9 @@ impl<'a> Codegen<'a> {
         self.indent += 1;
         for f in &cinfo.fields {
             let rf = escape_rust_ident(&f.name);
+            let getter = &&f.name;
             let rty = self.rt(&f.ty);
-            self.line(&format!("fn __rat_get_{}(&self) -> &{} {{", rf, rty));
+            self.line(&format!("fn __rat_get_{}(&self) -> &{} {{", getter, rty));
             self.indent += 1;
             self.line("match self {");
             self.indent += 1;
@@ -468,7 +572,7 @@ impl<'a> Codegen<'a> {
             self.indent -= 1;
             self.line("}");
 
-            self.line(&format!("fn __rat_get_{}_mut(&mut self) -> &mut {} {{", rf, rty));
+            self.line(&format!("fn __rat_get_{}_mut(&mut self) -> &mut {} {{", getter, rty));
             self.indent += 1;
             self.line("match self {");
             self.indent += 1;
@@ -862,7 +966,7 @@ impl<'a> Codegen<'a> {
         let tp_decl = self.format_type_params_decl(&einfo.type_params);
         let tp_use = self.format_type_params_use(&einfo.type_params);
 
-        self.line("#[derive(Clone, Debug, PartialEq, PartialOrd)]");
+        self.line(&self.derives(&e.name));
         self.line(&format!("enum {}{} {{", ename, tp_decl));
         self.indent += 1;
         for v in &einfo.variants {
@@ -893,7 +997,7 @@ impl<'a> Codegen<'a> {
         let default_variant = einfo
             .variants
             .iter()
-            .find(|v| v.fields.iter().all(|(_, _, b)| !b))
+            .find(|v| v.is_finite())
             .or_else(|| einfo.variants.first());
         if let Some(dv) = default_variant {
             self.line(&format!(
@@ -927,6 +1031,8 @@ impl<'a> Codegen<'a> {
             self.out.push('\n');
         }
 
+        self.emit_compare_impls(&e.name, &format!("{}{}", ename, tp_use), &tp_decl);
+
         // Methods
         if !e.methods.is_empty() {
             self.line(&format!("impl{} {}{} {{", tp_decl, ename, tp_use));
@@ -950,6 +1056,9 @@ impl<'a> Codegen<'a> {
         self.line("fn rat_repr(&self) -> String {");
         self.indent += 1;
         let disp_ename = crate::types::unmangle_display(&e.name);
+        if self.typed.has_method(&e.name, "__repr__") {
+            self.line("return self.__repr__();");
+        }
         self.line("match self {");
         self.indent += 1;
         for v in &einfo.variants {
@@ -1003,7 +1112,7 @@ impl<'a> Codegen<'a> {
         let tp_decl = self.format_type_params_decl(&cinfo.type_params);
         let tp_use = self.format_type_params_use(&cinfo.type_params);
 
-        self.line("#[derive(Clone, Debug, PartialEq, PartialOrd)]");
+        self.line(&self.derives(&c.name));
         self.line(&format!("struct {}{} {{", cname, tp_decl));
         self.indent += 1;
         for f in &cinfo.fields {
@@ -1041,11 +1150,19 @@ impl<'a> Codegen<'a> {
         self.line("}");
         self.out.push('\n');
 
+        self.emit_compare_impls(&c.name, &format!("{}{}", cname, tp_use), &tp_decl);
+
         // RatShow impl.
         let disp_name = crate::types::unmangle_display(&c.name);
         self.line(&format!("impl{} RatShow for {}{} {{", tp_decl, cname, tp_use));
         self.indent += 1;
-        if cinfo.has_str {
+        let has_repr = self.typed.has_method(&c.name, "__repr__");
+        if has_repr {
+            self.line("fn rat_repr(&self) -> String { self.__repr__() }");
+            if cinfo.has_str {
+                self.line("fn rat_str(&self) -> String { self.__str__() }");
+            }
+        } else if cinfo.has_str {
             self.line("fn rat_repr(&self) -> String {");
             self.indent += 1;
             self.line("self.__str__()");
@@ -1184,6 +1301,8 @@ impl<'a> Codegen<'a> {
             }
             if sig.ret == Type::None {
                 self.line("()");
+            } else if matches!(sig.ret, Type::Optional(_)) {
+                self.line("None");
             } else {
                 self.line("unreachable!()");
             }
@@ -1199,7 +1318,9 @@ impl<'a> Codegen<'a> {
             for s in &f.body {
                 self.emit_stmt(s, &ctx);
             }
-            if sig.ret != Type::None {
+            if matches!(sig.ret, Type::Optional(_)) {
+                self.line("return None;");
+            } else if sig.ret != Type::None {
                 self.line("unreachable!();");
             }
         }

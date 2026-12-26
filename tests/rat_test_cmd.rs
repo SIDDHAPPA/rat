@@ -143,6 +143,75 @@ fn rebuilds_when_any_file_of_a_path_crate_changes() {
 }
 
 #[test]
+fn sys_exit_in_a_test_is_a_failure() {
+    let dir = TempDir::new("sys_exit");
+    let file = dir.write(
+        "test_exit.rat",
+        "import sys\n\n\ndef test_quits():\n    sys.exit(0)\n\n\ndef test_after():\n    assert True\n",
+    );
+    let (ok, stdout, _) = rat(&["test", file.to_str().unwrap()]);
+    assert!(!ok);
+    assert!(stdout.contains("1 passed; 1 failed"), "{}", stdout);
+}
+
+#[test]
+fn errors_in_unjoined_threads_are_shown() {
+    let dir = TempDir::new("thread_error");
+    let file = dir.write(
+        "a.rat",
+        "def worker() -> int:\n    raise ValueError(\"in thread\")\n\n\nt = spawn(worker)\n",
+    );
+    let (_, _, stderr) = rat(&["run", file.to_str().unwrap()]);
+    assert!(stderr.contains("ValueError: in thread"), "{}", stderr);
+}
+
+#[test]
+fn build_into_a_missing_folder_is_a_clear_error() {
+    let dir = TempDir::new("missing_out");
+    let file = dir.write("a.rat", "print(1)\n");
+    let out = dir.0.join("nodir").join("x");
+    let (ok, _, stderr) = rat(&["build", file.to_str().unwrap(), "-o", out.to_str().unwrap()]);
+    assert!(!ok);
+    assert!(stderr.contains("doesn't exist") && !stderr.contains("Rat bug"), "{}", stderr);
+}
+
+#[test]
+fn wrong_rust_paths_are_blamed_on_the_declaration() {
+    let dir = TempDir::new("bad_extern");
+    let file = dir.write(
+        "a.rat",
+        "extern def f(a: int) -> int = \"std::cmp::nope\"\nprint(f(1))\n",
+    );
+    let (ok, _, stderr) = rat(&["run", file.to_str().unwrap()]);
+    assert!(!ok);
+    assert!(
+        stderr.contains("doesn't match the Rust function `std::cmp::nope`") && !stderr.contains("Rat bug"),
+        "{}",
+        stderr
+    );
+}
+
+#[test]
+fn a_byte_order_mark_is_ignored() {
+    let dir = TempDir::new("bom");
+    let file = dir.write("a.rat", "\u{feff}print(\"ok\")\n");
+    let (ok, stdout, stderr) = rat(&["run", file.to_str().unwrap()]);
+    assert!(ok, "{}", stderr);
+    assert_eq!(stdout.trim(), "ok");
+}
+
+#[cfg(unix)]
+#[test]
+fn folder_links_that_loop_are_visited_once() {
+    let dir = TempDir::new("link_loop");
+    dir.write("sub/test_a.rat", "def test_a():\n    assert True\n");
+    std::os::unix::fs::symlink(&dir.0, dir.0.join("sub/loop")).unwrap();
+    let (ok, stdout, stderr) = rat(&["test", dir.0.to_str().unwrap()]);
+    assert!(ok, "{}", stderr);
+    assert_eq!(stdout.matches("running 1 test(s)").count(), 1, "{}", stdout);
+}
+
+#[test]
 fn examples_are_formatted() {
     let (ok, _, stderr) = rat(&["fmt", "--check", "examples"]);
     assert!(ok, "{}", stderr);

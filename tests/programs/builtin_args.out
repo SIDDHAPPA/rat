@@ -1,0 +1,13 @@
+[3, 2, 1] 16 3 2
+1 3;2 1;3 2;
+5=a
+6=b
+[3, 2, 1] 2.67 2 3 5
+1e+16 1.0 0.30000000000000004 inf [1.5, 2.0] ["it's", 'a']
+nan inf 1.00
+{1, 2, 3, 4} {2, 3} {1} {1, 2, 3, 4}
+ValueError: cannot convert float NaN to integer
+ValueError: max() iterable argument is empty
+ValueError: math domain error
+[0, 2, 4] 100
+é 😀 A

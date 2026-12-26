@@ -1,11 +1,12 @@
 use crate::ast::*;
+use crate::check::is_read_only_method;
 use crate::check::builtins::is_mutating_builtin_method;
 use crate::check::{CallKind, ParamMode, Typed};
 use crate::types::Type;
 use std::collections::{HashMap, HashSet};
 
-/// Marks `self` as possibly modified by a `Callable`. `__str__` always takes `&self`, so there
-/// it is ignored rather than making the method `&mut self`.
+/// Marks `self` as possibly modified by a `Callable`. The methods in
+/// `is_read_only_method` always take `&self`, so there it is ignored rather than making the method `&mut self`.
 const SELF_VIA_CALLABLE: &str = "<self via callable>";
 
 /// Compute parameter passing modes (`Owned`, `Borrow`, `BorrowMut`) and method
@@ -72,7 +73,7 @@ pub fn analyze_modes(program: &Program, typed: &mut Typed) {
             let sig = typed.func_sigs.get_mut(sig_key).unwrap();
             if sig.is_method && sig.has_self {
                 let want_mut = mutated.contains("self")
-                    || (mutated.contains(SELF_VIA_CALLABLE) && fdef.name != "__str__");
+                    || (mutated.contains(SELF_VIA_CALLABLE) && !is_read_only_method(&fdef.name));
                 if want_mut && !sig.self_mut {
                     sig.self_mut = true;
                     changed = true;
@@ -268,27 +269,18 @@ fn collect_pat_rebound(pat: &Pattern, out: &mut HashSet<String>) {
     }
 }
 
-fn root_name(expr: &Expr) -> Option<&str> {
-    match &expr.kind {
-        ExprKind::Name(n) => Some(n.as_str()),
-        ExprKind::Attr { value, .. } => root_name(value),
-        ExprKind::Index { value, .. } => root_name(value),
-        _ => None,
-    }
-}
-
-fn mark_target(target: &Expr, rebound: &mut HashSet<String>, mutated: &mut HashSet<String>) {
+fn mark_target(typed: &Typed, target: &Expr, rebound: &mut HashSet<String>, mutated: &mut HashSet<String>) {
     match &target.kind {
         ExprKind::Name(n) => {
             rebound.insert(n.clone());
         }
         ExprKind::Tuple(elts) => {
             for e in elts {
-                mark_target(e, rebound, mutated);
+                mark_target(typed, e, rebound, mutated);
             }
         }
         ExprKind::Attr { .. } | ExprKind::Index { .. } => {
-            if let Some(r) = root_name(target) {
+            if let Some(r) = typed.place_root(target) {
                 mutated.insert(r.to_string());
             }
         }
@@ -307,7 +299,7 @@ fn visit_stmt(
         StmtKind::Assign { target, value, .. } => {
             visit_expr(value, sigs, typed, rebound, mutated);
             visit_target_subexprs(target, sigs, typed, rebound, mutated);
-            mark_target(target, rebound, mutated);
+            mark_target(typed, target, rebound, mutated);
         }
         StmtKind::AugAssign { target, op, value } => {
             visit_expr(value, sigs, typed, rebound, mutated);
@@ -322,7 +314,7 @@ fn visit_stmt(
                     }
                 }
                 ExprKind::Attr { .. } | ExprKind::Index { .. } => {
-                    if let Some(r) = root_name(target) {
+                    if let Some(r) = typed.place_root(target) {
                         mutated.insert(r.to_string());
                     }
                 }
@@ -364,7 +356,7 @@ fn visit_stmt(
                 typed.node_types.get(&ctx_expr.id),
                 Some(Type::Mutex(_) | Type::File)
             );
-            if let Some(r) = root_name(ctx_expr).filter(|_| !is_shared) {
+            if let Some(r) = typed.place_root(ctx_expr).filter(|_| !is_shared) {
                 mutated.insert(r.to_string());
             }
             if let Some((n, _, _)) = var {
@@ -444,7 +436,7 @@ fn visit_stmt(
         StmtKind::Delete(targets) => {
             for t in targets {
                 visit_expr(t, sigs, typed, rebound, mutated);
-                if let Some(r) = root_name(t) {
+                if let Some(r) = typed.place_root(t) {
                     mutated.insert(r.to_string());
                 }
             }
@@ -577,7 +569,7 @@ fn visit_expr(
                                 if let Some(ai) = arg_idx {
                                     if sig.param_modes.get(param_idx) == Some(&ParamMode::BorrowMut)
                                     {
-                                        if let Some(r) = root_name(&args[*ai].value) {
+                                        if let Some(r) = typed.place_root(&args[*ai].value) {
                                             mutated.insert(r.to_string());
                                         }
                                     }
@@ -595,7 +587,7 @@ fn visit_expr(
                             let key = format!("{}::{}", class_name, method);
                             if let Some(sig) = sigs.get(&key) {
                                 if sig.self_mut {
-                                    if let Some(r) = root_name(recv) {
+                                    if let Some(r) = typed.place_root(recv) {
                                         mutated.insert(r.to_string());
                                     }
                                 }
@@ -604,7 +596,7 @@ fn visit_expr(
                                         if sig.param_modes.get(param_idx)
                                             == Some(&ParamMode::BorrowMut)
                                         {
-                                            if let Some(r) = root_name(&args[*ai].value) {
+                                            if let Some(r) = typed.place_root(&args[*ai].value) {
                                                 mutated.insert(r.to_string());
                                             }
                                         }
@@ -619,7 +611,7 @@ fn visit_expr(
                             if let Some(pinfo) = typed.protocols.get(protocol) {
                                 if let Some(pm) = pinfo.methods.iter().find(|m| m.name == *method) {
                                     if pm.self_mut {
-                                        if let Some(r) = root_name(recv) {
+                                        if let Some(r) = typed.place_root(recv) {
                                             mutated.insert(r.to_string());
                                         }
                                     }
@@ -628,7 +620,7 @@ fn visit_expr(
                                             if pm.param_modes.get(param_idx)
                                                 == Some(&ParamMode::BorrowMut)
                                             {
-                                                if let Some(r) = root_name(&args[*ai].value) {
+                                                if let Some(r) = typed.place_root(&args[*ai].value) {
                                                     mutated.insert(r.to_string());
                                                 }
                                             }
@@ -645,7 +637,7 @@ fn visit_expr(
                             let is_list = matches!(recv_ty, Some(Type::List(_)));
                             let is_dict = matches!(recv_ty, Some(Type::Dict(_, _)));
                             if is_mutating_builtin_method(is_list, is_dict, method) {
-                                if let Some(r) = root_name(recv) {
+                                if let Some(r) = typed.place_root(recv) {
                                     mutated.insert(r.to_string());
                                 }
                             }
@@ -658,7 +650,7 @@ fn visit_expr(
                                 if let Some(ai) = arg_idx {
                                     if sig.param_modes.get(param_idx) == Some(&ParamMode::BorrowMut)
                                     {
-                                        if let Some(r) = root_name(&args[*ai].value) {
+                                        if let Some(r) = typed.place_root(&args[*ai].value) {
                                             mutated.insert(r.to_string());
                                         }
                                     }
@@ -674,7 +666,7 @@ fn visit_expr(
                                 .node_types
                                 .get(&a.value.id)
                                 .is_some_and(|t| t.is_mutable_value());
-                            match root_name(&a.value).filter(|_| is_mutable) {
+                            match typed.place_root(&a.value).filter(|_| is_mutable) {
                                 Some("self") => {
                                     mutated.insert(SELF_VIA_CALLABLE.to_string());
                                 }

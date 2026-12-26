@@ -1,0 +1,11 @@
+show 1
+show 5
+4
+show 1
+show 2
+Pair(x=2, y=1)
+show 2
+show 2
+True False
+[6, 2] ['index', 'value']
+Counter(n=2)

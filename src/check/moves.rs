@@ -535,7 +535,7 @@ fn mark_block(
                     count_reads_expr(target, &mut counts);
                 }
                 let mut mutated = HashSet::new();
-                if let Some(r) = target_root_if_partial(target) {
+                if let Some(r) = target_root_if_partial(typed, target) {
                     mutated.insert(r.to_string());
                 }
                 try_mark_owned_expr(value, candidates, live_after, &counts, &mutated, typed, moved);
@@ -545,7 +545,7 @@ fn mark_block(
                 count_reads_expr(target, &mut counts);
                 count_reads_expr(value, &mut counts);
                 let mut mutated = HashSet::new();
-                if let Some(r) = root_name(target) {
+                if let Some(r) = typed.place_root(target) {
                     mutated.insert(r.to_string());
                 }
                 try_mark_owned_subexprs(
@@ -848,7 +848,7 @@ fn collect_mutated_in_expr(expr: &Expr, typed: &Typed, out: &mut HashSet<String>
                         for (pi, opt_ai) in cinfo.arg_map.iter().enumerate() {
                             if let Some(ai) = opt_ai {
                                 if sig.param_modes.get(pi) == Some(&ParamMode::BorrowMut) {
-                                    if let Some(r) = root_name(&args[*ai].value) {
+                                    if let Some(r) = typed.place_root(&args[*ai].value) {
                                         out.insert(r.to_string());
                                     }
                                 }
@@ -861,7 +861,7 @@ fn collect_mutated_in_expr(expr: &Expr, typed: &Typed, out: &mut HashSet<String>
                         let key = format!("{}::{}", class_name, method);
                         if let Some(sig) = typed.func_sigs.get(&key) {
                             if sig.self_mut {
-                                if let Some(r) = root_name(recv) {
+                                if let Some(r) = typed.place_root(recv) {
                                     out.insert(r.to_string());
                                 }
                             }
@@ -873,7 +873,7 @@ fn collect_mutated_in_expr(expr: &Expr, typed: &Typed, out: &mut HashSet<String>
                         if let Some(pinfo) = typed.protocols.get(protocol) {
                             if let Some(pm) = pinfo.methods.iter().find(|m| m.name == *method) {
                                 if pm.self_mut {
-                                    if let Some(r) = root_name(recv) {
+                                    if let Some(r) = typed.place_root(recv) {
                                         out.insert(r.to_string());
                                     }
                                 }
@@ -889,7 +889,7 @@ fn collect_mutated_in_expr(expr: &Expr, typed: &Typed, out: &mut HashSet<String>
                         if crate::check::builtins::is_mutating_builtin_method(
                             is_list, is_dict, method,
                         ) {
-                            if let Some(r) = root_name(recv) {
+                            if let Some(r) = typed.place_root(recv) {
                                 out.insert(r.to_string());
                             }
                         }
@@ -901,17 +901,9 @@ fn collect_mutated_in_expr(expr: &Expr, typed: &Typed, out: &mut HashSet<String>
     }
 }
 
-fn target_root_if_partial(expr: &Expr) -> Option<&str> {
+fn target_root_if_partial<'e>(typed: &Typed, expr: &'e Expr) -> Option<&'e str> {
     match &expr.kind {
-        ExprKind::Attr { .. } | ExprKind::Index { .. } => root_name(expr),
-        _ => None,
-    }
-}
-
-fn root_name(expr: &Expr) -> Option<&str> {
-    match &expr.kind {
-        ExprKind::Name(n) => Some(n.as_str()),
-        ExprKind::Attr { value, .. } | ExprKind::Index { value, .. } => root_name(value),
+        ExprKind::Attr { .. } | ExprKind::Index { .. } => typed.place_root(expr),
         _ => None,
     }
 }
@@ -1098,7 +1090,10 @@ fn count_reads_expr(e: &Expr, counts: &mut HashMap<String, usize>) {
                 }
             }
         }
-        ExprKind::ListComp {
+        ExprKind::SetComp {
+            elt, iter, cond, ..
+        }
+        | ExprKind::ListComp {
             elt,
             iter,
             cond,

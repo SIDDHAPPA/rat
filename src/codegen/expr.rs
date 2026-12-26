@@ -72,7 +72,7 @@ impl<'a> Codegen<'a> {
                     && matches!(&vt, Type::Class(cn) if self.typed.dyn_classes.contains(cn));
                 let base = self.emit_place(value, ctx);
                 if is_dyn {
-                    format!("(*({}).__rat_get_{}())", base, escape_rust_ident(name))
+                    format!("(*({}).__rat_get_{}())", base, name)
                 } else {
                     format!("{}.{}", base, escape_rust_ident(name))
                 }
@@ -100,23 +100,8 @@ impl<'a> Codegen<'a> {
                     }
                     Type::Tuple(ts) => {
                         let base = self.emit_place(value, ctx);
-                        let maybe_idx = match &index.kind {
-                            ExprKind::Int(i) => Some(*i),
-                            ExprKind::Unary {
-                                op: UnaryOp::Neg,
-                                expr: inner,
-                            } => {
-                                if let ExprKind::Int(i) = inner.kind {
-                                    Some(-i)
-                                } else {
-                                    None
-                                }
-                            }
-                            _ => None,
-                        };
-                        if let Some(i) = maybe_idx {
-                            let pos = if i < 0 { ts.len() as i64 + i } else { i };
-                            format!("{}.{}", base, pos)
+                        if let Some(i) = literal_index(index) {
+                            format!("{}.{}", base, tuple_position(i, ts.len()))
                         } else {
                             format!("{}.0", base)
                         }
@@ -128,7 +113,33 @@ impl<'a> Codegen<'a> {
         }
     }
 
+    /// The enum for "this class or a subclass" when `expr` is `self` in a class that has
+    /// subclasses. There `self` is a plain struct, while every other value is the enum.
+    fn self_enum(&self, expr: &Expr, ctx: &FnCtx) -> Option<String> {
+        if !ctx.has_self || !matches!(&expr.kind, ExprKind::Name(n) if n == "self") {
+            return None;
+        }
+        match self.typed.node_types.get(&expr.id) {
+            Some(Type::Class(c)) if self.typed.dyn_classes.contains(c) => {
+                Some(format!("{}Dyn", escape_rust_type_name(c)))
+            }
+            _ => None,
+        }
+    }
+
+    /// A reference for calling a method on `expr`.
+    fn emit_receiver(&mut self, expr: &Expr, ctx: &FnCtx) -> String {
+        if self.self_enum(expr, ctx).is_some() {
+            "&(*self)".to_string()
+        } else {
+            self.emit_ref(expr, ctx)
+        }
+    }
+
     pub fn emit_ref(&mut self, expr: &Expr, ctx: &FnCtx) -> String {
+        if let Some(e) = self.self_enum(expr, ctx) {
+            return format!("&({}::from((*self).clone()))", e);
+        }
         if is_place_expr(expr) && !self.typed.fn_values.contains_key(&expr.id) {
             let p = self.emit_place(expr, ctx);
             format!("&({})", p)
@@ -140,6 +151,14 @@ impl<'a> Codegen<'a> {
 
     pub fn emit_mut_ref(&mut self, expr: &Expr, ctx: &FnCtx) -> String {
         match &expr.kind {
+            ExprKind::Call { .. }
+                if self.typed.returned_receiver(expr).is_some()
+                    && self.typed.place_root(expr).is_some() =>
+            {
+                let mut temps = Vec::new();
+                let place = self.emit_mut_place_with_temps(expr, ctx, &mut temps);
+                format!("{{ {}&mut {} }}", join_lets(temps), place)
+            }
             ExprKind::Name(n) => {
                 let rname = escape_rust_ident(n);
                 let base_place = self.emit_place_name(n, ctx);
@@ -173,9 +192,14 @@ impl<'a> Codegen<'a> {
                     .unwrap_or(Type::Unknown);
                 let is_dyn = !is_self_base
                     && matches!(&vt, Type::Class(cn) if self.typed.dyn_classes.contains(cn));
-                let base = self.emit_place(value, ctx);
+                let base = match &value.kind {
+                    ExprKind::Name(_) if !self.typed.narrowed.contains(&value.id) => {
+                        self.emit_place(value, ctx)
+                    }
+                    _ => format!("(*({}))", self.emit_mut_ref(value, ctx)),
+                };
                 if is_dyn {
-                    format!("({}).__rat_get_{}_mut()", base, escape_rust_ident(name))
+                    format!("({}).__rat_get_{}_mut()", base, name)
                 } else {
                     format!("&mut {}.{}", base, escape_rust_ident(name))
                 }
@@ -187,6 +211,10 @@ impl<'a> Codegen<'a> {
                     .get(&value.id)
                     .cloned()
                     .unwrap_or(Type::Unknown);
+                if let (Type::Tuple(ts), Some(i)) = (&vt, literal_index(index)) {
+                    let base = self.emit_mut_ref(value, ctx);
+                    return format!("&mut (*({})).{}", base, tuple_position(i, ts.len()));
+                }
                 let idx = self.emit_expr_val(index, ctx);
                 let base_mut = self.emit_mut_ref(value, ctx);
                 // `xs[len(xs) - 1]`: finish reading `xs` before borrowing it mutably.
@@ -226,52 +254,56 @@ impl<'a> Codegen<'a> {
             .get(&expr.id)
             .cloned()
             .unwrap_or(Type::Unknown);
-        if let Some(Type::Optional(inner)) = expected {
-            if got == Type::None || matches!(expr.kind, ExprKind::None) {
+        if let Some(want) = expected {
+            if matches!(want, Type::Optional(_)) && matches!(expr.kind, ExprKind::None) {
                 return "None".to_string();
             }
-            if !matches!(got, Type::Optional(_)) {
-                let v = self.emit_value_coerced(expr, Some(inner), ctx);
-                return Self::wrap_some(v, inner);
+            let number = match want {
+                Type::Optional(t) => t.as_ref(),
+                t => t,
+            };
+            if let (Type::Float, ExprKind::Int(v)) = (number, &expr.kind) {
+                let lit = format!("({}f64)", *v as f64);
+                return self.coerce(lit, &Type::Float, want);
             }
-            if let (Type::Optional(got_inner), Type::Class(sup)) = (&got, inner.as_ref()) {
-                if let Type::Class(sub) = got_inner.as_ref() {
-                    if sub != sup && self.typed.dyn_classes.contains(sup) {
-                        let v = self.emit_expr_val(expr, ctx);
-                        let sup_dyn = format!("{}Dyn", escape_rust_type_name(sup));
-                        return format!(
-                            "{}.map(|__rat_b| std::boxed::Box::new({}::from(*__rat_b)))",
-                            v, sup_dyn
-                        );
-                    }
-                }
-            }
-        }
-        if let Some(Type::Class(sup)) = expected {
-            if let Type::Class(sub) = &got {
-                if sub != sup && self.typed.dyn_classes.contains(sup) {
-                    let v = self.emit_expr_val(expr, ctx);
-                    let sup_dyn = format!("{}Dyn", escape_rust_type_name(sup));
-                    return format!("{}::from({})", sup_dyn, v);
-                }
-            }
-        }
-        if let Some(Type::Protocol(pname)) = expected {
-            if let Type::Class(_) = &got {
-                let v = self.emit_expr_val(expr, ctx);
-                let pdyn = format!("{}ProtoDyn", escape_rust_type_name(pname));
-                return format!("{}::from({})", pdyn, v);
-            }
-        }
-        if matches!(expected, Some(Type::Float)) {
-            if let ExprKind::Int(v) = expr.kind {
-                return format!("({}f64)", v as f64);
-            }
-            if got == Type::Int {
-                return format!("({} as f64)", self.emit_expr_val(expr, ctx));
-            }
+            let v = self.emit_expr_val(expr, ctx);
+            return self.coerce(v, &got, want);
         }
         self.emit_expr_val(expr, ctx)
+    }
+
+    /// Converts the Rust expression `v` of type `got` where a `want` is needed.
+    pub fn coerce(&self, v: String, got: &Type, want: &Type) -> String {
+        if got == want {
+            return v;
+        }
+        match (got, want) {
+            (Type::None, Type::Optional(_)) => format!("{{ let _ = {}; None }}", v),
+            (Type::Optional(g), Type::Optional(w)) => {
+                let is_class = |t: &Type| matches!(t, Type::Class(_) | Type::GenericClass(_, _));
+                let item = if is_class(g) { "*__rat_x" } else { "__rat_x" };
+                let new = self.coerce(item.to_string(), g, w);
+                if new == item {
+                    v
+                } else if is_class(w) {
+                    format!("({}).map(|__rat_x| std::boxed::Box::new({}))", v, new)
+                } else {
+                    format!("({}).map(|__rat_x| {})", v, new)
+                }
+            }
+            (Type::Unknown, Type::Optional(_)) => v,
+            (_, Type::Optional(w)) => Self::wrap_some(self.coerce(v, got, w), w),
+            (Type::Int, Type::Float) => format!("({} as f64)", v),
+            (Type::Class(sub), Type::Class(sup))
+                if sub != sup && self.typed.dyn_classes.contains(sup) =>
+            {
+                format!("{}Dyn::from({})", escape_rust_type_name(sup), v)
+            }
+            (Type::Class(_), Type::Protocol(p)) => {
+                format!("{}ProtoDyn::from({})", escape_rust_type_name(p), v)
+            }
+            _ => v,
+        }
     }
 
     pub fn emit_truthy(&mut self, expr: &Expr, ctx: &FnCtx) -> String {
@@ -439,6 +471,9 @@ impl<'a> Codegen<'a> {
                         rname,
                         pass.join(", ")
                     );
+                }
+                if let Some(e) = self.self_enum(expr, ctx) {
+                    return format!("{}::from((*self).clone())", e);
                 }
                 let p = self.emit_place_name(n, ctx);
                 if self.typed.narrowed.contains(&expr.id) {
@@ -653,7 +688,7 @@ impl<'a> Codegen<'a> {
             ExprKind::Compare { left, ops } => self.emit_compare(left, ops, ctx),
             ExprKind::List(elts) => {
                 if elts.is_empty() {
-                    "Vec::new()".to_string()
+                    self.emit_empty(&ty)
                 } else {
                     let elem_ty = match &ty {
                         Type::List(t) => Some((**t).clone()),
@@ -678,7 +713,7 @@ impl<'a> Codegen<'a> {
             }
             ExprKind::Dict(entries) => {
                 if entries.is_empty() {
-                    "std::collections::BTreeMap::new()".to_string()
+                    self.emit_empty(&ty)
                 } else {
                     let (k_ty, v_ty) = match &ty {
                         Type::Dict(k, v) => (Some((**k).clone()), Some((**v).clone())),
@@ -696,7 +731,7 @@ impl<'a> Codegen<'a> {
             }
             ExprKind::Set(elts) => {
                 if elts.is_empty() {
-                    "std::collections::BTreeSet::new()".to_string()
+                    self.emit_empty(&ty)
                 } else {
                     let s_var = self.fresh_tmp();
                     let mut stmts = format!("{{ let mut {} = std::collections::BTreeSet::new(); ", s_var);
@@ -809,7 +844,7 @@ impl<'a> Codegen<'a> {
             if let Some(digits) = rest.strip_suffix('f') {
                 let prec: usize = digits.parse().unwrap_or(2);
                 let v = self.emit_expr_val(expr, ctx);
-                return format!("format!(\"{{:.{}}}\", ({}) as f64)", prec, v);
+                return format!("rat_fixed(({}) as f64, {})", v, prec);
             }
         }
         let first = spec.chars().next().unwrap();
@@ -936,7 +971,7 @@ impl<'a> Codegen<'a> {
             }
             BinOp::Pow => {
                 if is_float {
-                    format!("({}).powf({})", lv, rv)
+                    format!("rat_fpow({}, {})", lv, rv)
                 } else {
                     format!("rat_ipow({}, {})", lv, rv)
                 }
@@ -975,109 +1010,138 @@ impl<'a> Codegen<'a> {
     }
 
     fn emit_compare(&mut self, left: &Expr, ops: &[(CmpOp, Expr)], ctx: &FnCtx) -> String {
+        // `a < f() < b` calls `f` once.
+        let middle_once = ops[..ops.len() - 1].iter().all(|(_, e)| self.is_repeatable(e));
+        if !middle_once {
+            let mut prev = self.operand_in_temp(left, ctx);
+            let mut out = format!("{{ {}", prev.0);
+            for (i, (op, rhs)) in ops.iter().enumerate() {
+                let cur = self.operand_in_temp(rhs, ctx);
+                let test = self.emit_compare_pair(*op, &prev.1, &cur.1, ctx);
+                let last = i + 1 == ops.len();
+                out.push_str(&cur.0);
+                if last {
+                    out.push_str(&test);
+                } else {
+                    out.push_str(&format!("{} && {{ ", test));
+                }
+                prev = cur;
+            }
+            out.push_str(&" }".repeat(ops.len()));
+            return format!("({})", out);
+        }
         let mut parts = Vec::new();
         let mut prev_expr = left;
         for (op, rhs) in ops {
-            let lt = self
-                .typed
-                .node_types
-                .get(&prev_expr.id)
-                .cloned()
-                .unwrap_or(Type::Unknown);
-            let rt = self
-                .typed
-                .node_types
-                .get(&rhs.id)
-                .cloned()
-                .unwrap_or(Type::Unknown);
-            let s = match op {
-                CmpOp::Is => {
-                    if lt == Type::None {
-                        "true".to_string()
-                    } else {
-                        let r = self.emit_ref(prev_expr, ctx);
-                        format!("({}).is_none()", r)
-                    }
-                }
-                CmpOp::IsNot => {
-                    if lt == Type::None {
-                        "false".to_string()
-                    } else {
-                        let r = self.emit_ref(prev_expr, ctx);
-                        format!("({}).is_some()", r)
-                    }
-                }
-                CmpOp::In | CmpOp::NotIn => {
-                    let neg = if *op == CmpOp::NotIn { "!" } else { "" };
-                    match rt {
-                        Type::List(_) | Type::Set(_) => {
-                            let l = self.emit_ref(prev_expr, ctx);
-                            let r = self.emit_ref(rhs, ctx);
-                            format!("{}({}).contains({})", neg, r, l)
-                        }
-                        Type::Dict(_, _) => {
-                            let l = self.emit_ref(prev_expr, ctx);
-                            let r = self.emit_ref(rhs, ctx);
-                            format!("{}({}).contains_key({})", neg, r, l)
-                        }
-                        Type::Str => {
-                            let l = self.emit_ref(prev_expr, ctx);
-                            let r = self.emit_ref(rhs, ctx);
-                            format!("{}({}).contains(({}).as_str())", neg, r, l)
-                        }
-                        _ => "false".to_string(),
-                    }
-                }
-                _ => {
-                    if matches!(lt, Type::Set(_))
-                        && matches!(rt, Type::Set(_))
-                        && matches!(op, CmpOp::Lt | CmpOp::LtEq | CmpOp::Gt | CmpOp::GtEq)
-                    {
-                        let l = self.emit_ref(prev_expr, ctx);
-                        let r = self.emit_ref(rhs, ctx);
-                        match op {
-                            CmpOp::LtEq => format!("({}).is_subset({})", l, r),
-                            CmpOp::GtEq => format!("({}).is_superset({})", l, r),
-                            CmpOp::Lt => format!(
-                                "({{ let __a = {}; let __b = {}; __a.len() < __b.len() && __a.is_subset(__b) }})",
-                                l, r
-                            ),
-                            CmpOp::Gt => format!(
-                                "({{ let __a = {}; let __b = {}; __a.len() > __b.len() && __a.is_superset(__b) }})",
-                                l, r
-                            ),
-                            _ => unreachable!(),
-                        }
-                    } else {
-                        let sym = match op {
-                            CmpOp::Eq => "==",
-                            CmpOp::NotEq => "!=",
-                            CmpOp::Lt => "<",
-                            CmpOp::LtEq => "<=",
-                            CmpOp::Gt => ">",
-                            CmpOp::GtEq => ">=",
-                            _ => unreachable!(),
-                        };
-                        if lt.is_numeric() && rt.is_numeric() && lt != rt {
-                            let l = self.emit_expr_val(prev_expr, ctx);
-                            let r = self.emit_expr_val(rhs, ctx);
-                            format!("(({} as f64) {} ({} as f64))", l, sym, r)
-                        } else if !lt.is_copy() && is_place_expr(prev_expr) && is_place_expr(rhs) {
-                            let l = self.emit_ref(prev_expr, ctx);
-                            let r = self.emit_ref(rhs, ctx);
-                            format!("(({}) {} ({}))", l, sym, r)
-                        } else {
-                            let l = self.emit_expr_val(prev_expr, ctx);
-                            let r = self.emit_expr_val(rhs, ctx);
-                            format!("(({}) {} ({}))", l, sym, r)
-                        }
-                    }
-                }
-            };
-            parts.push(s);
+            let l = self.operand(prev_expr);
+            let r = self.operand(rhs);
+            parts.push(self.emit_compare_pair(*op, &l, &r, ctx));
             prev_expr = rhs;
         }
         format!("({})", parts.join(" && "))
+    }
+
+    fn operand<'e>(&self, e: &'e Expr) -> Operand<'e> {
+        Operand {
+            ty: self.node_type(e),
+            is_place: is_place_expr(e),
+            source: OperandSource::Expr(e),
+        }
+    }
+
+    /// Evaluates `e` now: a `let` and an operand that reads it.
+    fn operand_in_temp(&mut self, e: &Expr, ctx: &FnCtx) -> (String, Operand<'static>) {
+        let t = self.fresh_tmp();
+        let v = self.emit_expr_val(e, ctx);
+        let op = Operand {
+            ty: self.node_type(e),
+            is_place: true,
+            source: OperandSource::Temp(t.clone()),
+        };
+        (format!("let {} = {}; ", t, v), op)
+    }
+
+    fn operand_ref(&mut self, o: &Operand, ctx: &FnCtx) -> String {
+        match &o.source {
+            OperandSource::Expr(e) => self.emit_ref(e, ctx),
+            OperandSource::Temp(t) => format!("&({})", t),
+        }
+    }
+
+    fn operand_val(&mut self, o: &Operand, ctx: &FnCtx) -> String {
+        match &o.source {
+            OperandSource::Expr(e) => self.emit_expr_val(e, ctx),
+            OperandSource::Temp(t) if o.ty.is_copy() => t.clone(),
+            OperandSource::Temp(t) => format!("{}.clone()", t),
+        }
+    }
+
+    /// `op` between two values that are each evaluated exactly once.
+    fn emit_compare_pair(&mut self, op: CmpOp, a: &Operand, b: &Operand, ctx: &FnCtx) -> String {
+        match op {
+            CmpOp::Is if a.ty == Type::None => return "true".to_string(),
+            CmpOp::IsNot if a.ty == Type::None => return "false".to_string(),
+            CmpOp::Is => return format!("({}).is_none()", self.operand_ref(a, ctx)),
+            CmpOp::IsNot => return format!("({}).is_some()", self.operand_ref(a, ctx)),
+            CmpOp::In | CmpOp::NotIn => {
+                let (l, r) = (self.operand_ref(a, ctx), self.operand_ref(b, ctx));
+                let neg = if op == CmpOp::NotIn { "!" } else { "" };
+                return match b.ty {
+                    Type::List(_) | Type::Set(_) => format!("{}({}).contains({})", neg, r, l),
+                    Type::Dict(_, _) => format!("{}({}).contains_key({})", neg, r, l),
+                    Type::Str => format!("{}({}).contains(({}).as_str())", neg, r, l),
+                    _ => "false".to_string(),
+                };
+            }
+            _ => {}
+        }
+        if matches!((&a.ty, &b.ty), (Type::Set(_), Type::Set(_))) {
+            let test = match op {
+                CmpOp::LtEq => "__a.is_subset(__b)",
+                CmpOp::GtEq => "__a.is_superset(__b)",
+                CmpOp::Lt => "__a.len() < __b.len() && __a.is_subset(__b)",
+                CmpOp::Gt => "__a.len() > __b.len() && __a.is_superset(__b)",
+                _ => "",
+            };
+            if !test.is_empty() {
+                let (l, r) = (self.operand_ref(a, ctx), self.operand_ref(b, ctx));
+                return format!("({{ let __a = {}; let __b = {}; {} }})", l, r, test);
+            }
+        }
+        let sym = match op {
+            CmpOp::Eq => "==",
+            CmpOp::NotEq => "!=",
+            CmpOp::Lt => "<",
+            CmpOp::LtEq => "<=",
+            CmpOp::Gt => ">",
+            _ => ">=",
+        };
+        if a.ty.is_numeric() && b.ty.is_numeric() && a.ty != b.ty {
+            let (l, r) = (self.operand_val(a, ctx), self.operand_val(b, ctx));
+            return format!("(({} as f64) {} ({} as f64))", l, sym, r);
+        }
+        if let (Type::Class(x), Type::Class(y)) = (&a.ty, &b.ty) {
+            // A class and its base class: compare both as the base class.
+            if x != y {
+                let base = if self.typed.is_subtype(x, y) { y } else { x };
+                let (l, r) = (self.operand_val(a, ctx), self.operand_val(b, ctx));
+                let up = |v: String, c: &String| {
+                    if c == base {
+                        v
+                    } else {
+                        format!("{}Dyn::from({})", escape_rust_type_name(base), v)
+                    }
+                };
+                return format!("(({}) {} ({}))", up(l, x), sym, up(r, y));
+            }
+        }
+        if !a.ty.is_copy() && a.is_place && b.is_place {
+            let (l, r) = (self.operand_ref(a, ctx), self.operand_ref(b, ctx));
+            format!("(({}) {} ({}))", l, sym, r)
+        } else {
+            let (l, r) = (self.operand_val(a, ctx), self.operand_val(b, ctx));
+            format!("(({}) {} ({}))", l, sym, r)
+        }
     }
 
     fn emit_call(&mut self, call_id: NodeId, callee: &Expr, args: &[CallArg], ctx: &FnCtx) -> String {
@@ -1096,15 +1160,25 @@ impl<'a> Codegen<'a> {
                     ctx,
                 );
                 let rname = Self::rust_fn_name(fname);
-                format!("{}{}({})", call_args.0, rname, call_args.1.join(", "))
-                    .with_optional_block(call_args.2)
+                call_args.call(&rname)
             }
             CallKind::ExternFn { rust_path } => {
-                let mut rendered = Vec::new();
-                for ai in cinfo.arg_map.iter().flatten() {
-                    rendered.push(self.emit_expr_val(&args[*ai].value, ctx));
-                }
-                format!("{}({})", rust_path, rendered.join(", "))
+                let types: Vec<Type> = self
+                    .extern_params(callee)
+                    .unwrap_or_default();
+                let n = types.len();
+                let vals: Vec<(usize, &Expr, Option<Type>)> = cinfo
+                    .arg_map
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, ai)| {
+                        let t = types.get(i).cloned().filter(|_| i < n);
+                        ai.map(|ai| (ai, &args[ai].value, t))
+                    })
+                    .collect();
+                let (pre, rendered) = self.emit_in_call_order(&vals, ctx);
+                format!("{}{}({})", pre, rust_path, rendered.join(", "))
+                    .with_optional_block(!pre.is_empty())
             }
             CallKind::ClassInit(cname) => {
                 let key = format!("{}::__init__", cname);
@@ -1118,8 +1192,7 @@ impl<'a> Codegen<'a> {
                     ctx,
                 );
                 let rc = escape_rust_type_name(cname);
-                let inner = format!("{}{}::__rat_new({})", call_args.0, rc, call_args.1.join(", "))
-                    .with_optional_block(call_args.2);
+                let inner = call_args.call(&format!("{}::__rat_new", rc));
                 if self.typed.dyn_classes.contains(cname) {
                     format!("{}Dyn::{}({})", rc, rc, inner)
                 } else {
@@ -1129,17 +1202,20 @@ impl<'a> Codegen<'a> {
             CallKind::ClassFieldInit(cname) => {
                 let cinfo_cls = self.typed.classes.get(cname).unwrap();
                 let rc = escape_rust_type_name(cname);
+                // A struct literal evaluates its fields as written, so write the arguments first.
                 let mut fields = Vec::new();
                 for (i, f) in cinfo_cls.fields.iter().enumerate() {
-                    let val = if let Some(Some(ai)) = cinfo.arg_map.get(i) {
-                        self.emit_value_coerced(&args[*ai].value, Some(&f.ty), ctx)
+                    let (order, val) = if let Some(Some(ai)) = cinfo.arg_map.get(i) {
+                        (*ai, self.emit_value_coerced(&args[*ai].value, Some(&f.ty), ctx))
                     } else if let Some(d) = &f.default {
-                        self.emit_value_coerced(d, Some(&f.ty), ctx)
+                        (args.len(), self.emit_value_coerced(d, Some(&f.ty), &FnCtx::empty()))
                     } else {
-                        "Default::default()".to_string()
+                        (args.len(), "Default::default()".to_string())
                     };
-                    fields.push(format!("{}: {}", escape_rust_ident(&f.name), val));
+                    fields.push((order, format!("{}: {}", escape_rust_ident(&f.name), val)));
                 }
+                fields.sort_by_key(|(order, _)| *order);
+                let fields: Vec<String> = fields.into_iter().map(|(_, f)| f).collect();
                 let inner = format!("{} {{ {} }}", rc, fields.join(", "));
                 if self.typed.dyn_classes.contains(cname) {
                     format!("{}Dyn::{}({})", rc, rc, inner)
@@ -1156,32 +1232,22 @@ impl<'a> Codegen<'a> {
                     return "()".to_string();
                 };
                 let key = format!("{}::{}", class_name, method);
-                let sig = self.typed.func_sigs.get(&key).unwrap();
-                let recv_root = if sig.self_mut {
-                    root_var_name(recv).map(|s| s.to_string())
-                } else {
-                    None
-                };
-                let (preamble, call_arg_strs, has_block) = self.emit_mapped_args(
-                    &sig.params,
-                    &sig.param_modes,
-                    &cinfo.arg_map,
-                    args,
-                    recv_root.as_deref(),
-                    ctx,
-                );
-                let recv_str = if sig.self_mut {
-                    self.emit_mut_ref(recv, ctx)
-                } else {
-                    self.emit_ref(recv, ctx)
-                };
-                let call = format!(
-                    "({}).{}({})",
-                    recv_str,
-                    escape_rust_ident(method),
-                    call_arg_strs.join(", ")
-                );
-                format!("{}{}", preamble, call).with_optional_block(has_block)
+                if !self.typed.func_sigs[&key].self_mut {
+                    let recv_str = self.emit_receiver(recv, ctx);
+                    return self.emit_method_on(&recv_str, None, &key, &cinfo.arg_map, args, ctx);
+                }
+                let root = self.typed.place_root(recv);
+                if root.is_some() && self.typed.returned_receiver(recv).is_some() {
+                    // `c.add(1).add(2)`: both calls change `c`.
+                    let mut temps = Vec::new();
+                    let place = self.emit_mut_place_with_temps(recv, ctx, &mut temps);
+                    let recv_str = format!("&mut {}", place);
+                    let call =
+                        self.emit_method_on(&recv_str, root, &key, &cinfo.arg_map, args, ctx);
+                    return format!("{{ {}{} }}", join_lets(temps), call);
+                }
+                let recv_str = self.emit_mut_ref(recv, ctx);
+                self.emit_method_on(&recv_str, root, &key, &cinfo.arg_map, args, ctx)
             }
             CallKind::ProtocolMethod { protocol, method } => {
                 let ExprKind::Attr { value: recv, .. } = &callee.kind else {
@@ -1194,11 +1260,11 @@ impl<'a> Codegen<'a> {
                     return "()".to_string();
                 };
                 let recv_root = if pm.self_mut {
-                    root_var_name(recv).map(|s| s.to_string())
+                    self.typed.place_root(recv).map(|s| s.to_string())
                 } else {
                     None
                 };
-                let (preamble, call_arg_strs, has_block) = self.emit_mapped_args(
+                let call_args = self.emit_mapped_args(
                     &pm.params,
                     &pm.param_modes,
                     &cinfo.arg_map,
@@ -1211,13 +1277,7 @@ impl<'a> Codegen<'a> {
                 } else {
                     self.emit_ref(recv, ctx)
                 };
-                let call = format!(
-                    "({}).{}({})",
-                    recv_str,
-                    escape_rust_ident(method),
-                    call_arg_strs.join(", ")
-                );
-                format!("{}{}", preamble, call).with_optional_block(has_block)
+                call_args.call(&format!("({}).{}", recv_str, escape_rust_ident(method)))
             }
             CallKind::EnumVariant { enum_name, variant } => {
                 let einfo = self.typed.enums.get(enum_name).unwrap().clone();
@@ -1232,21 +1292,22 @@ impl<'a> Codegen<'a> {
                 if vi.fields.is_empty() {
                     format!("{}::{}", re, rv)
                 } else {
-                    let mut rendered = Vec::new();
-                    for (pi, opt_ai) in cinfo.arg_map.iter().enumerate() {
-                        let (_, fty, is_boxed) = &vi.fields[pi];
-                        let val = if let Some(ai) = opt_ai {
-                            self.emit_value_coerced(&args[*ai].value, Some(fty), ctx)
-                        } else {
-                            "Default::default()".to_string()
-                        };
+                    let vals: Vec<(usize, &Expr, Option<Type>)> = cinfo
+                        .arg_map
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(pi, ai)| {
+                            ai.map(|ai| (ai, &args[ai].value, Some(vi.fields[pi].1.clone())))
+                        })
+                        .collect();
+                    let (pre, mut rendered) = self.emit_in_call_order(&vals, ctx);
+                    for (r, (_, _, is_boxed)) in rendered.iter_mut().zip(&vi.fields) {
                         if *is_boxed {
-                            rendered.push(format!("std::boxed::Box::new({})", val));
-                        } else {
-                            rendered.push(val);
+                            *r = format!("std::boxed::Box::new({})", r);
                         }
                     }
-                    format!("{}::{}({})", re, rv, rendered.join(", "))
+                    format!("{}{}::{}({})", pre, re, rv, rendered.join(", "))
+                        .with_optional_block(!pre.is_empty())
                 }
             }
             CallKind::BuiltinMethod { method } => {
@@ -1255,7 +1316,10 @@ impl<'a> Codegen<'a> {
                 };
                 self.emit_builtin_method(recv, method, args, ctx)
             }
-            CallKind::Builtin(bname) => self.emit_builtin(bname, args, ctx),
+            CallKind::Builtin(bname) => {
+                let result = self.typed.node_types.get(&call_id).cloned().unwrap_or(Type::Unknown);
+                self.emit_builtin(bname, args, &cinfo.arg_map, &result, ctx)
+            }
             CallKind::FileMethod(method) => {
                 let ExprKind::Attr { value: recv, .. } = &callee.kind else {
                     return "()".to_string();
@@ -1400,23 +1464,24 @@ impl<'a> Codegen<'a> {
             }
             CallKind::Spawn(fname) => {
                 let sig = self.typed.func_sigs.get(fname).unwrap().clone();
-                let mut pre = String::new();
+                let mut lets = Vec::new();
                 let mut inner_binds = String::new();
                 let mut pass_args = Vec::new();
                 for (pi, opt_ai) in cinfo.arg_map.iter().enumerate() {
                     let p = &sig.params[pi];
-                    let expr_ref = if let Some(ai) = opt_ai {
-                        &args[*ai].value
+                    let empty = FnCtx::empty();
+                    let (order, expr_ref, c) = if let Some(ai) = opt_ai {
+                        (*ai, &args[*ai].value, ctx)
                     } else if let Some(d) = &p.default {
-                        d
+                        (args.len(), d, &empty)
                     } else {
                         pass_args.push("Default::default()".to_string());
                         continue;
                     };
                     let tmp = self.fresh_tmp();
                     let inner_tmp = self.fresh_tmp();
-                    let v = self.emit_value_coerced(expr_ref, Some(&p.ty), ctx);
-                    pre.push_str(&format!("let {} = {}; ", tmp, v));
+                    let v = self.emit_value_coerced(expr_ref, Some(&p.ty), c);
+                    lets.push((order, format!("let {} = {}; ", tmp, v)));
                     inner_binds.push_str(&format!("let mut {} = {}; ", inner_tmp, tmp));
                     let mode = sig.param_modes.get(pi).copied().unwrap_or(ParamMode::Owned);
                     match mode {
@@ -1425,6 +1490,8 @@ impl<'a> Codegen<'a> {
                         ParamMode::BorrowMut => pass_args.push(format!("&mut {}", inner_tmp)),
                     }
                 }
+                lets.sort_by_key(|(order, _)| *order);
+                let pre: String = lets.into_iter().map(|(_, l)| l).collect();
                 let rname = match &sig.extern_rust_path {
                     Some(rp) => rp.clone(),
                     None => Self::rust_fn_name(fname),
@@ -1472,9 +1539,8 @@ impl<'a> Codegen<'a> {
                 });
                 let same_mutex = |k: &CallKind, callee: &Expr| {
                     matches!(k, CallKind::MutexGet)
-                        && matches!((&callee.kind, &recv.kind),
-                            (ExprKind::Attr { value, .. }, ExprKind::Name(r))
-                                if matches!(&value.kind, ExprKind::Name(n) if n == r))
+                        && matches!(&callee.kind,
+                            ExprKind::Attr { value, .. } if same_place(value, recv))
                 };
                 if reads_itself && self.calls_only(&args[0].value, &same_mutex) {
                     let g = self.fresh_tmp();
@@ -1516,7 +1582,7 @@ impl<'a> Codegen<'a> {
     }
 
     fn wants_write_back(&self, arg: &Expr, param_ty: Option<&Type>, ctx: &FnCtx) -> bool {
-        let Some(root) = root_var_name(arg) else {
+        let Some(root) = self.typed.place_root(arg) else {
             return false;
         };
         let ty = self.typed.node_types.get(&arg.id);
@@ -1536,7 +1602,7 @@ impl<'a> Codegen<'a> {
     }
 
     /// Can `expr` be evaluated twice with the same result and no extra side effects?
-    fn is_repeatable(&self, expr: &Expr) -> bool {
+    pub fn is_repeatable(&self, expr: &Expr) -> bool {
         self.calls_only(expr, &|_, _| false)
     }
 
@@ -1565,7 +1631,64 @@ impl<'a> Codegen<'a> {
         ok
     }
 
-    /// Returns (preamble_lets, arg_strings, wrap_in_block).
+    /// Calls the method `key` on the Rust expression `recv`. `mut_root` is the variable that a
+    /// method taking `&mut self` changes.
+    pub fn emit_method_on(
+        &mut self,
+        recv: &str,
+        mut_root: Option<&str>,
+        key: &str,
+        arg_map: &[Option<usize>],
+        args: &[CallArg],
+        ctx: &FnCtx,
+    ) -> String {
+        let sig = self.typed.func_sigs.get(key).unwrap();
+        let call_args =
+            self.emit_mapped_args(&sig.params, &sig.param_modes, arg_map, args, mut_root, ctx);
+        let method = key.rsplit("::").next().unwrap_or(key);
+        call_args.call(&format!("({}).{}", recv, escape_rust_ident(method)))
+    }
+
+    /// The parameter types of an `extern` function.
+    fn extern_params(&self, callee: &Expr) -> Option<Vec<Type>> {
+        let ExprKind::Name(n) = &callee.kind else {
+            return None;
+        };
+        let sig = self.typed.func_sigs.get(n)?;
+        Some(sig.params.iter().map(|p| p.ty.clone()).collect())
+    }
+
+    /// Must arguments be stored in variables first, to run in the order they are written?
+    /// `order` lists the position in the call of each value, in parameter order.
+    fn needs_call_order(&self, vals: &[(usize, &Expr)]) -> bool {
+        vals.windows(2).any(|w| w[0].0 > w[1].0)
+            && vals.iter().filter(|(_, e)| !self.is_repeatable(e)).count() > 0
+    }
+
+    /// Emits values given in parameter order as (position in the call, value, wanted type).
+    /// Returns the `let`s to run first, if any, and the values.
+    fn emit_in_call_order(
+        &mut self,
+        vals: &[(usize, &Expr, Option<Type>)],
+        ctx: &FnCtx,
+    ) -> (String, Vec<String>) {
+        let order: Vec<(usize, &Expr)> = vals.iter().map(|(i, e, _)| (*i, *e)).collect();
+        let mut out: Vec<String> =
+            vals.iter().map(|(_, e, t)| self.emit_value_coerced(e, t.as_ref(), ctx)).collect();
+        if !self.needs_call_order(&order) {
+            return (String::new(), out);
+        }
+        let mut lets = Vec::new();
+        for (v, (i, _)) in out.iter_mut().zip(&order) {
+            let tmp = self.fresh_tmp();
+            lets.push((*i, format!("let {} = {}; ", tmp, v)));
+            *v = tmp;
+        }
+        lets.sort_by_key(|(i, _)| *i);
+        (lets.into_iter().map(|(_, l)| l).collect(), out)
+    }
+
+    /// Emits the arguments of a call to a user function.
     fn emit_mapped_args(
         &mut self,
         params: &[crate::check::ParamInfo],
@@ -1574,7 +1697,7 @@ impl<'a> Codegen<'a> {
         args: &[CallArg],
         mut_recv_root: Option<&str>,
         ctx: &FnCtx,
-    ) -> (String, Vec<String>, bool) {
+    ) -> MappedArgs {
         let mut mut_roots: HashSet<String> = HashSet::new();
         if let Some(r) = mut_recv_root {
             mut_roots.insert(r.to_string());
@@ -1585,83 +1708,165 @@ impl<'a> Codegen<'a> {
             if mode == ParamMode::BorrowMut {
                 has_any_mut = true;
                 if let Some(ai) = opt_ai {
-                    if let Some(r) = root_var_name(&args[*ai].value) {
+                    if let Some(r) = self.typed.place_root(&args[*ai].value) {
                         mut_roots.insert(r.to_string());
                     }
                 }
             }
         }
+        let given: Vec<(usize, &Expr)> =
+            arg_map.iter().flatten().map(|ai| (*ai, &args[*ai].value)).collect();
+        let reorder = self.needs_call_order(&given);
+        let defaults_ctx = FnCtx::empty();
 
-        let mut preamble = String::new();
-        let mut out_args = Vec::new();
-        let mut need_block = false;
+        // (position in the call, `let`), sorted at the end.
+        let mut lets: Vec<(usize, String)> = Vec::new();
+        let mut out = MappedArgs::default();
 
         for (pi, p) in params.iter().enumerate() {
             let mode = modes.get(pi).copied().unwrap_or(ParamMode::Owned);
-            let expr_ref = if let Some(Some(ai)) = arg_map.get(pi) {
-                &args[*ai].value
+            let (order, expr_ref, ctx) = if let Some(Some(ai)) = arg_map.get(pi) {
+                (*ai, &args[*ai].value, ctx)
             } else if let Some(d) = &p.default {
-                d
+                (args.len(), d, &defaults_ctx)
             } else {
-                out_args.push("Default::default()".to_string());
+                out.args.push("Default::default()".to_string());
                 continue;
             };
+            let mut in_temp = |this: &mut Self, v: String| {
+                let tmp = this.fresh_tmp();
+                lets.push((order, format!("let mut {} = {}; ", tmp, v)));
+                tmp
+            };
+            let got_ty = self.node_type(expr_ref);
+            let converts = got_ty != p.ty
+                && !matches!(got_ty, Type::Unknown)
+                && self.coerce("x".to_string(), &got_ty, &p.ty) != "x";
+            let is_self = self.self_enum(expr_ref, ctx).is_some();
 
             match mode {
                 ParamMode::Owned => {
                     let v = self.emit_value_coerced(expr_ref, Some(&p.ty), ctx);
-                    if has_any_mut {
-                        let tmp = self.fresh_tmp();
-                        preamble.push_str(&format!("let {} = {}; ", tmp, v));
-                        out_args.push(tmp);
-                        need_block = true;
+                    if has_any_mut || reorder {
+                        let tmp = in_temp(self, v);
+                        out.args.push(tmp);
                     } else {
-                        out_args.push(v);
+                        out.args.push(v);
                     }
                 }
                 ParamMode::Borrow => {
-                    let got_ty = self
-                        .typed
-                        .node_types
-                        .get(&expr_ref.id)
-                        .cloned()
-                        .unwrap_or(Type::Unknown);
-                    let needs_opt_wrap = matches!(&p.ty, Type::Optional(_))
-                        && !matches!(&got_ty, Type::Optional(_));
-                    let needs_dyn_upcast = matches!((&p.ty, &got_ty), (Type::Class(sup), Type::Class(sub)) if sup != sub && self.typed.dyn_classes.contains(sup))
-                        || matches!((&p.ty, &got_ty), (Type::Protocol(_), Type::Class(_)));
-                    if needs_opt_wrap || needs_dyn_upcast {
+                    let aliases_mut = self.typed.place_root(expr_ref)
+                        .map(|r| mut_roots.contains(r))
+                        .unwrap_or(false);
+                    let by_value = converts || is_self || !is_place_expr(expr_ref);
+                    if aliases_mut || (by_value && (has_any_mut || reorder)) {
                         let v = self.emit_value_coerced(expr_ref, Some(&p.ty), ctx);
-                        if has_any_mut {
-                            let tmp = self.fresh_tmp();
-                            preamble.push_str(&format!("let {} = {}; ", tmp, v));
-                            out_args.push(format!("&{}", tmp));
-                            need_block = true;
-                        } else {
-                            out_args.push(format!("&({})", v));
-                        }
+                        let tmp = in_temp(self, v);
+                        out.args.push(format!("&{}", tmp));
+                    } else if converts {
+                        let v = self.emit_value_coerced(expr_ref, Some(&p.ty), ctx);
+                        out.args.push(format!("&({})", v));
                     } else {
-                        let aliases_mut = root_var_name(expr_ref)
-                            .map(|r| mut_roots.contains(r))
-                            .unwrap_or(false);
-                        if aliases_mut {
-                            let tmp = self.fresh_tmp();
-                            let v = self.emit_expr_val(expr_ref, ctx);
-                            preamble.push_str(&format!("let {} = {}; ", tmp, v));
-                            out_args.push(format!("&{}", tmp));
-                            need_block = true;
-                        } else {
-                            out_args.push(self.emit_ref(expr_ref, ctx));
-                        }
+                        out.args.push(self.emit_ref(expr_ref, ctx));
                     }
                 }
+                ParamMode::BorrowMut if converts || is_self => {
+                    // `f(sub)` where `f` changes its `Base` parameter: pass a copy as the base
+                    // class, then take the changed object back.
+                    let v = self.emit_value_coerced(expr_ref, Some(&p.ty), ctx);
+                    let tmp = in_temp(self, v);
+                    if is_place_expr(expr_ref)
+                        && self.is_repeatable(expr_ref)
+                        && !self.typed.moved_nodes.contains(&expr_ref.id)
+                    {
+                        let place = if is_self {
+                            "self".to_string()
+                        } else {
+                            self.emit_mut_ref(expr_ref, ctx)
+                        };
+                        let back = if is_self {
+                            self.uncoerce(&tmp, &got_ty, &p.ty, true)
+                        } else {
+                            self.uncoerce(&tmp, &got_ty, &p.ty, false)
+                        };
+                        out.after.push_str(&format!("*({}) = {}; ", place, back));
+                    }
+                    out.args.push(format!("&mut {}", tmp));
+                }
                 ParamMode::BorrowMut => {
-                    out_args.push(self.emit_mut_ref(expr_ref, ctx));
+                    let r = self.emit_mut_ref(expr_ref, ctx);
+                    if reorder && !is_place_expr(expr_ref) {
+                        let v = self.emit_value_coerced(expr_ref, Some(&p.ty), ctx);
+                        let tmp = in_temp(self, v);
+                        out.args.push(format!("&mut {}", tmp));
+                    } else {
+                        out.args.push(r);
+                    }
                 }
             }
         }
+        lets.sort_by_key(|(order, _)| *order);
+        out.before = lets.into_iter().map(|(_, l)| l).collect();
+        out
+    }
 
-        (preamble, out_args, need_block)
+    /// The opposite of `coerce`: takes a `was` back out of the variable `v` of type `now`.
+    /// `plain` asks for the struct of the class itself rather than its "or a subclass" enum.
+    fn uncoerce(&self, v: &str, was: &Type, now: &Type, plain: bool) -> String {
+        if was == now && !plain {
+            return v.to_string();
+        }
+        match (was, now) {
+            (Type::Optional(w), Type::Optional(n)) => {
+                let item = self.uncoerce("__rat_x", w, n, false);
+                match w.as_ref() {
+                    Type::Class(_) | Type::GenericClass(_, _) => format!(
+                        "({}).map(|__rat_b| {{ let __rat_x = *__rat_b; std::boxed::Box::new({}) }})",
+                        v, item
+                    ),
+                    _ => format!("({}).map(|__rat_x| {})", v, item),
+                }
+            }
+            (_, Type::Optional(n)) => {
+                let item = self.uncoerce("__rat_x", was, n, plain);
+                let unbox = match n.as_ref() {
+                    Type::Class(_) | Type::GenericClass(_, _) => "*__rat_b",
+                    _ => "__rat_b",
+                };
+                format!(
+                    "match {} {{ Some(__rat_b) => {{ let __rat_x = {}; {} }}, None => rat_raise(\"TypeError\", \"the function replaced its argument with None\".to_string()) }}",
+                    v, unbox, item
+                )
+            }
+            (Type::Class(c), Type::Class(_) | Type::Protocol(_)) => {
+                let from = match now {
+                    Type::Protocol(p) => format!("{}ProtoDyn", escape_rust_type_name(p)),
+                    _ => self.rt(now),
+                };
+                let is_dyn = !plain && self.typed.dyn_classes.contains(c);
+                let mut classes = vec![c.clone()];
+                if is_dyn {
+                    classes.extend(self.typed.class_descendants.get(c).cloned().unwrap_or_default());
+                }
+                let arms: String = classes
+                    .iter()
+                    .map(|k| {
+                        let rk = escape_rust_type_name(k);
+                        let val = if is_dyn {
+                            format!("{}Dyn::from(__rat_o)", escape_rust_type_name(c))
+                        } else {
+                            "__rat_o".to_string()
+                        };
+                        format!("{}::{}(__rat_o) => {}, ", from, rk, val)
+                    })
+                    .collect();
+                format!(
+                    "match {} {{ {}_ => rat_raise(\"TypeError\", \"the function replaced its argument with an object of another class\".to_string()) }}",
+                    v, arms
+                )
+            }
+            _ => v.to_string(),
+        }
     }
 
     fn emit_builtin_method(
@@ -1685,9 +1890,17 @@ impl<'a> Codegen<'a> {
         let mut arg_tmps = Vec::new();
         let mutating = is_mutating_builtin_method(is_list, is_dict, method);
         if mutating && !args.is_empty() {
-            for a in args {
+            for (i, a) in args.iter().enumerate() {
                 let tmp = self.fresh_tmp();
-                let v = self.emit_expr_val(&a.value, ctx);
+                let v = match (&rt, method, i) {
+                    (Type::List(t), "append" | "remove", _) | (Type::List(t), "insert", 1) => {
+                        self.emit_value_coerced(&a.value, Some(t), ctx)
+                    }
+                    (Type::List(_), "extend", _) => {
+                        format!("{}.collect::<Vec<_>>()", self.emit_items(&a.value, ctx))
+                    }
+                    _ => self.emit_expr_val(&a.value, ctx),
+                };
                 pre.push_str(&format!("let {} = {}; ", tmp, v));
                 arg_tmps.push(tmp);
             }
@@ -1712,14 +1925,24 @@ impl<'a> Codegen<'a> {
                 ),
                 "extend" => format!("({}).extend({})", self.emit_mut_ref(recv, ctx), arg_tmps[0]),
                 "reverse" => format!("({}).reverse()", self.emit_mut_ref(recv, ctx)),
-                "sort" => format!("rat_sort_list({})", self.emit_mut_ref(recv, ctx)),
+                "sort" => format!(
+                    "rat_sort_list({}, {})",
+                    self.emit_mut_ref(recv, ctx),
+                    arg_tmps.first().map_or("false", |t| t.as_str())
+                ),
                 "clear" => format!("({}).clear()", self.emit_mut_ref(recv, ctx)),
                 "copy" => format!("({}).clone()", self.emit_ref(recv, ctx)),
-                "index" => format!(
-                    "rat_list_index({}, {})",
-                    self.emit_ref(recv, ctx),
-                    self.emit_ref(&args[0].value, ctx)
-                ),
+                "index" => {
+                    let r = self.emit_ref(recv, ctx);
+                    let v = &args[0].value;
+                    let item = match &rt {
+                        Type::List(t) if **t != self.node_type(v) => {
+                            format!("&({})", self.emit_value_coerced(v, Some(t), ctx))
+                        }
+                        _ => self.emit_ref(v, ctx),
+                    };
+                    format!("rat_list_index({}, {})", r, item)
+                }
                 "remove" => format!(
                     "rat_list_remove({}, &{})",
                     self.emit_mut_ref(recv, ctx),
@@ -1744,7 +1967,11 @@ impl<'a> Codegen<'a> {
                 }
                 "join" => {
                     let sep = self.emit_ref(recv, ctx);
-                    let list = self.emit_ref(&args[0].value, ctx);
+                    let v = &args[0].value;
+                    let list = match self.node_type(v) {
+                        Type::List(_) => self.emit_ref(v, ctx),
+                        _ => format!("{}.collect::<Vec<String>>()", self.emit_items(v, ctx)),
+                    };
                     format!("({}).join(({}).as_str())", list, sep)
                 }
                 "replace" => format!(
@@ -1783,13 +2010,17 @@ impl<'a> Codegen<'a> {
                 "get" => {
                     let r = self.emit_ref(recv, ctx);
                     let k = self.emit_ref(&args[0].value, ctx);
-                    if args.len() == 2 {
-                        let d = self.emit_expr_val(&args[1].value, ctx);
-                        format!("({}).get({}).cloned().unwrap_or({})", r, k, d)
-                    } else if matches!(v_ty.as_ref(), Type::Class(_)) {
-                        format!("({}).get({}).cloned().map(Box::new)", r, k)
-                    } else {
-                        format!("({}).get({}).cloned()", r, k)
+                    if args.len() == 2 && !matches!(args[1].value.kind, ExprKind::None) {
+                        let d = self.emit_value_coerced(&args[1].value, Some(v_ty), ctx);
+                        return format!("({}).get({}).cloned().unwrap_or({})", r, k, d);
+                    }
+                    let found = format!("({}).get({}).cloned()", r, k);
+                    match v_ty.as_ref() {
+                        Type::Class(_) | Type::GenericClass(_, _) => {
+                            format!("{}.map(std::boxed::Box::new)", found)
+                        }
+                        Type::Optional(_) => format!("{}.flatten()", found),
+                        _ => found,
                     }
                 }
                 "keys" => format!(
@@ -1833,29 +2064,29 @@ impl<'a> Codegen<'a> {
                 "clear" => format!("({}).clear()", self.emit_mut_ref(recv, ctx)),
                 "copy" => format!("({}).clone()", self.emit_ref(recv, ctx)),
                 "union" => format!(
-                    "({}).union(&{}).cloned().collect::<std::collections::BTreeSet<_>>()",
+                    "({}).union({}).cloned().collect::<std::collections::BTreeSet<_>>()",
                     self.emit_ref(recv, ctx),
-                    arg_tmps[0]
+                    self.emit_ref(&args[0].value, ctx)
                 ),
                 "intersection" => format!(
-                    "({}).intersection(&{}).cloned().collect::<std::collections::BTreeSet<_>>()",
+                    "({}).intersection({}).cloned().collect::<std::collections::BTreeSet<_>>()",
                     self.emit_ref(recv, ctx),
-                    arg_tmps[0]
+                    self.emit_ref(&args[0].value, ctx)
                 ),
                 "difference" => format!(
-                    "({}).difference(&{}).cloned().collect::<std::collections::BTreeSet<_>>()",
+                    "({}).difference({}).cloned().collect::<std::collections::BTreeSet<_>>()",
                     self.emit_ref(recv, ctx),
-                    arg_tmps[0]
+                    self.emit_ref(&args[0].value, ctx)
                 ),
                 "issubset" => format!(
-                    "({}).is_subset(&{})",
+                    "({}).is_subset({})",
                     self.emit_ref(recv, ctx),
-                    arg_tmps[0]
+                    self.emit_ref(&args[0].value, ctx)
                 ),
                 "issuperset" => format!(
-                    "({}).is_superset(&{})",
+                    "({}).is_superset({})",
                     self.emit_ref(recv, ctx),
-                    arg_tmps[0]
+                    self.emit_ref(&args[0].value, ctx)
                 ),
                 _ => "()".to_string(),
             },
@@ -1869,58 +2100,138 @@ impl<'a> Codegen<'a> {
         }
     }
 
-    fn emit_builtin(&mut self, name: &str, args: &[CallArg], ctx: &FnCtx) -> String {
+    pub fn node_type(&self, expr: &Expr) -> Type {
+        self.typed.node_types.get(&expr.id).cloned().unwrap_or(Type::Unknown)
+    }
+
+    /// An empty container with its item types spelled out, since nothing else may tell
+    /// rustc what they are.
+    fn emit_empty(&self, ty: &Type) -> String {
+        match ty {
+            Type::List(_) | Type::Dict(_, _) | Type::Set(_) => format!("<{}>::new()", self.rt(ty)),
+            _ => "Default::default()".to_string(),
+        }
+    }
+
+    /// An iterator over owned items of `expr`, without cloning a whole container first.
+    pub fn emit_items(&mut self, expr: &Expr, ctx: &FnCtx) -> String {
+        let ty = self.node_type(expr);
+        let place = is_place_expr(expr);
+        match ty {
+            Type::List(_)
+            | Type::Set(_)
+            | Type::DictKeys(_)
+            | Type::DictValues(_)
+            | Type::DictItems(_, _)
+            | Type::Enumerate(_)
+            | Type::Zip(_, _)
+            | Type::Reversed(_)
+                if place =>
+            {
+                format!("({}).iter().cloned()", self.emit_ref(expr, ctx))
+            }
+            Type::Dict(_, _) => format!("({}).keys().cloned()", self.emit_ref(expr, ctx)),
+            Type::Str => format!("({}).chars().map(|c| c.to_string())", self.emit_ref(expr, ctx)),
+            Type::Range => self.emit_expr_val(expr, ctx),
+            Type::Tuple(ts) => {
+                let v = self.emit_expr_val(expr, ctx);
+                let parts: Vec<String> = (0..ts.len()).map(|i| format!("__rat_t.{}", i)).collect();
+                let item = ts.first().map(|t| self.rt(t)).unwrap_or_else(|| "()".into());
+                format!(
+                    "({{ let __rat_t = {}; Vec::<{}>::from([{}]) }}).into_iter()",
+                    v,
+                    item,
+                    parts.join(", ")
+                )
+            }
+            Type::File => format!("({}).into_iter()", self.emit_for_iter(expr, ctx)),
+            _ => format!("({}).into_iter()", self.emit_expr_val(expr, ctx)),
+        }
+    }
+
+    /// A number converted to `target` (`Int` or `Float`).
+    fn emit_number(&mut self, expr: &Expr, target: &Type, ctx: &FnCtx) -> String {
+        let got = self.node_type(expr);
+        match (&got, target) {
+            (Type::Bool, Type::Int) => format!("(({}) as i64)", self.emit_expr_val(expr, ctx)),
+            (Type::Bool, Type::Float) => {
+                format!("(({}) as i64 as f64)", self.emit_expr_val(expr, ctx))
+            }
+            _ => self.emit_value_coerced(expr, Some(target), ctx),
+        }
+    }
+
+    fn emit_builtin(
+        &mut self,
+        name: &str,
+        args: &[CallArg],
+        map: &[Option<usize>],
+        result: &Type,
+        ctx: &FnCtx,
+    ) -> String {
+        let param = |p: usize| map.get(p).copied().flatten().and_then(|i| args.get(i));
         match name {
             "print" => {
-                let mut sep = "String::from(\" \")".to_string();
-                let mut end = "String::from(\"\\n\")".to_string();
+                // Keyword arguments run in the order they are written.
+                let mut lets = String::new();
+                let mut sep = "\" \"".to_string();
+                let mut end = "\"\\n\"".to_string();
                 let mut parts = Vec::new();
+                let has_kw = args.iter().any(|a| a.name.is_some());
                 for a in args {
                     if let Some(kw) = &a.name {
+                        let v = self.emit_expr_val(&a.value, ctx);
+                        lets.push_str(&format!("let __rat_{}: String = {}; ", kw, v));
                         if kw == "sep" {
-                            sep = self.emit_expr_val(&a.value, ctx);
-                        } else if kw == "end" {
-                            end = self.emit_expr_val(&a.value, ctx);
+                            sep = "&__rat_sep".to_string();
+                        } else {
+                            end = "&__rat_end".to_string();
                         }
                     } else {
                         let r = self.emit_ref(&a.value, ctx);
-                        parts.push(format!("({}).rat_str()", r));
+                        let part = format!("({}).rat_str()", r);
+                        if has_kw {
+                            lets.push_str(&format!("__rat_parts.push({}); ", part));
+                        } else {
+                            parts.push(part);
+                        }
                     }
                 }
-                format!(
-                    "{{ let __rat_parts = vec![{}]; print!(\"{{}}{{}}\", __rat_parts.join(&{}), {}); }}",
-                    parts.join(", "),
-                    sep,
-                    end
-                )
+                if has_kw {
+                    format!(
+                        "{{ let mut __rat_parts: Vec<String> = Vec::new(); {}rat_print(&__rat_parts, {}, {}); }}",
+                        lets, sep, end
+                    )
+                } else {
+                    format!("rat_print(&[{}], {}, {})", parts.join(", "), sep, end)
+                }
             }
             "len" => {
                 let a0 = &args[0].value;
-                let t = self.typed.node_types.get(&a0.id).cloned().unwrap_or(Type::Unknown);
-                let r = self.emit_ref(a0, ctx);
-                if t == Type::Str {
-                    format!("(({}).chars().count() as i64)", r)
-                } else {
-                    format!("(({}).len() as i64)", r)
+                let t = self.node_type(a0);
+                match &t {
+                    Type::Tuple(ts) => {
+                        let r = self.emit_ref(a0, ctx);
+                        format!("{{ let _ = {}; {}i64 }}", r, ts.len())
+                    }
+                    Type::Range => format!("({}).rat_len()", self.emit_expr_val(a0, ctx)),
+                    Type::Class(_) | Type::GenericClass(_, _) | Type::Enum(_, _) => {
+                        let r = self.emit_receiver(a0, ctx);
+                        format!("rat_check_len(({}).__len__())", r)
+                    }
+                    Type::Str => format!("(({}).chars().count() as i64)", self.emit_ref(a0, ctx)),
+                    _ => format!("(({}).len() as i64)", self.emit_ref(a0, ctx)),
                 }
             }
-            "range" => match args.len() {
-                1 => {
-                    let stop = self.emit_expr_val(&args[0].value, ctx);
-                    format!("RatRange::new(0i64, {}, 1i64)", stop)
+            "range" => {
+                let vals: Vec<String> =
+                    args.iter().map(|a| self.emit_expr_val(&a.value, ctx)).collect();
+                match vals.as_slice() {
+                    [stop] => format!("RatRange::new(0i64, {}, 1i64)", stop),
+                    [start, stop] => format!("RatRange::new({}, {}, 1i64)", start, stop),
+                    _ => format!("RatRange::new({})", vals.join(", ")),
                 }
-                2 => {
-                    let start = self.emit_expr_val(&args[0].value, ctx);
-                    let stop = self.emit_expr_val(&args[1].value, ctx);
-                    format!("RatRange::new({}, {}, 1i64)", start, stop)
-                }
-                _ => {
-                    let start = self.emit_expr_val(&args[0].value, ctx);
-                    let stop = self.emit_expr_val(&args[1].value, ctx);
-                    let step = self.emit_expr_val(&args[2].value, ctx);
-                    format!("RatRange::new({}, {}, {})", start, stop, step)
-                }
-            },
+            }
             "str" => {
                 if args.is_empty() {
                     "String::new()".to_string()
@@ -1931,151 +2242,166 @@ impl<'a> Codegen<'a> {
             }
             "int" => {
                 let a0 = &args[0].value;
-                let t = self.typed.node_types.get(&a0.id).cloned().unwrap_or(Type::Unknown);
-                match t {
+                match self.node_type(a0) {
                     Type::Str => format!("rat_parse_int({})", self.emit_ref(a0, ctx)),
-                    Type::Float | Type::Bool => format!("(({}) as i64)", self.emit_expr_val(a0, ctx)),
+                    Type::Float => format!("rat_float_to_int({})", self.emit_expr_val(a0, ctx)),
+                    Type::Bool => format!("(({}) as i64)", self.emit_expr_val(a0, ctx)),
                     _ => self.emit_expr_val(a0, ctx),
                 }
             }
             "float" => {
                 let a0 = &args[0].value;
-                let t = self.typed.node_types.get(&a0.id).cloned().unwrap_or(Type::Unknown);
-                match t {
+                match self.node_type(a0) {
                     Type::Str => format!("rat_parse_float({})", self.emit_ref(a0, ctx)),
-                    Type::Int => format!("(({}) as f64)", self.emit_expr_val(a0, ctx)),
-                    Type::Bool => format!("(if {} {{ 1.0f64 }} else {{ 0.0f64 }})", self.emit_expr_val(a0, ctx)),
+                    Type::Int | Type::Bool => self.emit_number(a0, &Type::Float, ctx),
                     _ => self.emit_expr_val(a0, ctx),
                 }
             }
-            "bool" => self.emit_truthy(&args[0].value, ctx),
-            "abs" => format!("({}).abs()", self.emit_expr_val(&args[0].value, ctx)),
+            "bool" => match args.first() {
+                Some(a) => self.emit_truthy(&a.value, ctx),
+                None => "false".to_string(),
+            },
+            "abs" => {
+                let target = if *result == Type::Float { Type::Float } else { Type::Int };
+                format!("({}).abs()", self.emit_number(&args[0].value, &target, ctx))
+            }
             "min" | "max" => {
-                let op = if name == "min" { "<" } else { ">" };
-                if args.len() == 1 {
-                    let r = self.emit_ref(&args[0].value, ctx);
-                    format!(
-                        "{{ let __rat_xs = {}; let mut __rat_best = __rat_xs[0].clone(); for __rat_x in __rat_xs.iter().skip(1) {{ if __rat_x {} &__rat_best {{ __rat_best = __rat_x.clone(); }} }} __rat_best }}",
-                        r, op
-                    )
-                } else {
-                    let mut is_float = false;
-                    for a in args {
-                        if self.typed.node_types.get(&a.value.id) == Some(&Type::Float) {
-                            is_float = true;
+                if let [a] = args {
+                    let v = &a.value;
+                    let t = self.node_type(v);
+                    return match t {
+                        Type::List(_) | Type::Set(_) => {
+                            format!("rat_{}_of(({}).iter()).clone()", name, self.emit_ref(v, ctx))
                         }
-                    }
-                    let mut s = String::from("{ ");
-                    let first = self.emit_value_coerced(
-                        &args[0].value,
-                        if is_float { Some(&Type::Float) } else { None },
-                        ctx,
-                    );
-                    s.push_str(&format!("let mut __rat_best = {}; ", first));
-                    for a in &args[1..] {
-                        let v = self.emit_value_coerced(
-                            &a.value,
-                            if is_float { Some(&Type::Float) } else { None },
-                            ctx,
-                        );
-                        s.push_str(&format!(
-                            "let __rat_c = {}; if __rat_c {} __rat_best {{ __rat_best = __rat_c; }} ",
-                            v, op
-                        ));
-                    }
-                    s.push_str("__rat_best }");
-                    s
+                        Type::Dict(_, _) => {
+                            format!("rat_{}_of(({}).keys()).clone()", name, self.emit_ref(v, ctx))
+                        }
+                        _ => format!("rat_{}_of({})", name, self.emit_items(v, ctx)),
+                    };
                 }
+                let op = if name == "min" { "<" } else { ">" };
+                let mut s = String::from("{ ");
+                for (i, a) in args.iter().enumerate() {
+                    let v = match result {
+                        Type::Int | Type::Float => self.emit_number(&a.value, result, ctx),
+                        _ => self.emit_value_coerced(&a.value, Some(result), ctx),
+                    };
+                    let var = if i == 0 { "mut __rat_best" } else { &format!("__rat_c{}", i) };
+                    s.push_str(&format!("let {} = {}; ", var, v));
+                }
+                for i in 1..args.len() {
+                    s.push_str(&format!(
+                        "if __rat_c{i} {op} __rat_best {{ __rat_best = __rat_c{i}; }} "
+                    ));
+                }
+                s.push_str("__rat_best }");
+                s
             }
             "sum" => {
                 let a0 = &args[0].value;
-                let t = self.typed.node_types.get(&a0.id).cloned().unwrap_or(Type::Unknown);
-                let r = self.emit_ref(a0, ctx);
-                match t {
-                    Type::List(inner) | Type::Set(inner) if *inner == Type::Float => {
-                        format!("({}).iter().copied().sum::<f64>()", r)
+                let item = self.node_type(a0).iter_item_type().unwrap_or(Type::Unknown);
+                let it = self.emit_items(a0, ctx);
+                let float = *result == Type::Float;
+                let it = match (&item, float) {
+                    (Type::Float, _) | (Type::Int, false) => it,
+                    (Type::Bool, false) => format!("{}.map(|x| x as i64)", it),
+                    (Type::Bool, true) => format!("{}.map(|x| x as i64 as f64)", it),
+                    (_, true) => format!("{}.map(|x| x as f64)", it),
+                    _ => it,
+                };
+                let start = match args.get(1) {
+                    Some(a) => {
+                        let v = param(1).unwrap_or(a);
+                        self.emit_number(&v.value, if float { &Type::Float } else { &Type::Int }, ctx)
                     }
-                    _ => format!("({}).iter().copied().sum::<i64>()", r),
-                }
+                    None if float => "0.0f64".to_string(),
+                    None => "0i64".to_string(),
+                };
+                format!("rat_sum({}, {})", it, start)
             }
             "sorted" => {
                 let a0 = &args[0].value;
-                let t = self.typed.node_types.get(&a0.id).cloned().unwrap_or(Type::Unknown);
-                let r = self.emit_ref(a0, ctx);
-                match t {
-                    Type::Str => format!(
-                        "{{ let mut __rat_v: Vec<String> = ({}).chars().map(|c| c.to_string()).collect(); rat_sort_list(&mut __rat_v); __rat_v }}",
-                        r
-                    ),
-                    Type::Dict(_, _) => format!(
-                        "({}).keys().cloned().collect::<Vec<_>>()",
-                        r
-                    ),
-                    Type::Set(_) => format!("({}).iter().cloned().collect::<Vec<_>>()", r),
-                    _ => format!("rat_sorted({})", r),
+                let items = match self.node_type(a0) {
+                    Type::List(_) => self.emit_expr_val(a0, ctx),
+                    _ => format!("{}.collect::<Vec<_>>()", self.emit_items(a0, ctx)),
+                };
+                match param(1) {
+                    Some(r) => {
+                        let rev = self.emit_expr_val(&r.value, ctx);
+                        format!("rat_sorted({}, {})", items, rev)
+                    }
+                    None => format!("rat_sorted({}, false)", items),
                 }
             }
-            "reversed" => {
-                let it = self.emit_for_iter(&args[0].value, ctx);
-                format!(
-                    "{{ let mut __rat_v = ({}).into_iter().collect::<Vec<_>>(); __rat_v.reverse(); __rat_v }}",
-                    it
-                )
-            }
+            "reversed" => format!(
+                "{{ let mut __rat_v = {}.collect::<Vec<_>>(); __rat_v.reverse(); __rat_v }}",
+                self.emit_items(&args[0].value, ctx)
+            ),
             "enumerate" => {
-                let it = self.emit_for_iter(&args[0].value, ctx);
-                format!(
-                    "({}).into_iter().enumerate().map(|(i, x)| (i as i64, x)).collect::<Vec<_>>()",
-                    it
-                )
+                let it = self.emit_items(&args[0].value, ctx);
+                match param(1) {
+                    None => format!(
+                        "{}.enumerate().map(|(i, x)| (i as i64, x)).collect::<Vec<_>>()",
+                        it
+                    ),
+                    Some(a) => format!(
+                        "rat_enumerate({}, {})",
+                        it,
+                        self.emit_expr_val(&a.value, ctx)
+                    ),
+                }
             }
             "zip" => {
-                let a = self.emit_for_iter(&args[0].value, ctx);
-                let b = self.emit_for_iter(&args[1].value, ctx);
-                format!(
-                    "({}).into_iter().zip(({}).into_iter()).collect::<Vec<_>>()",
-                    a, b
-                )
+                let a = self.emit_items(&args[0].value, ctx);
+                let b = self.emit_items(&args[1].value, ctx);
+                format!("{}.zip({}).collect::<Vec<_>>()", a, b)
             }
             "input" => {
                 if args.is_empty() {
                     "rat_input(\"\")".to_string()
                 } else {
-                    format!("rat_input({})", self.emit_ref(&args[0].value, ctx))
+                    format!("rat_input(&({}).rat_str())", self.emit_ref(&args[0].value, ctx))
                 }
             }
             "list" => {
                 if args.is_empty() {
-                    "Vec::new()".to_string()
+                    let t = self.rt(result);
+                    format!("<{}>::new()", t)
+                } else if matches!(self.node_type(&args[0].value), Type::List(_)) {
+                    self.emit_expr_val(&args[0].value, ctx)
                 } else {
-                    let it = self.emit_for_iter(&args[0].value, ctx);
-                    format!("({}).into_iter().collect::<Vec<_>>()", it)
+                    format!("{}.collect::<Vec<_>>()", self.emit_items(&args[0].value, ctx))
                 }
             }
             "set" => {
                 if args.is_empty() {
-                    "std::collections::BTreeSet::new()".to_string()
+                    let t = self.rt(result);
+                    format!("<{}>::new()", t)
                 } else {
-                    let it = self.emit_for_iter(&args[0].value, ctx);
-                    format!("({}).into_iter().collect::<std::collections::BTreeSet<_>>()", it)
+                    let it = self.emit_items(&args[0].value, ctx);
+                    format!("{}.collect::<{}>()", it, self.rt(result))
                 }
             }
             "open" => {
                 let p = self.emit_ref(&args[0].value, ctx);
-                let m = if args.len() == 2 {
-                    self.emit_ref(&args[1].value, ctx)
-                } else {
-                    "\"r\"".to_string()
-                };
-                format!("rat_open({}, {})", p, m)
+                match param(1) {
+                    Some(m) => format!("rat_open({}, {})", p, self.emit_ref(&m.value, ctx)),
+                    None => format!("rat_open({}, \"r\")", p),
+                }
             }
             "round" => {
-                let x = self.emit_expr_val(&args[0].value, ctx);
-                if args.len() == 2 {
-                    let n = self.emit_expr_val(&args[1].value, ctx);
-                    format!("rat_round_digits(({}) as f64, {})", x, n)
-                } else {
-                    format!("rat_round_int(({}) as f64)", x)
+                let float = self.node_type(&args[0].value) == Type::Float;
+                let target = if float { Type::Float } else { Type::Int };
+                let x = self.emit_number(&args[0].value, &target, ctx);
+                match (param(1), float) {
+                    (Some(n), true) => {
+                        format!("rat_round_digits({}, {})", x, self.emit_expr_val(&n.value, ctx))
+                    }
+                    (Some(n), false) => {
+                        format!("rat_round_int_digits({}, {})", x, self.emit_expr_val(&n.value, ctx))
+                    }
+                    (None, true) => format!("rat_float_to_int(rat_round_even({}))", x),
+                    (None, false) => x,
                 }
             }
             "gather" => {
@@ -2113,19 +2439,61 @@ impl<'a> Codegen<'a> {
     fn emit_math_fn(&mut self, name: &str, args: &[CallArg], ctx: &FnCtx) -> String {
         let a0 = self.emit_expr_val(&args[0].value, ctx);
         match name {
-            "sqrt" => format!("(({}) as f64).sqrt()", a0),
-            "floor" => format!("((({}) as f64).floor() as i64)", a0),
-            "ceil" => format!("((({}) as f64).ceil() as i64)", a0),
-            "sin" => format!("(({}) as f64).sin()", a0),
-            "cos" => format!("(({}) as f64).cos()", a0),
-            "tan" => format!("(({}) as f64).tan()", a0),
-            "log" => format!("(({}) as f64).ln()", a0),
-            "exp" => format!("(({}) as f64).exp()", a0),
+            "sqrt" => format!("rat_sqrt(({}) as f64)", a0),
+            "floor" => format!("rat_float_to_int((({}) as f64).floor())", a0),
+            "ceil" => format!("rat_float_to_int((({}) as f64).ceil())", a0),
+            "sin" | "cos" | "tan" | "exp" => {
+                let x = self.fresh_tmp();
+                format!(
+                    "{{ let {x} = ({a0}) as f64; rat_math_check({x}.{name}(), &[{x}], false) }}"
+                )
+            }
+            "log" => {
+                let x = self.fresh_tmp();
+                format!(
+                    "{{ let {x} = ({a0}) as f64; rat_math_check({x}.ln(), &[{x}], {x} == 0.0) }}"
+                )
+            }
             "pow" => {
                 let a1 = self.emit_expr_val(&args[1].value, ctx);
-                format!("(({}) as f64).powf(({}) as f64)", a0, a1)
+                let (x, y) = (self.fresh_tmp(), self.fresh_tmp());
+                format!(
+                    "{{ let {x} = ({a0}) as f64; let {y} = ({a1}) as f64; rat_math_check({x}.powf({y}), &[{x}, {y}], {x} == 0.0 && {y} < 0.0) }}"
+                )
             }
             _ => "0.0".to_string(),
+        }
+    }
+}
+
+/// One side of a comparison.
+struct Operand<'e> {
+    ty: Type,
+    is_place: bool,
+    source: OperandSource<'e>,
+}
+
+enum OperandSource<'e> {
+    Expr(&'e Expr),
+    Temp(String),
+}
+
+/// The arguments of a call, with what has to run before and after it.
+#[derive(Default)]
+struct MappedArgs {
+    before: String,
+    args: Vec<String>,
+    after: String,
+}
+
+impl MappedArgs {
+    /// `callee(args)` with everything around it.
+    fn call(&self, callee: &str) -> String {
+        let call = format!("{}({})", callee, self.args.join(", "));
+        if !self.after.is_empty() {
+            format!("{{ {}let __rat_ret = {}; {}__rat_ret }}", self.before, call, self.after)
+        } else {
+            format!("{}{}", self.before, call).with_optional_block(!self.before.is_empty())
         }
     }
 }
@@ -2144,6 +2512,49 @@ impl OptionalBlock for String {
     }
 }
 
+pub fn join_lets(temps: Vec<(String, String)>) -> String {
+    temps.into_iter().map(|(n, v)| format!("let {} = {}; ", n, v)).collect()
+}
+
+/// The value of an index written as a number, such as `0` or `-1`.
+pub fn literal_index(index: &Expr) -> Option<i64> {
+    match &index.kind {
+        ExprKind::Int(i) => Some(*i),
+        ExprKind::Unary {
+            op: UnaryOp::Neg,
+            expr,
+        } => match expr.kind {
+            ExprKind::Int(i) => i.checked_neg(),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+pub fn tuple_position(i: i64, len: usize) -> i64 {
+    if i < 0 {
+        i + len as i64
+    } else {
+        i
+    }
+}
+
+/// Do `a` and `b` name the same variable, field or item?
+fn same_place(a: &Expr, b: &Expr) -> bool {
+    match (&a.kind, &b.kind) {
+        (ExprKind::Name(x), ExprKind::Name(y)) => x == y,
+        (ExprKind::Int(x), ExprKind::Int(y)) => x == y,
+        (ExprKind::Str(x), ExprKind::Str(y)) => x == y,
+        (ExprKind::Attr { value: v, name: n }, ExprKind::Attr { value: w, name: m }) => {
+            n == m && same_place(v, w)
+        }
+        (ExprKind::Index { value: v, index: i }, ExprKind::Index { value: w, index: j }) => {
+            same_place(v, w) && same_place(i, j)
+        }
+        _ => false,
+    }
+}
+
 fn is_place_expr(expr: &Expr) -> bool {
     matches!(
         expr.kind,
@@ -2151,13 +2562,6 @@ fn is_place_expr(expr: &Expr) -> bool {
     )
 }
 
-fn root_var_name(expr: &Expr) -> Option<&str> {
-    match &expr.kind {
-        ExprKind::Name(n) => Some(n.as_str()),
-        ExprKind::Attr { value, .. } | ExprKind::Index { value, .. } => root_var_name(value),
-        _ => None,
-    }
-}
 
 fn opt_expr_rust(cg: &mut Codegen, opt: Option<&Expr>, ctx: &FnCtx) -> String {
     match opt {

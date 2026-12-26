@@ -1,0 +1,37 @@
+import math
+
+
+# Keyword and optional arguments of builtins.
+xs = [3, 1, 2]
+print(sorted(xs, reverse=True), sum(xs, 10), max(xs), min(4, 2, 8))
+for i, x in enumerate(xs, 1):
+    print(i, x, end=";")
+print()
+for i, name in enumerate(["a", "b"], start=5):
+    print(i, name, sep="=")
+xs.sort(reverse=True)
+print(xs, round(2.675, 2), round(2.5), abs(-3), len(range(5)))
+print(1e16, 1.0, 0.1 + 0.2, float("inf"), [1.5, 2.0], ["it's", "a"])
+print(f"{float('nan'):.2f} {float('inf'):.1f} {1.005:.2f}")
+a = {1, 2, 3}
+b = {2, 3, 4}
+print(a.union(b), a.intersection(b), a.difference(b), a | b)
+
+try:
+    print(int(float("nan")))
+except ValueError as e:
+    print("ValueError:", e)
+try:
+    empty: list[int] = []
+    print(max(empty))
+except ValueError as e:
+    print("ValueError:", e)
+try:
+    print(math.sqrt(-1.0))
+except ValueError as e:
+    print("ValueError:", e)
+
+# A comprehension has its own variable.
+x = 100
+print([x * 2 for x in range(3)], x)
+print("\u00e9 \U0001F600 \x41")

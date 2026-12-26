@@ -1,0 +1,49 @@
+def show(n: int) -> int:
+    print("show", n)
+    return n
+
+
+def sub(a: int, b: int, c: int = 0) -> int:
+    return a - b - c
+
+
+class Pair:
+    x: int
+    y: int
+
+
+# Arguments run in the order they are written.
+print(sub(b=show(1), a=show(5)))
+print(Pair(y=show(1), x=show(2)))
+
+# The middle of a chain runs once, and only if it is needed.
+print(1 < show(2) < 3, 5 < show(2) < show(9))
+
+# The index runs before the value.
+log: list[str] = []
+
+
+def note(name: str, value: int, to: list[str]) -> int:
+    to.append(name)
+    return value
+
+
+ys = [1, 2]
+ys[note("index", 0, log)] += note("value", 5, log)
+print(ys, log)
+
+
+class Counter:
+    n: int
+
+    def bump(self) -> int:
+        self.n += 10
+        return 1
+
+    def run(self) -> None:
+        self.n += self.bump()
+
+
+c = Counter(1)
+c.run()
+print(c)

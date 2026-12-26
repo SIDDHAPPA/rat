@@ -9,6 +9,7 @@ pub mod lexer;
 pub mod lsp;
 pub mod modules;
 pub mod parser;
+pub mod scope;
 pub mod types;
 
 use ast::CrateSpec;
@@ -18,6 +19,35 @@ use std::path::Path;
 pub struct CompiledProject {
     pub rust_src: String,
     pub crate_deps: Vec<(String, CrateSpec)>,
+    pub rust_items: Vec<RustItem>,
+}
+
+/// Something written in Rust that the program names with `use` or `extern def`.
+pub struct RustItem {
+    pub path: String,
+    /// The error to show if Rust can't compile a line that uses it.
+    pub error: String,
+}
+
+fn rust_items(p: &CheckedProject) -> Vec<RustItem> {
+    let mut out = Vec::new();
+    for item in &p.program.items {
+        let (path, span, message) = match item {
+            ast::TopItem::ExternFunc(f) => {
+                let path = f.rust_target.as_ref().unwrap_or(&f.name);
+                let msg = format!("`extern def {}` doesn't match the Rust function `{}`", f.name, path);
+                (path.clone(), f.span, msg)
+            }
+            ast::TopItem::RustUse { path, span, .. } => {
+                (path.clone(), *span, format!("can't use `{}` from Rust", path))
+            }
+            _ => continue,
+        };
+        let shown = diagnostics::render_with(&Diagnostic::new(message, span), &p.map);
+        let error = shown.strip_prefix("error: ").unwrap_or(&shown).to_string();
+        out.push(RustItem { path, error });
+    }
+    out
 }
 
 type CompileError = (Vec<Diagnostic>, SourceMap);
@@ -71,6 +101,7 @@ pub fn compile_project_ext(
     let p = check_project(main_src, main_path)?;
     Ok(CompiledProject {
         rust_src: codegen::generate(&p.program, &p.typed, Some(&p.map)),
+        rust_items: rust_items(&p),
         crate_deps: p.crate_deps,
     })
 }
@@ -121,6 +152,7 @@ pub fn compile_test_project_ext(
     Ok((
         CompiledProject {
             rust_src,
+            rust_items: rust_items(&p),
             crate_deps: p.crate_deps,
         },
         test_names,

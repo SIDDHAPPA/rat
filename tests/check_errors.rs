@@ -5,6 +5,12 @@ use std::path::Path;
 
 #[test]
 fn check_all_compile_errors() {
+    // Like the `rat` command, which gives the compiler a big stack.
+    let checks = std::thread::Builder::new().stack_size(512 * 1024 * 1024).spawn(check_all);
+    checks.unwrap().join().unwrap();
+}
+
+fn check_all() {
     let dir = Path::new("tests/errors");
     let mut entries: Vec<_> = fs::read_dir(dir)
         .expect("tests/errors missing")

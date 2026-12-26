@@ -119,8 +119,18 @@ pub fn compile_project_to_binary(
     proj: &CompiledProject,
     out_path: Option<&Path>,
 ) -> Result<PathBuf, String> {
+    if let Some(p) = out_path {
+        let dir = p.parent().filter(|d| !d.as_os_str().is_empty());
+        if let Some(dir) = dir.filter(|d| !d.is_dir()) {
+            return Err(format!("the folder `{}` doesn't exist", dir.display()));
+        }
+        if p.is_dir() {
+            return Err(format!("`{}` is a folder; choose another output name with `-o`", p.display()));
+        }
+    }
     if proj.crate_deps.is_empty() {
-        return compile_rust_to_binary(&proj.rust_src, out_path);
+        return compile_rust_to_binary(&proj.rust_src, out_path)
+            .map_err(|e| rust_item_error(proj, &e).unwrap_or(e));
     }
 
     let mut canonical_deps: Vec<(String, CrateSpec)> = Vec::new();
@@ -221,6 +231,9 @@ pub fn compile_project_to_binary(
         };
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
+            if let Some(e) = rust_item_error(proj, &stderr) {
+                return Err(e);
+            }
             return Err(format!(
                 "failed to compile Rust crate dependencies for `{}`:\n{}",
                 manifest_path.display(),
@@ -237,6 +250,34 @@ pub fn compile_project_to_binary(
         }
         None => Ok(built_bin),
     }
+}
+
+/// Explains a Rust compiler error on a line that uses an `extern def` or `use` item: such a
+/// mistake is in the Rat program, which declared the item wrongly.
+fn rust_item_error(proj: &CompiledProject, rustc_output: &str) -> Option<String> {
+    let lines: Vec<&str> = proj.rust_src.lines().collect();
+    let mut problem = "";
+    for out in rustc_output.lines() {
+        if out.starts_with("error") {
+            problem = out.split_once(": ").map_or(out, |(_, text)| text);
+        }
+        let Some((_, at)) = out.trim_start().strip_prefix("--> ").and_then(|p| p.split_once("main.rs:"))
+        else {
+            continue;
+        };
+        let line_no: usize = at.split(':').next()?.parse().ok()?;
+        let line = lines.get(line_no.wrapping_sub(1)).copied().unwrap_or("");
+        let uses = |path: &str| {
+            line.match_indices(path).any(|(i, _)| {
+                let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == ':';
+                !line[..i].ends_with(is_word) && !line[i + path.len()..].starts_with(is_word)
+            })
+        };
+        if let Some(item) = proj.rust_items.iter().find(|r| uses(&r.path)) {
+            return Some(format!("{}Rust says: {}", item.error, problem));
+        }
+    }
+    None
 }
 
 /// Leave the file (and its modification time) alone when it is already up to date.

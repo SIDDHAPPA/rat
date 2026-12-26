@@ -299,22 +299,54 @@ pub fn unmangle_display(name: &str) -> String {
     }
 }
 
+/// The Rust name for a Rat class, enum or protocol. Names that mean something else in the
+/// generated program get a prefix.
 pub fn escape_rust_type_name(name: &str) -> String {
+    let is_std = matches!(
+        name,
+        "Box" | "Option" | "Result" | "Vec" | "String" | "Some" | "Ok" | "Err" | "Drop" | "Copy"
+            | "Clone" | "Default" | "Send" | "Sync" | "Sized" | "Unpin" | "Fn" | "FnMut" | "FnOnce"
+            | "From" | "Into" | "TryFrom" | "TryInto" | "AsRef" | "AsMut" | "ToString" | "ToOwned"
+            | "Iterator" | "IntoIterator" | "FromIterator" | "Extend" | "DoubleEndedIterator"
+            | "ExactSizeIterator" | "Eq" | "PartialEq" | "Ord" | "PartialOrd" | "Hash" | "Debug"
+            | "i64" | "i128" | "u8" | "u32" | "u64" | "usize" | "f64" | "bool" | "char" | "str"
+    );
+    let is_generated = name.starts_with("Rat") || name.ends_with("Dyn") || name.ends_with("_Trait");
     match name {
         "Self" | "self" | "super" | "crate" => format!("rat_{}", name),
-        "Box" | "Option" | "Result" | "Vec" | "String" | "Drop" | "Copy" | "Clone"
-        | "Default" | "Send" | "Sync" => format!("Rat_{}", name),
+        _ if is_std || is_generated || used_by_prelude(name) => format!("Rat_{}", name),
         _ if is_rust_keyword(name) => format!("r#{}", name),
         _ => name.to_string(),
     }
 }
 
+/// Does the runtime import a type with this name?
+fn used_by_prelude(name: &str) -> bool {
+    matches!(name, "BTreeMap" | "BTreeSet" | "HashMap" | "HashSet" | "Arc" | "Rc" | "Ordering")
+}
+
+/// The Rust name for a Rat function, method, variable or field.
 pub fn escape_rust_ident(name: &str) -> String {
     match name {
         "self" | "crate" | "super" | "Self" => format!("rat_{}", name),
+        _ if is_taken_ident(name) => format!("u_{}", name),
         _ if is_rust_keyword(name) => format!("r#{}", name),
         _ => name.to_string(),
     }
+}
+
+/// Names used by the runtime, and methods that the generated code calls on every value.
+fn is_taken_ident(name: &str) -> bool {
+    let is_trait_method = matches!(
+        name,
+        "clone" | "default" | "from" | "into" | "drop" | "eq" | "ne" | "lt" | "le" | "gt" | "ge"
+            | "cmp" | "partial_cmp" | "fmt" | "hash" | "to_string" | "borrow" | "as_ref"
+    );
+    is_trait_method
+        || matches!(name, "_" | "Some" | "Ok" | "Err")
+        || name.starts_with("rat_")
+        || name.starts_with("RAT_")
+        || name.strip_prefix("u_").is_some_and(is_taken_ident)
 }
 
 pub fn is_rust_keyword(name: &str) -> bool {

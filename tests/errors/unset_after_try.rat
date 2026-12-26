@@ -1,0 +1,5 @@
+try:
+    x = int("a")
+except ValueError:
+    print("bad")
+print(x)

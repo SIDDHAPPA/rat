@@ -5,7 +5,8 @@ pub mod infer;
 pub mod modes;
 pub mod moves;
 
-use crate::ast::{CrateSpec, Expr, NodeId, Program, TypeParam};
+use crate::scope::original_names;
+use crate::ast::{ExprKind, CrateSpec, Expr, NodeId, Program, TypeParam};
 use crate::diagnostics::Diagnostic;
 use crate::types::Type;
 use std::collections::{HashMap, HashSet};
@@ -175,6 +176,8 @@ pub struct Typed {
     pub lambda_captures: HashMap<NodeId, Vec<(String, Type)>>,
     /// Keys of functions that might call themselves (see `calls::find_recursive`).
     pub recursive_fns: HashSet<String>,
+    /// Keys of methods whose every `return` is `return self`.
+    pub returns_self: HashSet<String>,
     pub user_exceptions: Vec<(String, String)>,
     pub dyn_classes: HashSet<String>,
     pub class_descendants: HashMap<String, Vec<String>>,
@@ -188,7 +191,93 @@ pub struct Typed {
     pub toplevel_vars: HashSet<String>,
 }
 
+/// Methods that decide how values of a class compare.
+pub const COMPARE_METHODS: &[&str] = &["__eq__", "__ne__", "__lt__", "__le__", "__gt__", "__ge__"];
+
+/// Methods that Rat calls by itself, through a shared reference: they can't modify `self`.
+pub fn is_read_only_method(name: &str) -> bool {
+    matches!(name, "__str__" | "__repr__" | "__len__") || COMPARE_METHODS.contains(&name)
+}
+
+/// The methods that can answer `a < b` and so on: the operator's own one, and the one that
+/// is asked with the operands swapped.
+pub fn order_methods(op: crate::ast::CmpOp) -> Option<(&'static str, &'static str)> {
+    use crate::ast::CmpOp;
+    match op {
+        CmpOp::Lt => Some(("__lt__", "__gt__")),
+        CmpOp::Gt => Some(("__gt__", "__lt__")),
+        CmpOp::LtEq => Some(("__le__", "__ge__")),
+        CmpOp::GtEq => Some(("__ge__", "__le__")),
+        _ => None,
+    }
+}
+
+impl EnumVariantInfo {
+    /// Can this variant be built without already having an enum value?
+    pub fn is_finite(&self) -> bool {
+        fn needs_enum(ty: &Type) -> bool {
+            match ty {
+                Type::Enum(_, _) => true,
+                Type::Tuple(ts) => ts.iter().any(needs_enum),
+                _ => false,
+            }
+        }
+        !self.fields.iter().any(|(_, ty, _)| needs_enum(ty))
+    }
+}
+
 impl Typed {
+    fn methods_of(&self, type_name: &str) -> &[String] {
+        if let Some(c) = self.classes.get(type_name) {
+            &c.methods
+        } else if let Some(e) = self.enums.get(type_name) {
+            &e.methods
+        } else {
+            &[]
+        }
+    }
+
+    pub fn has_method(&self, type_name: &str, method: &str) -> bool {
+        self.methods_of(type_name).iter().any(|m| m == method)
+    }
+
+    /// The comparison methods that a class or enum defines.
+    pub fn compare_methods(&self, type_name: &str) -> HashSet<&'static str> {
+        COMPARE_METHODS
+            .iter()
+            .copied()
+            .filter(|m| self.has_method(type_name, m))
+            .collect()
+    }
+
+    /// `c.add(1)` gives back `c` itself if `add` ends in `return self`: the receiver `c`.
+    pub fn returned_receiver<'e>(&self, expr: &'e Expr) -> Option<&'e Expr> {
+        let ExprKind::Call { callee, .. } = &expr.kind else {
+            return None;
+        };
+        let ExprKind::Attr { value, .. } = &callee.kind else {
+            return None;
+        };
+        match &self.call_info.get(&expr.id)?.kind {
+            CallKind::ClassMethod { class_name, method }
+                if self.returns_self.contains(&format!("{}::{}", class_name, method)) =>
+            {
+                Some(value)
+            }
+            _ => None,
+        }
+    }
+
+    /// The variable that changes when the object `expr` is modified in place.
+    pub fn place_root<'e>(&self, expr: &'e Expr) -> Option<&'e str> {
+        match &expr.kind {
+            ExprKind::Name(n) => Some(n.as_str()),
+            ExprKind::Attr { value, .. } | ExprKind::Index { value, .. } => self.place_root(value),
+            ExprKind::Call { .. } => self.place_root(self.returned_receiver(expr)?),
+            _ => None,
+        }
+    }
+
     pub fn is_subtype(&self, sub: &str, sup: &str) -> bool {
         let mut cur = Some(sub.to_string());
         while let Some(c) = cur {
@@ -201,8 +290,46 @@ impl Typed {
     }
 }
 
+/// Functions, classes and enums need different names.
+fn check_unique_items(program: &Program) -> Result<(), Vec<Diagnostic>> {
+    use crate::ast::TopItem;
+    let mut seen = HashSet::new();
+    let mut diags = Vec::new();
+    for item in &program.items {
+        let (kind, name, span) = match item {
+            TopItem::Func(f) => ("function", &f.name, f.name_span),
+            TopItem::ExternFunc(f) => ("function", &f.name, f.name_span),
+            TopItem::Class(c) => ("class", &c.name, c.span),
+            TopItem::Enum(e) => ("enum", &e.name, e.name_span),
+            _ => continue,
+        };
+        if !seen.insert(name) {
+            let shown = crate::types::unmangle_display(name);
+            let msg = format!("{} `{}` is defined more than once", kind, shown);
+            diags.push(Diagnostic::new(msg, span));
+        }
+    }
+    if diags.is_empty() {
+        Ok(())
+    } else {
+        Err(diags)
+    }
+}
+
 pub fn check(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
+    check_program(program).map_err(|mut diags| {
+        for d in &mut diags {
+            d.message = original_names(&d.message);
+            d.help = d.help.take().map(|h| original_names(&h));
+        }
+        diags
+    })
+}
+
+fn check_program(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
+    check_unique_items(program)?;
     let mut typed = infer::infer_program(program)?;
+    typed.returns_self = calls::find_returns_self(program, &typed);
     modes::analyze_modes(program, &mut typed);
     moves::analyze_moves(program, &mut typed);
     typed.recursive_fns = calls::find_recursive(program, &typed);
@@ -211,27 +338,38 @@ pub fn check(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
     let mut diags = Vec::new();
     calls::check_mutation(program, &typed, &mut diags);
     for item in &program.items {
-        match item {
-            crate::ast::TopItem::Func(f) => {
-                let init: HashSet<String> = f.params.iter().map(|p| p.name.clone()).collect();
-                assign::check_definite_assignment(&f.body, init, &mut diags);
+        let (owner, fns) = match item {
+            crate::ast::TopItem::Func(f) => (None, std::slice::from_ref(f)),
+            crate::ast::TopItem::Class(c) if typed.classes.contains_key(&c.name) => {
+                (Some(&c.name), c.methods.as_slice())
             }
-            crate::ast::TopItem::Class(c) => {
-                if !typed.classes.contains_key(&c.name) {
-                    continue;
-                }
-                for m in &c.methods {
-                    let init: HashSet<String> = m.params.iter().map(|p| p.name.clone()).collect();
-                    assign::check_definite_assignment(&m.body, init, &mut diags);
-                }
+            crate::ast::TopItem::Enum(e) => (Some(&e.name), e.methods.as_slice()),
+            _ => continue,
+        };
+        for f in fns {
+            let init: HashSet<String> = f.params.iter().map(|p| p.name.clone()).collect();
+            let reaches_end = assign::check_definite_assignment(&f.body, init, &mut diags);
+            let key = match owner {
+                Some(o) => format!("{}::{}", o, f.name),
+                None => f.name.clone(),
+            };
+            let Some(sig) = typed.func_sigs.get(&key) else {
+                continue;
+            };
+            let returns_value =
+                !matches!(sig.ret, Type::None | Type::Unknown | Type::Optional(_) | Type::Var(_));
+            if reaches_end && returns_value && !f.name.starts_with("__rat_super_") {
+                diags.push(
+                    Diagnostic::new(
+                        format!("`{}` can reach its end without returning a value", f.name),
+                        f.name_span,
+                    )
+                    .with_help(format!(
+                        "return a value of type `{}` there, or raise an error",
+                        sig.ret.display()
+                    )),
+                );
             }
-            crate::ast::TopItem::Enum(e) => {
-                for m in &e.methods {
-                    let init: HashSet<String> = m.params.iter().map(|p| p.name.clone()).collect();
-                    assign::check_definite_assignment(&m.body, init, &mut diags);
-                }
-            }
-            _ => {}
         }
     }
     let top_stmts: Vec<crate::ast::Stmt> = program

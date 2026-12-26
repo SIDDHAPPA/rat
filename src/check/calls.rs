@@ -2,7 +2,7 @@
 
 use crate::ast::*;
 use crate::check::builtins::is_mutating_builtin_method;
-use crate::check::{CallInfo, CallKind, ParamMode, Typed};
+use crate::check::{is_read_only_method, CallInfo, CallKind, ParamMode, Typed};
 use crate::diagnostics::Diagnostic;
 use crate::types::Type;
 use std::collections::{HashMap, HashSet};
@@ -246,12 +246,33 @@ pub fn check_mutation(program: &Program, typed: &Typed, diags: &mut Vec<Diagnost
         }
         _ => {}
     };
-    for (_, f) in bodies(program, typed) {
+    let fns = bodies(program, typed);
+    for (_, f) in &fns {
         walk_stmts(&f.body, &mut visit);
     }
     for item in &program.items {
         if let TopItem::Stmt(s) = item {
             walk_stmts(std::slice::from_ref(s), &mut visit);
+        }
+    }
+    for (key, f) in &fns {
+        let Some(sig) = typed.func_sigs.get(key).filter(|s| s.is_method) else {
+            continue;
+        };
+        if !is_read_only_method(&f.name) {
+            continue;
+        }
+        let changed = if sig.self_mut {
+            Some("self")
+        } else {
+            let i = sig.param_modes.iter().position(|m| *m == ParamMode::BorrowMut);
+            i.map(|i| sig.params[i].name.as_str())
+        };
+        if let Some(name) = changed {
+            diags.push(
+                Diagnostic::new(format!("`{}` can't modify `{}`", f.name, name), f.name_span)
+                    .with_help(format!("copy it to a new variable, or modify `{}` in another method", name)),
+            );
         }
     }
 }
@@ -260,14 +281,22 @@ pub fn check_mutation(program: &Program, typed: &Typed, diags: &mut Vec<Diagnost
 pub fn find_recursive(program: &Program, typed: &Typed) -> HashSet<String> {
     // Calls through a `Callable` could reach any function used as a value or any lambda body.
     const DYNAMIC: &str = "<callable>";
-    // Printing or formatting an object can call any `__str__`.
+    // Printing, comparing or measuring an object can call any of its special methods.
     const SHOW: &str = "<str>";
 
     fn targets(e: &Expr, typed: &Typed, out: &mut HashSet<String>) {
         if let Some(f) = typed.fn_values.get(&e.id) {
             out.insert(f.clone());
         }
-        if matches!(e.kind, ExprKind::FString(_)) {
+        let is_object = |e: &Expr| {
+            !matches!(
+                typed.node_types.get(&e.id),
+                Some(Type::Int | Type::Float | Type::Bool | Type::Str | Type::None)
+            )
+        };
+        if matches!(e.kind, ExprKind::FString(_))
+            || matches!(&e.kind, ExprKind::Compare { left, .. } if is_object(left))
+        {
             out.insert(SHOW.to_string());
         }
         let Some(cinfo) = typed.call_info.get(&e.id) else {
@@ -297,6 +326,9 @@ pub fn find_recursive(program: &Program, typed: &Typed) -> HashSet<String> {
             }
             CallKind::CallableValue => {
                 out.insert(DYNAMIC.to_string());
+            }
+            CallKind::BuiltinMethod { .. } => {
+                out.insert(SHOW.to_string());
             }
             CallKind::Builtin(_) => {
                 out.insert(DYNAMIC.to_string());
@@ -340,7 +372,7 @@ pub fn find_recursive(program: &Program, typed: &Typed) -> HashSet<String> {
         SHOW.to_string(),
         fns.iter()
             .map(|(k, _)| k.clone())
-            .filter(|k| k.ends_with("::__str__"))
+            .filter(|k| k.rsplit("::").next().is_some_and(is_read_only_method))
             .collect(),
     );
 
@@ -364,4 +396,62 @@ pub fn find_recursive(program: &Program, typed: &Typed) -> HashSet<String> {
         .filter(|k| reaches_itself(k))
         .cloned()
         .collect()
+}
+
+/// Finds the methods that always end in `return self`, in their class and in every subclass.
+pub fn find_returns_self(program: &Program, typed: &Typed) -> HashSet<String> {
+    let fns = bodies(program, typed);
+    let mut found = HashSet::new();
+    for (key, f) in &fns {
+        let mut returns = 0;
+        let mut only_self = typed.func_sigs.get(key).is_some_and(|s| s.is_method && s.has_self);
+        walk_returns(&f.body, &mut |value| {
+            returns += 1;
+            only_self &= matches!(value.map(|e| &e.kind), Some(ExprKind::Name(n)) if n == "self");
+        });
+        if only_self && returns > 0 {
+            found.insert(key.clone());
+        }
+    }
+    let same_in_subclasses = |key: &String| {
+        let Some((class, method)) = key.split_once("::") else {
+            return false;
+        };
+        typed.class_descendants.get(class).into_iter().flatten().all(|d| {
+            let sub = format!("{}::{}", d, method);
+            found.contains(&sub) || !typed.func_sigs.contains_key(&sub)
+        })
+    };
+    found.iter().filter(|k| same_in_subclasses(k)).cloned().collect()
+}
+
+fn walk_returns(stmts: &[Stmt], visit: &mut dyn FnMut(Option<&Expr>)) {
+    for s in stmts {
+        match &s.kind {
+            StmtKind::Return(e) => visit(e.as_ref()),
+            StmtKind::If { branches, else_body } => {
+                for (_, b) in branches {
+                    walk_returns(b, visit);
+                }
+                walk_returns(else_body.as_deref().unwrap_or_default(), visit);
+            }
+            StmtKind::While { body, .. } | StmtKind::For { body, .. } | StmtKind::With { body, .. } => {
+                walk_returns(body, visit)
+            }
+            StmtKind::Try { body, handlers, else_body, finally_body } => {
+                walk_returns(body, visit);
+                for h in handlers {
+                    walk_returns(&h.body, visit);
+                }
+                walk_returns(else_body.as_deref().unwrap_or_default(), visit);
+                walk_returns(finally_body.as_deref().unwrap_or_default(), visit);
+            }
+            StmtKind::Match { arms, .. } => {
+                for a in arms {
+                    walk_returns(&a.body, visit);
+                }
+            }
+            _ => {}
+        }
+    }
 }

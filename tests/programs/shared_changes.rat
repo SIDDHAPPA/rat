@@ -1,0 +1,59 @@
+# A method that returns `self` changes the same object all along the chain.
+class Total:
+    n: int
+
+    def add(self, k: int) -> Total:
+        self.n += k
+        return self
+
+
+def add_twice(t: Total) -> None:
+    t.add(1).add(1)
+
+
+t = Total(0)
+t.add(1).add(2)
+add_twice(t)
+print(t)
+ts = [Total(5)]
+ts[0].add(1).add(1).n += 10
+print(ts)
+
+
+# A function that changes its argument also changes an object of a subclass.
+class Account:
+    balance: int
+
+    def fee(self) -> None:
+        charge(self)
+
+
+class Savings(Account):
+    rate: float
+
+
+def charge(a: Account) -> int:
+    a.balance -= 1
+    return a.balance
+
+
+s = Savings(10, 0.5)
+print(charge(s), s)
+s.fee()
+print(s)
+
+
+# A mutex anywhere can be updated from its own value.
+class Shared:
+    m: Mutex[int]
+
+    def bump(self) -> None:
+        self.m.set(self.m.get() + 1)
+
+
+sh = Shared(Mutex(1))
+sh.bump()
+sh.m.set(sh.m.get() + 1)
+ms = [Mutex(5)]
+ms[0].set(ms[0].get() + 1)
+print(sh.m.get(), ms[0].get())

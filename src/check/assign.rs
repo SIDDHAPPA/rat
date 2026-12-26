@@ -1,57 +1,196 @@
 use crate::ast::*;
 use crate::diagnostics::{Diagnostic, Span};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+
+/// Where a variable got a value that not every path to here gives it.
+type Maybe = HashMap<String, &'static str>;
+type Names = HashSet<String>;
 
 #[derive(Clone)]
 struct Flow {
-    assigned: HashSet<String>,
+    assigned: Names,
     reachable: bool,
 }
 
+impl Flow {
+    /// The state after paths that come together: only what every one of them assigned.
+    fn join(flows: Vec<Flow>, otherwise: Names) -> Flow {
+        let mut live = flows.into_iter().filter(|f| f.reachable);
+        let Some(mut out) = live.next() else {
+            return Flow { assigned: otherwise, reachable: false };
+        };
+        for f in live {
+            out.assigned.retain(|n| f.assigned.contains(n));
+        }
+        out
+    }
+}
+
+/// The states at each `break` and `continue` of the innermost loop.
+#[derive(Default)]
+struct Jumps {
+    breaks: Vec<Flow>,
+    continues: Vec<Flow>,
+}
+
+/// Reports variables that might be read before they are set. Returns whether the end of `body`
+/// can be reached.
 pub fn check_definite_assignment(
     body: &[Stmt],
     initial: HashSet<String>,
     diags: &mut Vec<Diagnostic>,
-) {
-    let mut flow = Flow {
-        assigned: initial,
-        reachable: true,
-    };
-    let mut if_assigned = HashSet::new();
-    for stmt in body {
-        flow = check_stmt(stmt, flow, &mut if_assigned, diags, &mut false);
+) -> bool {
+    let flow = Flow { assigned: initial, reachable: true };
+    check_block(body, flow, &mut Maybe::new(), diags, &mut Jumps::default()).reachable
+}
+
+fn check_block(
+    body: &[Stmt],
+    mut flow: Flow,
+    maybe: &mut Maybe,
+    diags: &mut Vec<Diagnostic>,
+    jumps: &mut Jumps,
+) -> Flow {
+    for s in body {
+        flow = check_stmt(s, flow, maybe, diags, jumps);
     }
+    flow
+}
+
+/// Notes the names assigned somewhere in `stmts` that aren't set in `after`.
+fn note_maybe(stmts: &[Stmt], after: &Names, place: &'static str, maybe: &mut Maybe) {
+    let mut names = Names::new();
+    collect_block_names(stmts, &mut names);
+    note_names(names, after, place, maybe);
+}
+
+fn note_names(names: Names, after: &Names, place: &'static str, maybe: &mut Maybe) {
+    for n in names {
+        if !after.contains(&n) {
+            maybe.entry(n).or_insert(place);
+        }
+    }
+}
+
+/// Every name that `stmts` can assign.
+fn collect_block_names(stmts: &[Stmt], out: &mut Names) {
+    for s in stmts {
+        match &s.kind {
+            StmtKind::Assign { target, .. } => collect_assigned_names(target, out),
+            StmtKind::With { var, body, .. } => {
+                out.extend(var.iter().map(|(n, _, _)| n.clone()));
+                collect_block_names(body, out);
+            }
+            StmtKind::Try { body, handlers, else_body, finally_body } => {
+                collect_block_names(body, out);
+                for h in handlers {
+                    collect_block_names(&h.body, out);
+                }
+                collect_block_names(else_body.as_deref().unwrap_or_default(), out);
+                collect_block_names(finally_body.as_deref().unwrap_or_default(), out);
+            }
+            StmtKind::Match { arms, .. } => {
+                for a in arms {
+                    collect_pattern_binds(&a.pattern, out);
+                    collect_block_names(&a.body, out);
+                }
+            }
+            StmtKind::If { branches, else_body } => {
+                for (_, b) in branches {
+                    collect_block_names(b, out);
+                }
+                collect_block_names(else_body.as_deref().unwrap_or_default(), out);
+            }
+            StmtKind::While { body, .. } => collect_block_names(body, out),
+            StmtKind::For { target, body, .. } => {
+                collect_for_target(target, out);
+                collect_block_names(body, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn collect_for_target(target: &ForTarget, out: &mut Names) {
+    match target {
+        ForTarget::Name(n, _, _) => {
+            out.insert(n.clone());
+        }
+        ForTarget::Tuple(items) => out.extend(items.iter().map(|(n, _, _)| n.clone())),
+    }
+}
+
+/// Does a loop over `iter` certainly run at least once?
+fn is_never_empty(iter: &Expr) -> bool {
+    match &iter.kind {
+        ExprKind::List(xs) | ExprKind::Set(xs) => !xs.is_empty(),
+        ExprKind::Dict(xs) => !xs.is_empty(),
+        ExprKind::Str(s) => !s.is_empty(),
+        ExprKind::Call { callee, args } => {
+            let ExprKind::Name(f) = &callee.kind else {
+                return false;
+            };
+            if matches!(f.as_str(), "enumerate" | "reversed" | "sorted" | "zip") {
+                return !args.is_empty()
+                    && args.iter().filter(|a| a.name.is_none()).all(|a| is_never_empty(&a.value));
+            }
+            let ints: Vec<i64> = args
+                .iter()
+                .filter_map(|a| match a.value.kind {
+                    ExprKind::Int(n) => Some(n),
+                    _ => None,
+                })
+                .collect();
+            match ints[..] {
+                _ if f != "range" || ints.len() != args.len() => false,
+                [stop] => stop > 0,
+                [start, stop] => start < stop,
+                [start, stop, step] => step > 0 && start < stop,
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+fn is_sys_exit(e: &Expr) -> bool {
+    let ExprKind::Call { callee, .. } = &e.kind else {
+        return false;
+    };
+    matches!(&callee.kind, ExprKind::Attr { value, name }
+        if name == "exit" && matches!(&value.kind, ExprKind::Name(m) if m == "sys"))
 }
 
 fn check_stmt(
     stmt: &Stmt,
     mut flow: Flow,
-    if_only: &mut HashSet<String>,
+    maybe: &mut Maybe,
     diags: &mut Vec<Diagnostic>,
-    saw_break: &mut bool,
+    jumps: &mut Jumps,
 ) -> Flow {
     if !flow.reachable {
         return flow;
     }
     match &stmt.kind {
         StmtKind::Assign { target, value, .. } => {
-            check_expr(value, &flow.assigned, if_only, diags);
-            check_target_reads(target, &flow.assigned, if_only, diags);
+            check_expr(value, &flow.assigned, maybe, diags);
+            check_target_reads(target, &flow.assigned, maybe, diags);
             collect_assigned_names(target, &mut flow.assigned);
             flow
         }
         StmtKind::AugAssign { target, value, .. } => {
-            check_expr(value, &flow.assigned, if_only, diags);
-            check_expr(target, &flow.assigned, if_only, diags);
+            check_expr(target, &flow.assigned, maybe, diags);
+            check_expr(value, &flow.assigned, maybe, diags);
             flow
         }
         StmtKind::Expr(e) => {
-            check_expr(e, &flow.assigned, if_only, diags);
+            check_expr(e, &flow.assigned, maybe, diags);
+            flow.reachable = !is_sys_exit(e);
             flow
         }
         StmtKind::Return(opt) => {
             if let Some(e) = opt {
-                check_expr(e, &flow.assigned, if_only, diags);
+                check_expr(e, &flow.assigned, maybe, diags);
             }
             flow.reachable = false;
             flow
@@ -60,7 +199,7 @@ fn check_stmt(
             if let Some(e) = opt {
                 if let ExprKind::Call { args, .. } = &e.kind {
                     for a in args {
-                        check_expr(&a.value, &flow.assigned, if_only, diags);
+                        check_expr(&a.value, &flow.assigned, maybe, diags);
                     }
                 }
             }
@@ -68,234 +207,133 @@ fn check_stmt(
             flow
         }
         StmtKind::Assert { cond, msg } => {
-            check_expr(cond, &flow.assigned, if_only, diags);
+            check_expr(cond, &flow.assigned, maybe, diags);
             if let Some(m) = msg {
-                check_expr(m, &flow.assigned, if_only, diags);
+                check_expr(m, &flow.assigned, maybe, diags);
             }
+            flow.reachable = !matches!(cond.kind, ExprKind::Bool(false));
             flow
         }
         StmtKind::Delete(targets) => {
             for t in targets {
-                check_expr(t, &flow.assigned, if_only, diags);
+                check_expr(t, &flow.assigned, maybe, diags);
             }
             flow
         }
-        StmtKind::With {
-            ctx_expr,
-            var,
-            body,
-        } => {
-            check_expr(ctx_expr, &flow.assigned, if_only, diags);
+        StmtKind::With { ctx_expr, var, body } => {
+            check_expr(ctx_expr, &flow.assigned, maybe, diags);
             if let Some((n, _, _)) = var {
                 flow.assigned.insert(n.clone());
             }
-            for s in body {
-                flow = check_stmt(s, flow, if_only, diags, saw_break);
-            }
-            flow
+            check_block(body, flow, maybe, diags, jumps)
         }
-        StmtKind::Try {
-            body,
-            handlers,
-            else_body,
-            finally_body,
-        } => {
-            let pre = flow.clone();
-            let mut try_flow = pre.clone();
-            for s in body {
-                try_flow = check_stmt(s, try_flow, if_only, diags, saw_break);
-            }
+        StmtKind::Try { body, handlers, else_body, finally_body } => {
+            let pre = flow;
+            let mut done = check_block(body, pre.clone(), maybe, diags, jumps);
+            note_maybe(body, &pre.assigned, "a `try`", maybe);
             if let Some(eb) = else_body {
-                for s in eb {
-                    try_flow = check_stmt(s, try_flow, if_only, diags, saw_break);
-                }
+                done = check_block(eb, done, maybe, diags, jumps);
+                note_maybe(eb, &pre.assigned, "a `try`", maybe);
             }
-            let mut flows = vec![try_flow];
+            let mut flows = vec![done];
             for h in handlers {
                 let mut hf = pre.clone();
                 if let Some((n, _, _)) = &h.name {
                     hf.assigned.insert(n.clone());
                 }
-                for s in &h.body {
-                    hf = check_stmt(s, hf, if_only, diags, saw_break);
-                }
-                flows.push(hf);
+                flows.push(check_block(&h.body, hf, maybe, diags, jumps));
+                note_maybe(&h.body, &pre.assigned, "an `except`", maybe);
             }
-            let live: Vec<&Flow> = flows.iter().filter(|f| f.reachable).collect();
-            let mut after = if live.is_empty() {
-                Flow {
-                    assigned: pre.assigned.clone(),
-                    reachable: false,
-                }
-            } else {
-                let mut inter = live[0].assigned.clone();
-                for lf in &live[1..] {
-                    inter.retain(|x| lf.assigned.contains(x));
-                }
-                Flow {
-                    assigned: inter,
-                    reachable: true,
-                }
-            };
+            let mut after = Flow::join(flows, pre.assigned.clone());
             if let Some(fb) = finally_body {
-                let mut ff = pre.clone();
-                for s in fb {
-                    ff = check_stmt(s, ff, if_only, diags, saw_break);
-                }
-                for n in ff.assigned {
-                    after.assigned.insert(n);
-                }
+                let ff = check_block(fb, pre, maybe, diags, jumps);
+                after.assigned.extend(ff.assigned);
+                after.reachable &= ff.reachable;
             }
             after
         }
         StmtKind::Match { subject, arms } => {
-            check_expr(subject, &flow.assigned, if_only, diags);
-            let pre = flow.clone();
-            let mut arm_flows = Vec::new();
+            check_expr(subject, &flow.assigned, maybe, diags);
+            let mut flows = Vec::new();
             for arm in arms {
-                let mut af = pre.clone();
+                let mut af = flow.clone();
                 collect_pattern_binds(&arm.pattern, &mut af.assigned);
                 if let Some(g) = &arm.guard {
-                    check_expr(g, &af.assigned, if_only, diags);
+                    check_expr(g, &af.assigned, maybe, diags);
                 }
-                for s in &arm.body {
-                    af = check_stmt(s, af, if_only, diags, saw_break);
-                }
-                arm_flows.push(af);
+                flows.push(check_block(&arm.body, af, maybe, diags, jumps));
             }
-            let live: Vec<&Flow> = arm_flows.iter().filter(|f| f.reachable).collect();
-            if live.is_empty() {
-                Flow {
-                    assigned: pre.assigned,
-                    reachable: false,
-                }
-            } else {
-                let mut inter = live[0].assigned.clone();
-                for lf in &live[1..] {
-                    inter.retain(|x| lf.assigned.contains(x));
-                }
-                Flow {
-                    assigned: inter,
-                    reachable: true,
-                }
+            let after = Flow::join(flows, flow.assigned);
+            for arm in arms {
+                let mut names = Names::new();
+                collect_pattern_binds(&arm.pattern, &mut names);
+                collect_block_names(&arm.body, &mut names);
+                note_names(names, &after.assigned, "a `match`", maybe);
             }
+            after
         }
         StmtKind::Break => {
-            *saw_break = true;
+            jumps.breaks.push(flow.clone());
             flow.reachable = false;
             flow
         }
         StmtKind::Continue => {
+            jumps.continues.push(flow.clone());
             flow.reachable = false;
             flow
         }
         StmtKind::Pass => flow,
-        StmtKind::If {
-            branches,
-            else_body,
-        } => {
+        StmtKind::If { branches, else_body } => {
             // Special case: `if __name__ == "__main__":` is always true.
             if branches.len() == 1 && else_body.is_none() && is_name_main_guard(&branches[0].0) {
-                for s in &branches[0].1 {
-                    flow = check_stmt(s, flow, if_only, diags, saw_break);
-                }
-                return flow;
+                return check_block(&branches[0].1, flow, maybe, diags, jumps);
             }
-
-            let mut pre = flow.clone();
-            let mut branch_flows = Vec::new();
-            let mut union_assigned = HashSet::new();
-
+            let mut flows = Vec::new();
             for (cond, b) in branches {
-                check_expr(cond, &pre.assigned, if_only, diags);
-                let mut bf = pre.clone();
-                for s in b {
-                    bf = check_stmt(s, bf, if_only, diags, saw_break);
-                }
-                for n in &bf.assigned {
-                    if !pre.assigned.contains(n) {
-                        union_assigned.insert(n.clone());
-                    }
-                }
-                branch_flows.push(bf);
-                // Subsequent elif/else branches run with pre-state
-                let _ = &mut pre;
+                check_expr(cond, &flow.assigned, maybe, diags);
+                flows.push(check_block(b, flow.clone(), maybe, diags, jumps));
             }
-
-            let else_flow = if let Some(eb) = else_body {
-                let mut ef = pre.clone();
-                for s in eb {
-                    ef = check_stmt(s, ef, if_only, diags, saw_break);
-                }
-                for n in &ef.assigned {
-                    if !pre.assigned.contains(n) {
-                        union_assigned.insert(n.clone());
-                    }
-                }
-                ef
-            } else {
-                pre.clone()
-            };
-            branch_flows.push(else_flow);
-
-            let live: Vec<&Flow> = branch_flows.iter().filter(|f| f.reachable).collect();
-            if live.is_empty() {
-                return Flow {
-                    assigned: flow.assigned,
-                    reachable: false,
-                };
+            let else_body = else_body.as_deref().unwrap_or_default();
+            flows.push(check_block(else_body, flow.clone(), maybe, diags, jumps));
+            let after = Flow::join(flows, flow.assigned);
+            for (_, b) in branches {
+                note_maybe(b, &after.assigned, "an `if`", maybe);
             }
-            let mut inter = live[0].assigned.clone();
-            for lf in &live[1..] {
-                inter.retain(|x| lf.assigned.contains(x));
-            }
-            for n in union_assigned {
-                if !inter.contains(&n) {
-                    if_only.insert(n);
-                }
-            }
-            Flow {
-                assigned: inter,
-                reachable: true,
-            }
+            note_maybe(else_body, &after.assigned, "an `if`", maybe);
+            after
         }
         StmtKind::While { cond, body } => {
-            check_expr(cond, &flow.assigned, if_only, diags);
-            let is_while_true = matches!(cond.kind, ExprKind::Bool(true));
-            let mut body_flow = flow.clone();
-            let mut body_saw_break = false;
-            for s in body {
-                body_flow = check_stmt(s, body_flow, if_only, diags, &mut body_saw_break);
-            }
-            for n in &body_flow.assigned {
-                if !flow.assigned.contains(n) {
-                    if_only.insert(n.clone());
-                }
-            }
-            if is_while_true && !body_saw_break {
-                flow.reachable = false;
-            }
-            flow
+            check_expr(cond, &flow.assigned, maybe, diags);
+            let mut inner = Jumps::default();
+            check_block(body, flow.clone(), maybe, diags, &mut inner);
+            let after = if matches!(cond.kind, ExprKind::Bool(true)) {
+                Flow::join(inner.breaks, flow.assigned)
+            } else {
+                flow
+            };
+            note_maybe(body, &after.assigned, "a loop", maybe);
+            after
         }
         StmtKind::For { target, iter, body } => {
-            check_expr(iter, &flow.assigned, if_only, diags);
-            let mut body_flow = flow.clone();
-            match target {
-                ForTarget::Name(n, _, _) => {
-                    body_flow.assigned.insert(n.clone());
-                }
-                ForTarget::Tuple(items) => {
-                    for (n, _, _) in items {
-                        body_flow.assigned.insert(n.clone());
-                    }
-                }
-            }
-            let mut body_saw_break = false;
-            for s in body {
-                body_flow = check_stmt(s, body_flow, if_only, diags, &mut body_saw_break);
-            }
-            // Loop body doesn't guarantee assignment after loop.
-            flow
+            check_expr(iter, &flow.assigned, maybe, diags);
+            let mut start = flow.clone();
+            collect_for_target(target, &mut start.assigned);
+            let mut inner = Jumps::default();
+            let end = check_block(body, start, maybe, diags, &mut inner);
+            let after = if is_never_empty(iter) {
+                let mut ends = vec![end];
+                ends.extend(inner.breaks);
+                ends.extend(inner.continues);
+                let returns = !ends.iter().any(|f| f.reachable);
+                Flow { reachable: !returns, ..Flow::join(ends, flow.assigned) }
+            } else {
+                flow
+            };
+            let mut names = Names::new();
+            collect_for_target(target, &mut names);
+            note_names(names, &after.assigned, "a loop", maybe);
+            note_maybe(body, &after.assigned, "a loop", maybe);
+            after
         }
     }
 }
@@ -336,18 +374,18 @@ fn collect_assigned_names(target: &Expr, out: &mut HashSet<String>) {
 fn check_target_reads(
     target: &Expr,
     assigned: &HashSet<String>,
-    if_only: &HashSet<String>,
+    maybe: &Maybe,
     diags: &mut Vec<Diagnostic>,
 ) {
     match &target.kind {
-        ExprKind::Attr { value, .. } => check_expr(value, assigned, if_only, diags),
+        ExprKind::Attr { value, .. } => check_expr(value, assigned, maybe, diags),
         ExprKind::Index { value, index } => {
-            check_expr(value, assigned, if_only, diags);
-            check_expr(index, assigned, if_only, diags);
+            check_expr(value, assigned, maybe, diags);
+            check_expr(index, assigned, maybe, diags);
         }
         ExprKind::Tuple(elts) => {
             for e in elts {
-                check_target_reads(e, assigned, if_only, diags);
+                check_target_reads(e, assigned, maybe, diags);
             }
         }
         _ => {}
@@ -357,51 +395,42 @@ fn check_target_reads(
 fn check_expr(
     expr: &Expr,
     assigned: &HashSet<String>,
-    if_only: &HashSet<String>,
+    maybe: &Maybe,
     diags: &mut Vec<Diagnostic>,
 ) {
     match &expr.kind {
         ExprKind::Name(n) => {
-            if !assigned.contains(n) && if_only.contains(n) {
-                diags.push(Diagnostic::new(
-                    format!("`{}` might not be set here (it's only assigned inside an `if`)", n),
-                    expr.span,
-                ));
-            }
+            check_name(n, expr.span, assigned, maybe, diags);
         }
         ExprKind::Unary { expr: inner, .. } | ExprKind::Await(inner) => {
-            check_expr(inner, assigned, if_only, diags)
+            check_expr(inner, assigned, maybe, diags)
         }
         ExprKind::Binary { left, right, .. } => {
-            check_expr(left, assigned, if_only, diags);
-            check_expr(right, assigned, if_only, diags);
+            check_expr(left, assigned, maybe, diags);
+            check_expr(right, assigned, maybe, diags);
         }
         ExprKind::Compare { left, ops } => {
-            check_expr(left, assigned, if_only, diags);
+            check_expr(left, assigned, maybe, diags);
             for (_, r) in ops {
-                check_expr(r, assigned, if_only, diags);
+                check_expr(r, assigned, maybe, diags);
             }
         }
         ExprKind::Call { callee, args } => {
-            // Skip bare callee name if it's a function/builtin/class (not in if_only).
+            // Skip bare callee name if it's a function/builtin/class (not in maybe).
             if let ExprKind::Name(n) = &callee.kind {
-                if if_only.contains(n) && !assigned.contains(n) {
-                    report_maybe_unset(n, callee.span, diags);
-                }
+                check_name(n, callee.span, assigned, maybe, diags);
             } else {
-                check_expr(callee, assigned, if_only, diags);
+                check_expr(callee, assigned, maybe, diags);
             }
             for a in args {
-                check_expr(&a.value, assigned, if_only, diags);
+                check_expr(&a.value, assigned, maybe, diags);
             }
         }
         ExprKind::Attr { value, .. } => {
             if let ExprKind::Name(n) = &value.kind {
-                if if_only.contains(n) && !assigned.contains(n) {
-                    report_maybe_unset(n, value.span, diags);
-                }
+                check_name(n, value.span, assigned, maybe, diags);
             } else {
-                check_expr(value, assigned, if_only, diags);
+                check_expr(value, assigned, maybe, diags);
             }
         }
         ExprKind::Lambda { params, body } => {
@@ -409,11 +438,11 @@ fn check_expr(
             for p in params {
                 inner.insert(p.name.clone());
             }
-            check_expr(body, &inner, if_only, diags);
+            check_expr(body, &inner, maybe, diags);
         }
         ExprKind::Index { value, index } => {
-            check_expr(value, assigned, if_only, diags);
-            check_expr(index, assigned, if_only, diags);
+            check_expr(value, assigned, maybe, diags);
+            check_expr(index, assigned, maybe, diags);
         }
         ExprKind::Slice {
             value,
@@ -421,32 +450,32 @@ fn check_expr(
             stop,
             step,
         } => {
-            check_expr(value, assigned, if_only, diags);
+            check_expr(value, assigned, maybe, diags);
             if let Some(s) = start {
-                check_expr(s, assigned, if_only, diags);
+                check_expr(s, assigned, maybe, diags);
             }
             if let Some(s) = stop {
-                check_expr(s, assigned, if_only, diags);
+                check_expr(s, assigned, maybe, diags);
             }
             if let Some(s) = step {
-                check_expr(s, assigned, if_only, diags);
+                check_expr(s, assigned, maybe, diags);
             }
         }
         ExprKind::List(elts) | ExprKind::Set(elts) | ExprKind::Tuple(elts) => {
             for e in elts {
-                check_expr(e, assigned, if_only, diags);
+                check_expr(e, assigned, maybe, diags);
             }
         }
         ExprKind::Dict(entries) => {
             for (k, v) in entries {
-                check_expr(k, assigned, if_only, diags);
-                check_expr(v, assigned, if_only, diags);
+                check_expr(k, assigned, maybe, diags);
+                check_expr(v, assigned, maybe, diags);
             }
         }
         ExprKind::FString(parts) => {
             for p in parts {
                 if let FStringPart::Expr { expr, .. } = p {
-                    check_expr(expr, assigned, if_only, diags);
+                    check_expr(expr, assigned, maybe, diags);
                 }
             }
         }
@@ -462,7 +491,7 @@ fn check_expr(
             iter,
             cond,
         } => {
-            check_expr(iter, assigned, if_only, diags);
+            check_expr(iter, assigned, maybe, diags);
             let mut inner = assigned.clone();
             match target {
                 ForTarget::Name(n, _, _) => {
@@ -475,9 +504,9 @@ fn check_expr(
                 }
             }
             if let Some(c) = cond {
-                check_expr(c, &inner, if_only, diags);
+                check_expr(c, &inner, maybe, diags);
             }
-            check_expr(elt, &inner, if_only, diags);
+            check_expr(elt, &inner, maybe, diags);
         }
         ExprKind::Int(_)
         | ExprKind::Float(_)
@@ -487,12 +516,23 @@ fn check_expr(
     }
 }
 
-fn report_maybe_unset(name: &str, span: Span, diags: &mut Vec<Diagnostic>) {
-    diags.push(Diagnostic::new(
-        format!(
-            "`{}` might not be set here (it's only assigned inside an `if`)",
-            name
-        ),
-        span,
-    ));
+fn check_name(
+    name: &str,
+    span: Span,
+    assigned: &HashSet<String>,
+    maybe: &Maybe,
+    diags: &mut Vec<Diagnostic>,
+) {
+    if assigned.contains(name) {
+        return;
+    }
+    if let Some(place) = maybe.get(name) {
+        diags.push(
+            Diagnostic::new(
+                format!("`{}` might not be set here (it's only assigned inside {})", name, place),
+                span,
+            )
+            .with_help(format!("give `{}` a value before that", name)),
+        );
+    }
 }

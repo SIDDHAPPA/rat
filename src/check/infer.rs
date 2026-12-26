@@ -37,6 +37,10 @@ struct Checker<'a> {
     cur_ret_ty: Type,
     cur_ret_annotated: bool,
     cur_saw_return_value: bool,
+    /// Item types that `sum` was used on before they were known.
+    pending_numbers: Vec<(NodeId, Type, Span)>,
+    /// Item types that may stay unknown (the list is always empty).
+    pending_defaults: Vec<(NodeId, Type)>,
 }
 
 pub fn infer_program(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
@@ -44,6 +48,7 @@ pub fn infer_program(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
         program,
         store: TypeStore::new(),
         typed: Typed {
+            returns_self: HashSet::new(),
             node_types: HashMap::new(),
             func_sigs: HashMap::new(),
             classes: HashMap::new(),
@@ -88,6 +93,8 @@ pub fn infer_program(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
         cur_ret_ty: Type::None,
         cur_ret_annotated: true,
         cur_saw_return_value: false,
+        pending_numbers: Vec::new(),
+        pending_defaults: Vec::new(),
     };
 
     checker.collect_imports();
@@ -1008,7 +1015,7 @@ impl<'a> Checker<'a> {
                     let mut fields = Vec::new();
                     for (fname, fann, _) in &v.fields {
                         let fty = self.resolve_type_ann(fann);
-                        let is_boxed = matches!(fty, Type::Enum(_, _));
+                        let is_boxed = holds_enum(&fty);
                         fields.push((fname.clone(), fty, is_boxed));
                     }
                     vinfos.push(EnumVariantInfo {
@@ -1016,11 +1023,7 @@ impl<'a> Checker<'a> {
                         fields,
                     });
                 }
-                if !vinfos.is_empty()
-                    && !vinfos
-                        .iter()
-                        .any(|vi| vi.fields.iter().all(|(_, _, boxed)| !boxed))
-                {
+                if !vinfos.is_empty() && !vinfos.iter().any(|v| v.is_finite()) {
                     self.diags.push(Diagnostic::new(
                         format!(
                             "recursive enum `{}` needs at least one non-recursive variant",
@@ -1502,22 +1505,7 @@ impl<'a> Checker<'a> {
             }
         }
 
-        // Check __str__ returns str.
-        if sig.is_method && sig.name == "__str__" {
-            let r = self
-                .typed
-                .func_sigs
-                .get(key)
-                .map(|s| self.store.deep_resolve(&s.ret))
-                .unwrap_or(Type::None);
-            if r != Type::Str && r != Type::Unknown {
-                self.diags.push(Diagnostic::new(
-                    format!("`__str__` must return `str`, not `{}`", r.display()),
-                    fdef.name_span,
-                ));
-            }
-        }
-
+        self.check_special_method(key, fdef.name_span);
         self.finalize_locals(fdef.id);
         self.fn_state.insert(key.to_string(), VisitState::Done);
 
@@ -1538,7 +1526,99 @@ impl<'a> Checker<'a> {
         self.cur_saw_return_value = saved_saw_ret;
     }
 
+    /// Checks the signature of a method that Rat calls by itself, such as `__str__`.
+    fn check_special_method(&mut self, key: &str, span: Span) {
+        let Some(sig) = self.typed.func_sigs.get(key).cloned() else {
+            return;
+        };
+        let (Some(class), true) = (sig.class_name.clone(), sig.is_method) else {
+            return;
+        };
+        let name = sig.name.as_str();
+        if !is_read_only_method(name) {
+            return;
+        }
+        let is_compare = COMPARE_METHODS.contains(&name);
+        let want = match name {
+            "__str__" | "__repr__" => Type::Str,
+            "__len__" => Type::Int,
+            _ => Type::Bool,
+        };
+        let ret = self.store.deep_resolve(&sig.ret);
+        if ret != want && ret != Type::Unknown {
+            self.diags.push(Diagnostic::new(
+                format!("`{}` must return `{}`, not `{}`", name, want.display(), ret.display()),
+                span,
+            ));
+        }
+        if sig.is_async {
+            self.diags.push(Diagnostic::new(format!("`{}` can't be `async`", name), span));
+        }
+        if !is_compare {
+            if !sig.params.is_empty() {
+                self.diags.push(Diagnostic::new(
+                    format!("`{}` takes no arguments besides `self`", name),
+                    span,
+                ));
+            }
+            return;
+        }
+        let own = match sig.params.as_slice() {
+            [p] => match self.store.deep_resolve(&p.ty) {
+                Type::Class(c) => self.typed.is_subtype(&class, &c),
+                Type::GenericClass(c, _) | Type::Enum(c, _) => c == class,
+                Type::Unknown => true,
+                _ => false,
+            },
+            _ => false,
+        };
+        if !own {
+            let shown = crate::types::unmangle_display(&class);
+            self.diags.push(
+                Diagnostic::new(
+                    format!("`{}` must take one other `{}`", name, shown),
+                    span,
+                )
+                .with_help(format!("write `def {}(self, other: {}) -> bool:`", name, shown)),
+            );
+        }
+        if name == "__ne__" && !self.typed.has_method(&class, "__eq__") {
+            self.diags.push(Diagnostic::new("`__ne__` needs `__eq__` as well", span));
+        }
+    }
+
     fn finalize_locals(&mut self, fn_id: NodeId) {
+        let numbers = std::mem::take(&mut self.pending_numbers);
+        for (id, ty, span) in numbers {
+            if id != fn_id {
+                self.pending_numbers.push((id, ty, span));
+                continue;
+            }
+            match self.store.deep_resolve(&ty) {
+                t @ Type::Var(_) => {
+                    let _ = self.store.unify(&t, &Type::Int);
+                }
+                Type::Int | Type::Float | Type::Unknown => {}
+                other => self.diags.push(
+                    Diagnostic::new(
+                        format!("`sum` adds numbers, not `{}` values", other.display()),
+                        span,
+                    )
+                    .with_help("annotate the list where it is created, e.g. `xs: list[int] = []`"),
+                ),
+            }
+        }
+        let defaults = std::mem::take(&mut self.pending_defaults);
+        for (id, ty) in defaults {
+            if id != fn_id {
+                self.pending_defaults.push((id, ty));
+                continue;
+            }
+            let t = self.store.deep_resolve(&ty);
+            if let Type::Var(_) = t {
+                let _ = self.store.unify(&t, &Type::Int);
+            }
+        }
         let mut out = HashMap::new();
         let locals = std::mem::take(&mut self.cur_locals);
         let spans = std::mem::take(&mut self.cur_local_spans);
@@ -1751,6 +1831,9 @@ impl<'a> Checker<'a> {
                                         ));
                                     }
                                     if let Some(a) = args.first() {
+                                        if let Some(kw) = &a.name {
+                                            self.push_no_keyword(n, kw, a.span);
+                                        }
                                         let mt = self.check_expr(&a.value, Some(&Type::Str), false);
                                         let rmt = self.store.deep_resolve(&mt);
                                         if rmt != Type::Str && rmt != Type::Unknown {
@@ -2185,65 +2268,7 @@ impl<'a> Checker<'a> {
                 self.cur_narrowed = base_narrowed;
             }
             StmtKind::For { target, iter, body } => {
-                let iter_ty = self.check_expr(iter, None, false);
-                let ri = self.store.deep_resolve(&iter_ty);
-                let item_ty = match ri.iter_item_type() {
-                    Some(t) => t,
-                    None if ri == Type::Unknown => Type::Unknown,
-                    None => {
-                        self.diags.push(Diagnostic::new(
-                            format!("`{}` is not iterable", ri.display()),
-                            iter.span,
-                        ));
-                        Type::Unknown
-                    }
-                };
-                let mut added_for_vars = Vec::new();
-                match target {
-                    ForTarget::Name(name, id, span) => {
-                        self.typed.node_types.insert(*id, item_ty.clone());
-                        self.bind_var(name, item_ty.clone(), *span, false);
-                        if !item_ty.is_copy() {
-                            self.cur_for_vars.insert(name.clone());
-                            added_for_vars.push(name.clone());
-                        }
-                    }
-                    ForTarget::Tuple(items) => {
-                        let resolved_item = self.store.deep_resolve(&item_ty);
-                        match resolved_item {
-                            Type::Tuple(ts) if ts.len() == items.len() => {
-                                for ((name, id, span), t) in items.iter().zip(ts) {
-                                    self.typed.node_types.insert(*id, t.clone());
-                                    self.bind_var(name, t.clone(), *span, false);
-                                    if !t.is_copy() {
-                                        self.cur_for_vars.insert(name.clone());
-                                        added_for_vars.push(name.clone());
-                                    }
-                                }
-                            }
-                            Type::Unknown => {
-                                for (name, id, span) in items {
-                                    self.typed.node_types.insert(*id, Type::Unknown);
-                                    self.bind_var(name, Type::Unknown, *span, false);
-                                }
-                            }
-                            other => {
-                                self.diags.push(Diagnostic::new(
-                                    format!(
-                                        "can't unpack `{}` into {} variables",
-                                        other.display(),
-                                        items.len()
-                                    ),
-                                    iter.span,
-                                ));
-                                for (name, id, span) in items {
-                                    self.typed.node_types.insert(*id, Type::Unknown);
-                                    self.bind_var(name, Type::Unknown, *span, false);
-                                }
-                            }
-                        }
-                    }
-                }
+                let added_for_vars = self.bind_for_target(target, iter);
                 for s in body {
                     self.check_stmt(s);
                 }
@@ -2252,6 +2277,66 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+    }
+
+    /// Declares the variables of `for target in iter`. Returns the ones that aren't
+    /// plain numbers and that this call added to `cur_for_vars`.
+    fn bind_for_target(&mut self, target: &ForTarget, iter: &Expr) -> Vec<String> {
+        let iter_ty = self.check_expr(iter, None, false);
+        let item_ty = self.iter_item(&iter_ty, iter.span);
+        let vars: Vec<(&String, NodeId, Span, Type)> = match target {
+            ForTarget::Name(name, id, span) => vec![(name, *id, *span, item_ty)],
+            ForTarget::Tuple(items) => {
+                let mut r = self.store.deep_resolve(&item_ty);
+                if let Type::Var(_) = r {
+                    let parts = items.iter().map(|_| self.store.fresh_var()).collect();
+                    let _ = self.store.unify(&r, &Type::Tuple(parts));
+                    r = self.store.deep_resolve(&r);
+                }
+                let types = match r {
+                    Type::Tuple(ts) if ts.len() == items.len() => ts,
+                    Type::Unknown => vec![Type::Unknown; items.len()],
+                    other => {
+                        self.diags.push(Diagnostic::new(
+                            format!(
+                                "can't unpack `{}` into {} variables",
+                                other.display(),
+                                items.len()
+                            ),
+                            iter.span,
+                        ));
+                        vec![Type::Unknown; items.len()]
+                    }
+                };
+                items.iter().zip(types).map(|((n, id, span), t)| (n, *id, *span, t)).collect()
+            }
+        };
+        let mut added = Vec::new();
+        for (name, id, span, ty) in vars {
+            self.typed.node_types.insert(id, ty.clone());
+            self.bind_var(name, ty.clone(), span, false);
+            if !ty.is_copy() && self.cur_for_vars.insert(name.clone()) {
+                added.push(name.clone());
+            }
+        }
+        added
+    }
+
+    /// The type of the items a comprehension makes.
+    fn check_comprehension(
+        &mut self,
+        elt: &Expr,
+        target: &ForTarget,
+        iter: &Expr,
+        cond: Option<&Expr>,
+    ) -> Type {
+        for v in self.bind_for_target(target, iter) {
+            self.cur_for_vars.remove(&v);
+        }
+        if let Some(c) = cond {
+            self.check_condition(c);
+        }
+        self.check_expr(elt, None, false)
     }
 
     fn assign_target(&mut self, target: &Expr, val_ty: Type, span: Span, is_int_lit: bool) {
@@ -2314,7 +2399,7 @@ impl<'a> Checker<'a> {
                         Type::List(elem) => {
                             let it = self.check_expr(index, Some(&Type::Int), false);
                             self.check_assign_compat(&Type::Int, &it, index, None);
-                            let _ = self.store.unify(&elem, &val_ty).map_err(|(a, b)| {
+                            let _ = self.compat(&elem, &val_ty).map_err(|(a, b)| {
                                 self.diags.push(Diagnostic::new(
                                     format!(
                                         "expected `{}`, got `{}`",
@@ -2351,7 +2436,7 @@ impl<'a> Checker<'a> {
                                     index.span,
                                 ));
                             });
-                            let _ = self.store.unify(&v, &val_ty).map_err(|(a, b)| {
+                            let _ = self.compat(&v, &val_ty).map_err(|(a, b)| {
                                 self.diags.push(Diagnostic::new(
                                     format!(
                                         "expected dict value `{}`, got `{}`",
@@ -2384,7 +2469,7 @@ impl<'a> Checker<'a> {
                     let rt = self.store.deep_resolve(&tgt_ty);
                     let rv = self.store.deep_resolve(&val_ty);
                     if rt != Type::Unknown && rv != Type::Unknown && !(rt == Type::Float && rv == Type::Int) {
-                        if let Err((a, b)) = self.store.unify(&tgt_ty, &val_ty) {
+                        if let Err((a, b)) = self.compat(&tgt_ty, &val_ty) {
                             self.diags.push(Diagnostic::new(
                                 format!(
                                     "expected `{}`, got `{}`",
@@ -2500,19 +2585,7 @@ impl<'a> Checker<'a> {
     fn check_condition(&mut self, expr: &Expr) {
         let ty = self.check_expr(expr, None, true);
         let rt = self.store.deep_resolve(&ty);
-        if !matches!(
-            rt,
-            Type::Bool
-                | Type::Int
-                | Type::Float
-                | Type::Str
-                | Type::List(_)
-                | Type::Set(_)
-                | Type::Dict(_, _)
-                | Type::Optional(_)
-                | Type::None
-                | Type::Unknown
-        ) {
+        if !is_condition_type(&rt) {
             self.diags.push(Diagnostic::new(
                 format!("can't use `{}` as a condition", rt.display()),
                 expr.span,
@@ -2716,10 +2789,11 @@ impl<'a> Checker<'a> {
                 for (op, rhs) in ops {
                     let rhs_ty = self.check_expr(rhs, None, false);
                     if !matches!(op, CmpOp::Is | CmpOp::IsNot | CmpOp::In | CmpOp::NotIn) {
-                        // An unannotated lambda parameter takes the type it is compared with.
+                        // An unannotated lambda parameter or an empty list takes the type it is
+                        // compared with.
                         let l = self.store.deep_resolve(&prev_ty);
                         let r = self.store.deep_resolve(&rhs_ty);
-                        if matches!(l, Type::Var(_)) != matches!(r, Type::Var(_)) {
+                        if l.has_unresolved_var() || r.has_unresolved_var() {
                             let _ = self.store.unify(&l, &r);
                         }
                     }
@@ -2780,8 +2854,7 @@ impl<'a> Checker<'a> {
                         CmpOp::Eq | CmpOp::NotEq => {
                             if lp != Type::Unknown
                                 && rr != Type::Unknown
-                                && lp != rr
-                                && !(lp.is_numeric() && rr.is_numeric())
+                                && !self.can_compare(&lp, &rr)
                             {
                                 self.diags.push(Diagnostic::new(
                                     format!(
@@ -2796,8 +2869,7 @@ impl<'a> Checker<'a> {
                         _ => {
                             if lp != Type::Unknown
                                 && rr != Type::Unknown
-                                && lp != rr
-                                && !(lp.is_numeric() && rr.is_numeric())
+                                && !self.can_compare(&lp, &rr)
                             {
                                 self.diags.push(Diagnostic::new(
                                     format!(
@@ -2807,6 +2879,12 @@ impl<'a> Checker<'a> {
                                     ),
                                     rhs.span,
                                 ));
+                            } else if matches!((&lp, &rr), (Type::Class(x), Type::Class(y))
+                                if self.typed.is_subtype(x, y))
+                            {
+                                self.check_order_op(*op, &rr, rhs.span);
+                            } else {
+                                self.check_order_op(*op, &lp, rhs.span);
                             }
                         }
                     }
@@ -2920,7 +2998,7 @@ impl<'a> Checker<'a> {
                 let key_ty = kh.unwrap_or_else(|| self.store.fresh_var());
                 let val_ty = vh.unwrap_or_else(|| self.store.fresh_var());
                 for (k, v) in entries {
-                    let kt = self.check_expr(k, None, false);
+                    let kt = self.check_expr(k, Some(&key_ty), false);
                     let rkt = self.store.deep_resolve(&kt);
                     if rkt != Type::Unknown && !rkt.is_valid_dict_key() {
                         self.diags.push(Diagnostic::new(
@@ -2938,8 +3016,8 @@ impl<'a> Checker<'a> {
                             k.span,
                         ));
                     }
-                    let vt = self.check_expr(v, None, false);
-                    if let Err((a, b)) = self.store.unify(&val_ty, &vt) {
+                    let vt = self.check_expr(v, Some(&val_ty), false);
+                    if let Err((a, b)) = self.compat(&val_ty, &vt) {
                         self.diags.push(Diagnostic::new(
                             format!(
                                 "dict values must match: expected `{}`, got `{}`",
@@ -2991,27 +3069,7 @@ impl<'a> Checker<'a> {
                 iter,
                 cond,
             } => {
-                let iter_ty = self.check_expr(iter, None, false);
-                let ri = self.store.deep_resolve(&iter_ty);
-                let item_ty = ri.iter_item_type().unwrap_or(Type::Unknown);
-                match target {
-                    ForTarget::Name(name, id, span) => {
-                        self.typed.node_types.insert(*id, item_ty.clone());
-                        self.bind_var(name, item_ty, *span, false);
-                    }
-                    ForTarget::Tuple(items) => {
-                        if let Type::Tuple(ts) = self.store.deep_resolve(&item_ty) {
-                            for ((name, id, span), t) in items.iter().zip(ts) {
-                                self.typed.node_types.insert(*id, t.clone());
-                                self.bind_var(name, t, *span, false);
-                            }
-                        }
-                    }
-                }
-                if let Some(c) = cond {
-                    self.check_condition(c);
-                }
-                let et = self.check_expr(elt, None, false);
+                let et = self.check_comprehension(elt, target, iter, cond.as_deref());
                 let re = self.store.deep_resolve(&et);
                 if re != Type::Unknown && !re.is_valid_dict_key() {
                     self.diags.push(Diagnostic::new(
@@ -3030,27 +3088,7 @@ impl<'a> Checker<'a> {
                 iter,
                 cond,
             } => {
-                let iter_ty = self.check_expr(iter, None, false);
-                let ri = self.store.deep_resolve(&iter_ty);
-                let item_ty = ri.iter_item_type().unwrap_or(Type::Unknown);
-                match target {
-                    ForTarget::Name(name, id, span) => {
-                        self.typed.node_types.insert(*id, item_ty.clone());
-                        self.bind_var(name, item_ty, *span, false);
-                    }
-                    ForTarget::Tuple(items) => {
-                        if let Type::Tuple(ts) = self.store.deep_resolve(&item_ty) {
-                            for ((name, id, span), t) in items.iter().zip(ts) {
-                                self.typed.node_types.insert(*id, t.clone());
-                                self.bind_var(name, t, *span, false);
-                            }
-                        }
-                    }
-                }
-                if let Some(c) = cond {
-                    self.check_condition(c);
-                }
-                let et = self.check_expr(elt, None, false);
+                let et = self.check_comprehension(elt, target, iter, cond.as_deref());
                 Type::List(Box::new(et))
             }
             ExprKind::Index { value, index } => {
@@ -3601,6 +3639,42 @@ impl<'a> Checker<'a> {
     }
 
     fn check_call(
+        &mut self,
+        call_id: NodeId,
+        callee: &Expr,
+        args: &[CallArg],
+        span: Span,
+    ) -> Type {
+        let errors_before = self.diags.len();
+        let ty = self.check_call_kind(call_id, callee, args, span);
+        let positional_only = match self.typed.call_info.get(&call_id).map(|c| &c.kind) {
+            Some(CallKind::Builtin(f)) => {
+                matches!(f.as_str(), "map" | "filter" | "gather" | "sleep_ms")
+            }
+            Some(
+                CallKind::IsInstance { .. }
+                | CallKind::MutexNew
+                | CallKind::MutexSet
+                | CallKind::MathFn(_)
+                | CallKind::FileMethod(_)
+                | CallKind::OsFn(_)
+                | CallKind::SysFn(_),
+            ) => true,
+            _ => false,
+        };
+        if positional_only && self.diags.len() == errors_before {
+            let name = match &callee.kind {
+                ExprKind::Name(n) | ExprKind::Attr { name: n, .. } => n.clone(),
+                _ => "this function".to_string(),
+            };
+            if let Some((kw, a)) = args.iter().find_map(|a| Some((a.name.clone()?, a))) {
+                self.push_no_keyword(&name, &kw, a.span);
+            }
+        }
+        ty
+    }
+
+    fn check_call_kind(
         &mut self,
         call_id: NodeId,
         callee: &Expr,
@@ -5523,6 +5597,12 @@ impl<'a> Checker<'a> {
         self.store.deep_resolve(&inst_ret)
     }
 
+    /// Checks an argument that is stored in or looked up in a container of `want` items.
+    fn check_item_arg(&mut self, arg: &CallArg, want: &Type) {
+        let got = self.check_expr(&arg.value, Some(want), false);
+        self.check_assign_compat(want, &got, &arg.value, None);
+    }
+
     fn check_builtin_method_call(
         &mut self,
         call_id: NodeId,
@@ -5531,143 +5611,168 @@ impl<'a> Checker<'a> {
         args: &[CallArg],
         span: Span,
     ) -> Type {
-        for a in args {
-            self.check_expr(&a.value, None, false);
-        }
-        let arg_map = (0..args.len()).map(Some).collect();
-        self.typed.call_info.insert(
-            call_id,
-            CallInfo {
-                kind: CallKind::BuiltinMethod {
-                    method: method.to_string(),
+        let set_info = |this: &mut Self, arg_map: Vec<Option<usize>>| {
+            this.typed.call_info.insert(
+                call_id,
+                CallInfo {
+                    kind: CallKind::BuiltinMethod {
+                        method: method.to_string(),
+                    },
+                    arg_map,
                 },
-                arg_map,
-            },
-        );
+            );
+        };
+        set_info(self, (0..args.len()).map(Some).collect());
+
+        let (kind, known) = match recv_ty {
+            Type::List(_) => ("list", LIST_METHODS),
+            Type::Str => ("str", STR_METHODS),
+            Type::Dict(_, _) => ("dict", DICT_METHODS),
+            _ => ("set", SET_METHODS),
+        };
+        if !known.contains(&method) {
+            for a in args {
+                self.check_expr(&a.value, None, false);
+            }
+            self.diags.push(
+                Diagnostic::new(format!("`{}` has no method `{}`", kind, method), span)
+                    .with_help(format!("supported {} methods: {}", kind, known.join(", "))),
+            );
+            return Type::Unknown;
+        }
+
+        let (params, required): (&[&str], usize) = match (kind, method) {
+            ("list", "append" | "remove" | "extend" | "index") => (&[""], 1),
+            ("list", "insert") => (&["", ""], 2),
+            ("list", "pop") => (&[""], 0),
+            ("list", "sort") => (&["*reverse"], 0),
+            ("str", "join" | "startswith" | "endswith" | "find" | "count") => (&[""], 1),
+            ("str", "replace") => (&["", ""], 2),
+            ("str", "split") => (&["sep"], 0),
+            ("dict", "get") => (&["", ""], 1),
+            ("dict", "pop") => (&[""], 1),
+            (
+                "set",
+                "add" | "remove" | "discard" | "union" | "intersection" | "difference" | "issubset"
+                | "issuperset",
+            ) => (&[""], 1),
+            _ => (&[], 0),
+        };
+        let map = self.match_builtin_args(method, params, required, args, span);
+        let ok = map.is_some();
+        if let Some(map) = map {
+            set_info(self, map);
+        } else {
+            for a in args {
+                self.check_expr(&a.value, None, false);
+            }
+        }
 
         match recv_ty {
             Type::List(elem) => match method {
-                "append" | "remove" => {
-                    if args.len() != 1 {
-                        self.diags.push(Diagnostic::new(
-                            format!("`{}` expects 1 argument, got {}", method, args.len()),
-                            span,
-                        ));
-                    } else {
-                        let at = self.typed.node_types.get(&args[0].value.id).cloned().unwrap_or(Type::Unknown);
-                        let _ = self.store.unify(elem, &at).map_err(|(a, b)| {
-                            self.diags.push(Diagnostic::new(
-                                format!(
-                                    "expected `{}`, got `{}`",
-                                    self.store.deep_resolve(&a).display(),
-                                    self.store.deep_resolve(&b).display()
-                                ),
-                                args[0].span,
-                            ));
-                        });
+                "append" | "remove" | "index" => {
+                    if ok {
+                        self.check_item_arg(&args[0], elem);
                     }
-                    Type::None
+                    if method == "index" {
+                        Type::Int
+                    } else {
+                        Type::None
+                    }
                 }
                 "pop" => {
-                    if args.len() > 1 {
-                        self.diags.push(Diagnostic::new(
-                            "`pop` expects 0 or 1 arguments",
-                            span,
-                        ));
+                    if ok {
+                        self.check_typed_args("`pop` index", args, Type::Int);
                     }
                     self.store.resolve(elem)
                 }
                 "insert" => {
-                    if args.len() != 2 {
-                        self.diags.push(Diagnostic::new(
-                            "`insert` expects 2 arguments (index, item)",
-                            span,
-                        ));
-                    } else {
-                        let at = self.typed.node_types.get(&args[1].value.id).cloned().unwrap_or(Type::Unknown);
-                        let _ = self.store.unify(elem, &at);
+                    if ok {
+                        self.check_typed_args("`insert` index", &args[..1], Type::Int);
+                        self.check_item_arg(&args[1], elem);
                     }
                     Type::None
                 }
                 "extend" => {
-                    if args.len() != 1 {
-                        self.diags.push(Diagnostic::new("`extend` expects 1 argument", span));
-                    } else {
-                        let at = self.typed.node_types.get(&args[0].value.id).cloned().unwrap_or(Type::Unknown);
-                        let _ = self.store.unify(recv_ty, &at);
+                    if ok {
+                        let hint = Type::List(elem.clone());
+                        let at = self.check_expr(&args[0].value, Some(&hint), false);
+                        let span = args[0].value.span;
+                        let item = match self.store.deep_resolve(&at) {
+                            Type::Tuple(ts) => self.tuple_as_items(&ts, span),
+                            t => self.iter_item(&t, span),
+                        };
+                        if let Err((a, b)) = self.store.unify(elem, &item) {
+                            self.diags.push(Diagnostic::new(
+                                format!(
+                                    "expected `{}` items, got `{}`",
+                                    self.store.deep_resolve(&a).display(),
+                                    self.store.deep_resolve(&b).display()
+                                ),
+                                span,
+                            ));
+                        }
                     }
                     Type::None
                 }
-                "reverse" | "sort" | "clear" => {
-                    if !args.is_empty() {
-                        self.diags.push(Diagnostic::new(
-                            format!("`{}` takes no arguments", method),
-                            span,
-                        ));
+                "sort" => {
+                    if ok {
+                        self.check_typed_args("`sort` argument `reverse`", args, Type::Bool);
+                        self.check_orderable("sort", elem, span);
                     }
                     Type::None
                 }
                 "copy" => recv_ty.clone(),
-                "index" => {
-                    if args.len() != 1 {
-                        self.diags.push(Diagnostic::new("`index` expects 1 argument", span));
-                    }
-                    Type::Int
-                }
-                other => {
-                    self.diags.push(
-                        Diagnostic::new(format!("`list` has no method `{}`", other), span)
-                            .with_help(format!("supported list methods: {}", LIST_METHODS.join(", "))),
-                    );
-                    Type::Unknown
-                }
+                _ => Type::None,
             },
-            Type::Str => match method {
-                "upper" | "lower" | "strip" | "lstrip" | "rstrip" => Type::Str,
-                "split" => Type::List(Box::new(Type::Str)),
-                "join" => {
-                    if args.len() != 1 {
-                        self.diags.push(Diagnostic::new("`join` expects 1 argument", span));
+            Type::Str => {
+                if ok && method == "join" {
+                    let at = self.check_expr(&args[0].value, None, false);
+                    let span = args[0].value.span;
+                    let item = match self.store.deep_resolve(&at) {
+                        Type::Tuple(ts) => self.tuple_as_items(&ts, span),
+                        t => self.iter_item(&t, span),
+                    };
+                    if self.store.unify(&Type::Str, &item).is_err() {
+                        let item = self.store.deep_resolve(&item);
+                        self.diags.push(
+                            Diagnostic::new(
+                                format!("`join` needs `str` items, not `{}`", item.display()),
+                                span,
+                            )
+                            .with_help("convert them first, e.g. `[str(x) for x in xs]`"),
+                        );
                     }
-                    Type::Str
+                } else if ok {
+                    self.check_typed_args(&format!("`{}` argument", method), args, Type::Str);
                 }
-                "replace" => {
-                    if args.len() != 2 {
-                        self.diags.push(Diagnostic::new("`replace` expects 2 arguments", span));
-                    }
-                    Type::Str
+                match method {
+                    "split" => Type::List(Box::new(Type::Str)),
+                    "startswith" | "endswith" | "isdigit" => Type::Bool,
+                    "find" | "count" => Type::Int,
+                    _ => Type::Str,
                 }
-                "startswith" | "endswith" | "isdigit" => Type::Bool,
-                "find" | "count" => Type::Int,
-                other => {
-                    self.diags.push(
-                        Diagnostic::new(format!("`str` has no method `{}`", other), span)
-                            .with_help(format!("supported str methods: {}", STR_METHODS.join(", "))),
-                    );
-                    Type::Unknown
-                }
-            },
+            }
             Type::Dict(k, v) => match method {
                 "get" => {
-                    if args.is_empty() || args.len() > 2 {
-                        self.diags.push(Diagnostic::new(
-                            "`get` expects 1 or 2 arguments (key[, default])",
-                            span,
-                        ));
-                        Type::Unknown
-                    } else {
-                        let kt = self.typed.node_types.get(&args[0].value.id).cloned().unwrap_or(Type::Unknown);
-                        let _ = self.store.unify(k, &kt);
-                        if args.len() == 2 {
-                            let dt = self.typed.node_types.get(&args[1].value.id).cloned().unwrap_or(Type::Unknown);
-                            let _ = self.store.unify(v, &dt);
+                    if !ok {
+                        return Type::Unknown;
+                    }
+                    self.check_item_arg(&args[0], k);
+                    let val = self.store.deep_resolve(v);
+                    match args.get(1) {
+                        Some(d) if !matches!(d.value.kind, ExprKind::None) => {
+                            self.check_item_arg(d, v);
                             self.store.resolve(v)
-                        } else {
-                            let inner = self.store.resolve(v);
-                            if matches!(inner, Type::Optional(_)) {
-                                inner
+                        }
+                        _ => {
+                            if let Some(d) = args.get(1) {
+                                self.check_expr(&d.value, None, false);
+                            }
+                            if matches!(val, Type::Optional(_)) {
+                                val
                             } else {
-                                Type::Optional(Box::new(inner))
+                                Type::Optional(Box::new(val))
                             }
                         }
                     }
@@ -5676,73 +5781,261 @@ impl<'a> Checker<'a> {
                 "values" => Type::DictValues(v.clone()),
                 "items" => Type::DictItems(k.clone(), v.clone()),
                 "pop" => {
-                    if args.len() != 1 {
-                        self.diags.push(Diagnostic::new("`pop` expects 1 argument", span));
-                    } else {
-                        let kt = self.typed.node_types.get(&args[0].value.id).cloned().unwrap_or(Type::Unknown);
-                        let _ = self.store.unify(k, &kt);
+                    if ok {
+                        self.check_item_arg(&args[0], k);
                     }
                     self.store.resolve(v)
                 }
-                "clear" => Type::None,
                 "copy" => recv_ty.clone(),
-                other => {
-                    self.diags.push(
-                        Diagnostic::new(format!("`dict` has no method `{}`", other), span)
-                            .with_help(format!("supported dict methods: {}", DICT_METHODS.join(", "))),
-                    );
-                    Type::Unknown
-                }
+                _ => Type::None,
             },
             Type::Set(elem) => match method {
                 "add" | "remove" | "discard" => {
-                    if args.len() != 1 {
-                        self.diags.push(Diagnostic::new(
-                            format!("`{}` expects 1 argument", method),
-                            span,
-                        ));
-                    } else {
-                        let at = self
-                            .typed
-                            .node_types
-                            .get(&args[0].value.id)
-                            .cloned()
-                            .unwrap_or(Type::Unknown);
-                        let _ = self.store.unify(elem, &at);
+                    if ok {
+                        self.check_item_arg(&args[0], elem);
+                        let item = self.store.deep_resolve(elem);
+                        if method == "add"
+                            && !matches!(item, Type::Unknown | Type::Var(_))
+                            && !item.is_valid_dict_key()
+                        {
+                            self.diags.push(Diagnostic::new(
+                                format!(
+                                    "set item must be `int`, `str`, `bool`, or a tuple of keys, not `{}`",
+                                    item.display()
+                                ),
+                                args[0].value.span,
+                            ));
+                        }
                     }
                     Type::None
                 }
                 "pop" => self.store.resolve(elem),
                 "clear" => Type::None,
                 "copy" => recv_ty.clone(),
-                "union" | "intersection" | "difference" => {
-                    if args.len() != 1 {
-                        self.diags.push(Diagnostic::new(
-                            format!("`{}` expects 1 argument", method),
-                            span,
-                        ));
+                _ => {
+                    if ok {
+                        let at = self.check_expr(&args[0].value, Some(recv_ty), false);
+                        let r = self.store.deep_resolve(&at);
+                        let span = args[0].value.span;
+                        if self.store.unify(recv_ty, &r).is_err() {
+                            let mut d = Diagnostic::new(
+                                format!(
+                                    "`{}` needs a `{}`, not `{}`",
+                                    method,
+                                    self.store.deep_resolve(recv_ty).display(),
+                                    r.display()
+                                ),
+                                span,
+                            );
+                            if !matches!(r, Type::Set(_)) && r.iter_item_type().is_some() {
+                                d = d.with_help("wrap it in `set(...)`");
+                            }
+                            self.diags.push(d);
+                        }
                     }
-                    recv_ty.clone()
-                }
-                "issubset" | "issuperset" => {
-                    if args.len() != 1 {
-                        self.diags.push(Diagnostic::new(
-                            format!("`{}` expects 1 argument", method),
-                            span,
-                        ));
+                    if method.starts_with("is") {
+                        Type::Bool
+                    } else {
+                        recv_ty.clone()
                     }
-                    Type::Bool
-                }
-                other => {
-                    self.diags.push(
-                        Diagnostic::new(format!("`set` has no method `{}`", other), span)
-                            .with_help(format!("supported set methods: {}", SET_METHODS.join(", "))),
-                    );
-                    Type::Unknown
                 }
             },
             _ => Type::Unknown,
         }
+    }
+
+    /// Checks arguments that must all be a `want`.
+    fn check_typed_args(&mut self, what: &str, args: &[CallArg], want: Type) {
+        for a in args {
+            let t = self.check_expr(&a.value, Some(&want), false);
+            self.check_arg_type(what, a, &t, want.clone());
+        }
+    }
+
+    /// The type of the items `ty` produces when looped over, or an error if it
+    /// can't be looped over.
+    fn iter_item(&mut self, ty: &Type, span: Span) -> Type {
+        let r = self.store.deep_resolve(ty);
+        if let Some(t) = r.iter_item_type() {
+            return t;
+        }
+        if !matches!(r, Type::Unknown | Type::Var(_)) {
+            let mut d = Diagnostic::new(format!("`{}` is not iterable", r.display()), span);
+            if matches!(r, Type::Tuple(_)) {
+                d = d.with_help("looping over a tuple isn't supported yet; use a list");
+            }
+            self.diags.push(d);
+        }
+        Type::Unknown
+    }
+
+    /// The part of `ty` that has no order (`<`), if any.
+    fn unordered_part(&self, ty: &Type) -> Option<Type> {
+        match ty {
+            Type::List(t) | Type::Optional(t) => self.unordered_part(t),
+            Type::Tuple(ts) => ts.iter().find_map(|t| self.unordered_part(t)),
+            Type::Class(c) | Type::GenericClass(c, _) | Type::Enum(c, _) => {
+                let ops = self.typed.compare_methods(c);
+                let any = ["__lt__", "__gt__", "__le__", "__ge__"]
+                    .iter()
+                    .any(|m| ops.contains(*m));
+                let sortable = ops.contains("__lt__") || ops.contains("__gt__");
+                (any && !sortable).then(|| ty.clone())
+            }
+            Type::Set(_)
+            | Type::Dict(_, _)
+            | Type::Fn(_, _)
+            | Type::File
+            | Type::Mutex(_)
+            | Type::Task(_)
+            | Type::Exception
+            | Type::Range
+            | Type::None => Some(ty.clone()),
+            _ => None,
+        }
+    }
+
+    /// Can `==` compare these types? Not only equal ones: also two numbers, and a class
+    /// with its base class.
+    fn can_compare(&self, a: &Type, b: &Type) -> bool {
+        a == b
+            || a.is_numeric() && b.is_numeric()
+            || matches!((a, b), (Type::Class(x), Type::Class(y))
+                if self.typed.is_subtype(x, y) || self.typed.is_subtype(y, x))
+    }
+
+    /// Checks that two values of type `ty` can be compared with `<`, `<=`, `>` or `>=`.
+    fn check_order_op(&mut self, op: CmpOp, ty: &Type, span: Span) {
+        let Some((own, swapped)) = order_methods(op) else {
+            return;
+        };
+        let missing = match ty {
+            Type::Set(_) => None,
+            Type::Class(c) | Type::GenericClass(c, _) | Type::Enum(c, _) => {
+                let ops = self.typed.compare_methods(c);
+                let any = ops.iter().any(|m| !matches!(*m, "__eq__" | "__ne__"));
+                (any && !ops.contains(own) && !ops.contains(swapped)).then(|| ty.clone())
+            }
+            _ => self.unordered_part(ty),
+        };
+        if let Some(t) = missing {
+            let sym = match op {
+                CmpOp::Lt => "<",
+                CmpOp::LtEq => "<=",
+                CmpOp::Gt => ">",
+                _ => ">=",
+            };
+            let mut d =
+                Diagnostic::new(format!("can't use `{}` on `{}` values", sym, t.display()), span);
+            if let Type::Class(c) | Type::GenericClass(c, _) | Type::Enum(c, _) = &t {
+                d = d.with_help(format!(
+                    "define `{}` in `{}`",
+                    own,
+                    crate::types::unmangle_display(c)
+                ));
+            }
+            self.diags.push(d);
+        }
+    }
+
+    fn check_orderable(&mut self, what: &str, ty: &Type, span: Span) {
+        let r = self.store.deep_resolve(ty);
+        if let Some(t) = self.unordered_part(&r) {
+            let mut d = Diagnostic::new(
+                format!("`{}` can't order `{}` values", what, t.display()),
+                span,
+            );
+            if let Type::Class(c) | Type::GenericClass(c, _) | Type::Enum(c, _) = &t {
+                d = d.with_help(format!("define `__lt__` in `{}`", c));
+            }
+            self.diags.push(d);
+        }
+    }
+
+    fn check_arg_type(&mut self, what: &str, arg: &CallArg, ty: &Type, want: Type) {
+        let r = self.store.deep_resolve(ty);
+        if let Type::Var(_) = r {
+            let _ = self.store.unify(&r, &want);
+            return;
+        }
+        if r != Type::Unknown && r != want {
+            self.diags.push(Diagnostic::new(
+                format!("{} must be `{}`, not `{}`", what, want.display(), r.display()),
+                arg.value.span,
+            ));
+        }
+    }
+
+    /// Matches the arguments of a builtin with its parameters. `params` lists the
+    /// parameter names; an empty name can only be passed by position, and a name
+    /// starting with `*` only by keyword.
+    fn match_builtin_args(
+        &mut self,
+        name: &str,
+        params: &[&str],
+        required: usize,
+        args: &[CallArg],
+        span: Span,
+    ) -> Option<Vec<Option<usize>>> {
+        let mut map: Vec<Option<usize>> = vec![None; params.len()];
+        let positional = params.iter().filter(|p| !p.starts_with('*')).count();
+        let mut ok = true;
+        let mut pos = 0;
+        for (i, a) in args.iter().enumerate() {
+            if let Some(kw) = &a.name {
+                match params
+                    .iter()
+                    .position(|p| !p.is_empty() && p.trim_start_matches('*') == kw)
+                {
+                    Some(p) if map[p].is_none() => map[p] = Some(i),
+                    Some(_) => {
+                        ok = false;
+                        self.diags.push(Diagnostic::new(
+                            format!("`{}` got `{}` more than once", name, kw),
+                            a.span,
+                        ));
+                    }
+                    None => {
+                        ok = false;
+                        self.push_no_keyword(name, kw, a.span);
+                    }
+                }
+            } else {
+                if pos < positional {
+                    map[pos] = Some(i);
+                }
+                pos += 1;
+            }
+        }
+        if ok && (pos > positional || map[..required].iter().any(|m| m.is_none())) {
+            ok = false;
+            let plural = |n: usize| if n == 1 { "argument" } else { "arguments" };
+            let count = if positional == 0 {
+                "no arguments".to_string()
+            } else if required == positional {
+                format!("{} {}", required, plural(required))
+            } else if required + 1 == positional {
+                format!("{} or {} arguments", required, positional)
+            } else {
+                format!("{} to {} arguments", required, positional)
+            };
+            let mut d = Diagnostic::new(format!("`{}` expects {}, got {}", name, count, pos), span);
+            if let Some(kw) = params.iter().find(|p| p.starts_with('*')) {
+                if pos > positional {
+                    let kw = kw.trim_start_matches('*');
+                    d = d.with_help(format!("pass `{}` by name, e.g. `{}=...`", kw, kw));
+                }
+            }
+            self.diags.push(d);
+        }
+        ok.then_some(map)
+    }
+
+    fn push_no_keyword(&mut self, name: &str, kw: &str, span: Span) {
+        self.diags.push(Diagnostic::new(
+            format!("`{}` has no keyword argument `{}`", name, kw),
+            span,
+        ));
     }
 
     fn check_builtin_call(
@@ -5752,184 +6045,402 @@ impl<'a> Checker<'a> {
         args: &[CallArg],
         span: Span,
     ) -> Type {
-        for a in args {
-            self.check_expr(&a.value, None, false);
-        }
-        self.typed.call_info.insert(
-            call_id,
-            CallInfo {
-                kind: CallKind::Builtin(name.to_string()),
-                arg_map: (0..args.len()).map(Some).collect(),
-            },
-        );
-        let arg_ty = |i: usize, this: &Self| {
-            args.get(i)
-                .and_then(|a| this.typed.node_types.get(&a.value.id))
-                .map(|t| this.store.deep_resolve(t))
-                .unwrap_or(Type::Unknown)
+        let tys: Vec<Type> = args
+            .iter()
+            .map(|a| {
+                let t = self.check_expr(&a.value, None, false);
+                self.store.deep_resolve(&t)
+            })
+            .collect();
+        let set_info = |this: &mut Self, arg_map: Vec<Option<usize>>| {
+            this.typed.call_info.insert(
+                call_id,
+                CallInfo {
+                    kind: CallKind::Builtin(name.to_string()),
+                    arg_map,
+                },
+            );
+        };
+        set_info(self, (0..args.len()).map(Some).collect());
+
+        // The result when the arguments are wrong, so that one mistake gives one error.
+        let fallback = match name {
+            "print" => Type::None,
+            "len" | "int" => Type::Int,
+            "range" => Type::Range,
+            "str" | "input" => Type::Str,
+            "float" => Type::Float,
+            "bool" => Type::Bool,
+            "open" => Type::File,
+            _ => Type::Unknown,
         };
 
+        if name == "print" {
+            for (a, t) in args.iter().zip(&tys) {
+                match a.name.as_deref() {
+                    None => {}
+                    Some(kw @ ("sep" | "end")) => {
+                        self.check_arg_type(&format!("`print` argument `{}`", kw), a, t, Type::Str)
+                    }
+                    Some(kw) => self.push_no_keyword(name, kw, a.span),
+                }
+            }
+            return Type::None;
+        }
+        if name == "min" || name == "max" {
+            if let Some(a) = args.iter().find(|a| a.name.is_some()) {
+                self.push_no_keyword(name, a.name.as_deref().unwrap_or(""), a.span);
+                return Type::Unknown;
+            }
+            return self.check_min_max(name, args, &tys, span);
+        }
+
+        let (params, required): (&[&str], usize) = match name {
+            "len" | "abs" | "reversed" => (&[""], 1),
+            "int" | "float" => (&[""], 1),
+            "range" => (&["", "", ""], 1),
+            "str" | "bool" | "input" | "list" | "set" => (&[""], 0),
+            "sum" => (&["", "start"], 1),
+            "sorted" => (&["", "*reverse"], 1),
+            "enumerate" => (&["", "start"], 1),
+            "zip" => (&["", ""], 2),
+            "round" => (&["", "ndigits"], 1),
+            "open" => (&["file", "mode"], 1),
+            _ => return Type::Unknown,
+        };
+        let Some(map) = self.match_builtin_args(name, params, required, args, span) else {
+            return fallback;
+        };
+        let arg = |p: usize| map.get(p).copied().flatten().map(|i| (&args[i], tys[i].clone()));
+        set_info(self, map.clone());
+
+        let bad_type = |this: &mut Self, what: &str, a: &CallArg, t: &Type| {
+            this.diags.push(Diagnostic::new(
+                format!("`{}` needs {}, not `{}`", name, what, t.display()),
+                a.value.span,
+            ));
+        };
+        let first = arg(0);
         match name {
-            "print" => Type::None,
             "len" => {
-                if args.len() != 1 {
-                    self.diags.push(Diagnostic::new("`len` expects 1 argument", span));
+                let (a, t) = first.unwrap();
+                match &t {
+                    Type::Class(c) | Type::GenericClass(c, _) | Type::Enum(c, _) => {
+                        if !self.typed.has_method(c, "__len__") {
+                            self.diags.push(
+                                Diagnostic::new(
+                                    format!("`{}` has no length", t.display()),
+                                    a.value.span,
+                                )
+                                .with_help(format!("define `__len__` in `{}`", c)),
+                            );
+                        }
+                    }
+                    Type::Str | Type::Range | Type::Tuple(_) | Type::Unknown | Type::Var(_) => {}
+                    Type::List(_)
+                    | Type::Set(_)
+                    | Type::Dict(_, _)
+                    | Type::DictKeys(_)
+                    | Type::DictValues(_)
+                    | Type::DictItems(_, _) => {}
+                    _ => {
+                        let mut d = Diagnostic::new(
+                            format!("`{}` has no length", t.display()),
+                            a.value.span,
+                        );
+                        if t.iter_item_type().is_some() {
+                            d = d.with_help("wrap it in `list(...)` first");
+                        }
+                        self.diags.push(d);
+                    }
                 }
                 Type::Int
             }
             "range" => {
-                if args.is_empty() || args.len() > 3 {
-                    self.diags.push(Diagnostic::new(
-                        "`range` expects 1 to 3 arguments",
-                        span,
-                    ));
+                for (a, t) in args.iter().zip(&tys) {
+                    self.check_arg_type("`range` argument", a, t, Type::Int);
                 }
                 Type::Range
             }
             "str" => Type::Str,
-            "int" => {
-                if args.len() != 1 {
-                    self.diags.push(Diagnostic::new("`int` expects 1 argument", span));
+            "input" => Type::Str,
+            "int" | "float" => {
+                let (a, t) = first.unwrap();
+                if !matches!(
+                    t,
+                    Type::Str | Type::Int | Type::Float | Type::Bool | Type::Unknown | Type::Var(_)
+                ) {
+                    bad_type(self, "a string or a number", a, &t);
                 }
-                Type::Int
-            }
-            "float" => {
-                if args.len() != 1 {
-                    self.diags.push(Diagnostic::new("`float` expects 1 argument", span));
-                }
-                Type::Float
+                fallback
             }
             "bool" => {
-                if args.len() != 1 {
-                    self.diags.push(Diagnostic::new("`bool` expects 1 argument", span));
+                if let Some((a, t)) = first {
+                    if !is_condition_type(&t) {
+                        self.diags.push(Diagnostic::new(
+                            format!("can't turn `{}` into a `bool`", t.display()),
+                            a.value.span,
+                        ));
+                    }
                 }
                 Type::Bool
             }
             "abs" => {
-                let t = arg_ty(0, self);
-                if t == Type::Float {
-                    Type::Float
-                } else {
-                    Type::Int
+                let (a, t) = first.unwrap();
+                match t {
+                    Type::Float => Type::Float,
+                    Type::Int | Type::Bool => Type::Int,
+                    Type::Unknown => Type::Unknown,
+                    Type::Var(_) => {
+                        let _ = self.store.unify(&t, &Type::Int);
+                        Type::Int
+                    }
+                    _ => {
+                        bad_type(self, "a number", a, &t);
+                        Type::Unknown
+                    }
                 }
             }
-            "min" | "max" => {
-                if args.len() == 1 {
-                    match arg_ty(0, self) {
-                        Type::List(inner) => *inner,
-                        other => other,
+            "sum" => {
+                let (a, t) = first.unwrap();
+                let item = self.iter_item(&t, a.value.span);
+                let start = arg(1);
+                if let Some((sa, st)) = &start {
+                    if !matches!(st, Type::Int | Type::Float | Type::Bool | Type::Unknown) {
+                        self.diags.push(Diagnostic::new(
+                            format!("`sum` start must be a number, not `{}`", st.display()),
+                            sa.value.span,
+                        ));
                     }
-                } else if args.len() >= 2 {
-                    let mut has_float = false;
-                    for i in 0..args.len() {
-                        if arg_ty(i, self) == Type::Float {
-                            has_float = true;
+                }
+                let float_start = matches!(start, Some((_, Type::Float)));
+                match item {
+                    Type::Float => Type::Float,
+                    Type::Int | Type::Bool if float_start => Type::Float,
+                    Type::Int | Type::Bool => Type::Int,
+                    Type::Unknown => Type::Unknown,
+                    Type::Var(_) => {
+                        self.pending_numbers.push((self.cur_fn_id, item.clone(), a.value.span));
+                        if float_start {
+                            Type::Float
+                        } else {
+                            item
                         }
                     }
-                    if has_float {
-                        Type::Float
-                    } else {
-                        arg_ty(0, self)
+                    other => {
+                        let mut d = Diagnostic::new(
+                            format!("`sum` adds numbers, not `{}` values", other.display()),
+                            a.value.span,
+                        );
+                        if other == Type::Str {
+                            d = d.with_help("use `\"\".join(...)` to join strings");
+                        }
+                        self.diags.push(d);
+                        Type::Unknown
                     }
-                } else {
-                    self.diags.push(Diagnostic::new(
-                        format!("`{}` expects at least 1 argument", name),
-                        span,
-                    ));
-                    Type::Unknown
                 }
             }
-            "sum" => match arg_ty(0, self) {
-                Type::List(inner) | Type::Set(inner) => *inner,
-                _ => Type::Int,
-            },
-            "sorted" => match arg_ty(0, self) {
-                Type::List(inner) | Type::Set(inner) => Type::List(inner),
-                Type::Str => Type::List(Box::new(Type::Str)),
-                Type::Dict(k, _) => Type::List(k),
-                other => Type::List(Box::new(other)),
-            },
-            "reversed" => match arg_ty(0, self) {
-                Type::List(inner) => Type::Reversed(inner),
-                Type::Str => Type::Reversed(Box::new(Type::Str)),
-                Type::Range => Type::Reversed(Box::new(Type::Int)),
-                other => Type::Reversed(Box::new(other)),
-            },
+            "sorted" => {
+                let (a, t) = first.unwrap();
+                let item = self.iter_item(&t, a.value.span);
+                self.check_orderable("sorted", &item, a.value.span);
+                if let Some((ra, rt)) = arg(1) {
+                    self.check_arg_type("`sorted` argument `reverse`", ra, &rt, Type::Bool);
+                }
+                Type::List(Box::new(item))
+            }
+            "reversed" => {
+                let (a, t) = first.unwrap();
+                match t {
+                    Type::Set(_) => {
+                        self.diags.push(
+                            Diagnostic::new(
+                                format!("`{}` has no order to reverse", t.display()),
+                                a.value.span,
+                            )
+                            .with_help("use `sorted(..., reverse=True)`"),
+                        );
+                        Type::Unknown
+                    }
+                    Type::Enumerate(_) | Type::Zip(_, _) | Type::Reversed(_) | Type::File => {
+                        self.diags.push(
+                            Diagnostic::new(
+                                format!("`{}` can't be reversed", t.display()),
+                                a.value.span,
+                            )
+                            .with_help("wrap it in `list(...)` first"),
+                        );
+                        Type::Unknown
+                    }
+                    _ => Type::Reversed(Box::new(self.iter_item(&t, a.value.span))),
+                }
+            }
             "enumerate" => {
-                let t = arg_ty(0, self);
-                Type::Enumerate(Box::new(t.iter_item_type().unwrap_or(Type::Unknown)))
+                let (a, t) = first.unwrap();
+                let item = self.iter_item(&t, a.value.span);
+                if let Some((sa, st)) = arg(1) {
+                    self.check_arg_type("`enumerate` start", sa, &st, Type::Int);
+                }
+                Type::Enumerate(Box::new(item))
             }
             "zip" => {
-                if args.len() != 2 {
-                    self.diags.push(Diagnostic::new("`zip` expects 2 arguments", span));
-                }
-                let a = arg_ty(0, self).iter_item_type().unwrap_or(Type::Unknown);
-                let b = arg_ty(1, self).iter_item_type().unwrap_or(Type::Unknown);
-                Type::Zip(Box::new(a), Box::new(b))
+                let (a, at) = first.unwrap();
+                let (b, bt) = arg(1).unwrap();
+                let x = self.iter_item(&at, a.value.span);
+                let y = self.iter_item(&bt, b.value.span);
+                Type::Zip(Box::new(x), Box::new(y))
             }
-            "input" => Type::Str,
             "list" => {
-                if args.is_empty() {
-                    Type::List(Box::new(self.store.fresh_var()))
-                } else {
-                    let t = arg_ty(0, self);
-                    Type::List(Box::new(t.iter_item_type().unwrap_or(Type::Unknown)))
-                }
+                let item = match first {
+                    Some((a, Type::Tuple(ts))) => self.tuple_as_items(&ts, a.value.span),
+                    Some((a, t)) => self.iter_item(&t, a.value.span),
+                    None => self.store.fresh_var(),
+                };
+                Type::List(Box::new(item))
             }
             "set" => {
-                if args.is_empty() {
-                    Type::Set(Box::new(self.store.fresh_var()))
-                } else {
-                    let t = arg_ty(0, self);
-                    let item = t.iter_item_type().unwrap_or(Type::Unknown);
-                    if item != Type::Unknown && !item.is_valid_dict_key() {
-                        self.diags.push(Diagnostic::new(
-                            format!(
-                                "set item must be `int`, `str`, `bool`, or a tuple of keys, not `{}`",
-                                item.display()
-                            ),
-                            args[0].span,
-                        ));
-                    }
-                    Type::Set(Box::new(item))
+                let Some((a, t)) = first else {
+                    return Type::Set(Box::new(self.store.fresh_var()));
+                };
+                let item = match t {
+                    Type::Tuple(ts) => self.tuple_as_items(&ts, a.value.span),
+                    _ => self.iter_item(&t, a.value.span),
+                };
+                if !matches!(item, Type::Unknown | Type::Var(_)) && !item.is_valid_dict_key() {
+                    self.diags.push(Diagnostic::new(
+                        format!(
+                            "set item must be `int`, `str`, `bool`, or a tuple of keys, not `{}`",
+                            item.display()
+                        ),
+                        args[0].span,
+                    ));
                 }
+                Type::Set(Box::new(item))
             }
             "open" => {
-                if args.is_empty() || args.len() > 2 {
-                    self.diags.push(Diagnostic::new(
-                        "`open` expects 1 or 2 arguments: `open(path, mode=\"r\")`",
-                        span,
-                    ));
-                } else {
-                    let pt = arg_ty(0, self);
-                    if pt != Type::Str && pt != Type::Unknown {
-                        self.diags.push(Diagnostic::new(
-                            format!("`open` path must be `str`, not `{}`", pt.display()),
-                            args[0].span,
-                        ));
-                    }
-                    if args.len() == 2 {
-                        let mt = arg_ty(1, self);
-                        if mt != Type::Str && mt != Type::Unknown {
-                            self.diags.push(Diagnostic::new(
-                                format!("`open` mode must be `str`, not `{}`", mt.display()),
-                                args[1].span,
-                            ));
-                        }
-                    }
+                let (a, t) = first.unwrap();
+                self.check_arg_type("`open` path", a, &t, Type::Str);
+                if let Some((ma, mt)) = arg(1) {
+                    self.check_arg_type("`open` mode", ma, &mt, Type::Str);
                 }
                 Type::File
             }
             "round" => {
-                if args.len() == 2 {
-                    Type::Float
-                } else {
-                    Type::Int
+                let (a, t) = first.unwrap();
+                let digits = arg(1);
+                if let Some((da, dt)) = &digits {
+                    self.check_arg_type("`round` digits", da, dt, Type::Int);
+                }
+                match t {
+                    Type::Float if digits.is_some() => Type::Float,
+                    Type::Float | Type::Int | Type::Bool => Type::Int,
+                    Type::Unknown | Type::Var(_) => Type::Unknown,
+                    _ => {
+                        bad_type(self, "a number", a, &t);
+                        Type::Unknown
+                    }
                 }
             }
             _ => Type::Unknown,
         }
     }
+
+    /// The item type of `list(t)` or `set(t)` for a tuple `t`.
+    fn tuple_as_items(&mut self, ts: &[Type], span: Span) -> Type {
+        let item = self.store.fresh_var();
+        for t in ts {
+            if let Err((a, b)) = self.store.unify(&item, t) {
+                self.diags.push(Diagnostic::new(
+                    format!(
+                        "the items of this tuple have different types: `{}` and `{}`",
+                        self.store.deep_resolve(&a).display(),
+                        self.store.deep_resolve(&b).display()
+                    ),
+                    span,
+                ));
+                return Type::Unknown;
+            }
+        }
+        self.store.deep_resolve(&item)
+    }
+
+    fn check_min_max(&mut self, name: &str, args: &[CallArg], tys: &[Type], span: Span) -> Type {
+        match args {
+            [] => {
+                self.diags.push(Diagnostic::new(
+                    format!("`{}` expects at least 1 argument, got 0", name),
+                    span,
+                ));
+                Type::Unknown
+            }
+            [a] => {
+                let item = match &tys[0] {
+                    t @ (Type::Int | Type::Float | Type::Bool) => {
+                        self.diags.push(
+                            Diagnostic::new(
+                                format!("`{}` is not iterable", t.display()),
+                                a.value.span,
+                            )
+                            .with_help(format!(
+                                "`{}` takes a list, or two or more values",
+                                name
+                            )),
+                        );
+                        return Type::Unknown;
+                    }
+                    t => self.iter_item(t, a.value.span),
+                };
+                self.check_orderable(name, &item, a.value.span);
+                if let Type::Var(_) = item {
+                    // The item type of a list that is always empty doesn't matter.
+                    self.pending_defaults.push((self.cur_fn_id, item.clone()));
+                }
+                item
+            }
+            _ => {
+                let is_num = |t: &Type| matches!(t, Type::Int | Type::Float | Type::Bool);
+                let mut best = tys[0].clone();
+                for (a, t) in args.iter().zip(tys).skip(1) {
+                    let cur = self.store.deep_resolve(&best);
+                    let t = self.store.deep_resolve(t);
+                    if is_num(&cur) && is_num(&t) {
+                        if cur != t {
+                            best = if cur == Type::Float || t == Type::Float {
+                                Type::Float
+                            } else {
+                                Type::Int
+                            };
+                        }
+                    } else if self.store.unify(&cur, &t).is_err() {
+                        self.diags.push(Diagnostic::new(
+                            format!("can't compare `{}` and `{}`", cur.display(), t.display()),
+                            a.value.span,
+                        ));
+                        return Type::Unknown;
+                    }
+                }
+                self.check_orderable(name, &best, args[0].value.span);
+                self.store.deep_resolve(&best)
+            }
+        }
+    }
+}
+
+fn is_condition_type(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::Bool
+            | Type::Int
+            | Type::Float
+            | Type::Str
+            | Type::List(_)
+            | Type::Set(_)
+            | Type::Dict(_, _)
+            | Type::Optional(_)
+            | Type::None
+            | Type::Unknown
+            | Type::Var(_)
+    )
 }
 
 fn collect_direct_class_deps(ty: &Type, out: &mut Vec<String>) {
@@ -6131,6 +6642,16 @@ fn collect_free_vars_expr(e: &Expr, out: &mut HashSet<String>) {
         | ExprKind::Str(_)
         | ExprKind::Bool(_)
         | ExprKind::None => {}
+    }
+}
+
+/// Is an enum stored directly in a value of this type, with no list or dict between?
+fn holds_enum(ty: &Type) -> bool {
+    match ty {
+        Type::Enum(_, _) => true,
+        Type::Optional(t) => holds_enum(t),
+        Type::Tuple(ts) => ts.iter().any(holds_enum),
+        _ => false,
     }
 }
 

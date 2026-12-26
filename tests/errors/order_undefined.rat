@@ -1,0 +1,8 @@
+class V:
+    n: int
+
+    def __lt__(self, other: V) -> bool:
+        return self.n < other.n
+
+
+print(V(1) <= V(2))

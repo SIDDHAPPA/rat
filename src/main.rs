@@ -1,6 +1,7 @@
 use rat_lang::diagnostics::render_with;
 use rat_lang::driver::{compile_project_to_binary, run_binary};
 use rat_lang::{compile_project_ext, compile_test_project_ext, fmt, CompiledProject};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -41,6 +42,19 @@ fn compile_file(path: &str) -> Result<CompiledProject, ExitCode> {
 }
 
 fn main() -> ExitCode {
+    // The compiler follows the program's nesting recursively, so give it plenty of stack.
+    let compiler = std::thread::Builder::new().stack_size(512 * 1024 * 1024).spawn(run_command);
+    match compiler.map(|t| t.join()) {
+        Ok(Ok(code)) => code,
+        Ok(Err(_)) => ExitCode::FAILURE,
+        Err(e) => {
+            eprintln!("error: could not start the compiler: {}", e);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_command() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() {
         eprint!("{}", USAGE);
@@ -92,7 +106,7 @@ fn main() -> ExitCode {
             for p in &paths {
                 if p.is_file() {
                     files.push(p.clone());
-                } else if let Err(e) = collect_rat_files(p, false, &mut files) {
+                } else if let Err(e) = collect_rat_files(p, false, &mut HashSet::new(), &mut files) {
                     eprintln!("error: {}", e);
                     return ExitCode::FAILURE;
                 }
@@ -136,7 +150,7 @@ fn main() -> ExitCode {
             let mut files = Vec::new();
             if target.is_file() {
                 files.push(target);
-            } else if let Err(e) = collect_rat_files(&target, true, &mut files) {
+            } else if let Err(e) = collect_rat_files(&target, true, &mut HashSet::new(), &mut files) {
                 eprintln!("error: {}", e);
                 return ExitCode::FAILURE;
             }
@@ -274,8 +288,15 @@ fn main() -> ExitCode {
 fn collect_rat_files(
     path: &Path,
     tests_only: bool,
+    visited: &mut HashSet<PathBuf>,
     out: &mut Vec<PathBuf>,
 ) -> Result<(), String> {
+    // A link can lead back to a folder we have already been in.
+    if let Ok(real) = path.canonicalize() {
+        if !visited.insert(real) {
+            return Ok(());
+        }
+    }
     let rd =
         fs::read_dir(path).map_err(|e| format!("could not read `{}`: {}", path.display(), e))?;
     for entry in rd.flatten() {
@@ -285,7 +306,7 @@ fn collect_rat_files(
             if matches!(name, "target" | ".git" | "node_modules") {
                 continue;
             }
-            collect_rat_files(&p, tests_only, out)?;
+            collect_rat_files(&p, tests_only, visited, out)?;
         } else if p.extension().and_then(|s| s.to_str()) == Some("rat") {
             if !tests_only {
                 out.push(p);

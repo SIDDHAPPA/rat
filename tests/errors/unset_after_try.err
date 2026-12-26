@@ -1,0 +1,2 @@
+`x` might not be set here (it's only assigned inside a `try`)
+5:7

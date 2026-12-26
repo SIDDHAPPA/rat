@@ -1,0 +1,215 @@
+//! Gives every comprehension variable its own name.
+//!
+//! In `[x * 2 for x in xs]`, `x` exists only inside the brackets and never touches another
+//! `x` in the function. Renaming it here means that no later pass has to know that.
+
+use crate::ast::*;
+
+const MARK: &str = "__rat_comp";
+
+pub fn rename_comprehensions(program: &mut Program) {
+    let mut r = Renamer {
+        next: 0,
+        names: Vec::new(),
+    };
+    for item in &mut program.items {
+        match item {
+            TopItem::Func(f) => r.func(f),
+            TopItem::Class(c) => {
+                for d in c.fields.iter_mut().filter_map(|f| f.default.as_mut()) {
+                    r.expr(d);
+                }
+                c.methods.iter_mut().for_each(|m| r.func(m));
+            }
+            TopItem::Enum(e) => e.methods.iter_mut().for_each(|m| r.func(m)),
+            TopItem::Stmt(s) => r.stmt(s),
+            _ => {}
+        }
+    }
+}
+
+/// Turns the names made here back into what the user wrote.
+pub fn original_names(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find(MARK) {
+        out.push_str(&rest[..i]);
+        rest = rest[i + MARK.len()..].trim_start_matches(|c: char| c.is_ascii_digit());
+    }
+    out.push_str(rest);
+    out
+}
+
+struct Renamer {
+    next: usize,
+    /// (name in the source, new name), innermost last.
+    names: Vec<(String, String)>,
+}
+
+impl Renamer {
+    fn func(&mut self, f: &mut FnDef) {
+        for d in f.params.iter_mut().filter_map(|p| p.default.as_mut()) {
+            self.expr(d);
+        }
+        self.block(&mut f.body);
+    }
+
+    fn block(&mut self, stmts: &mut [Stmt]) {
+        stmts.iter_mut().for_each(|s| self.stmt(s));
+    }
+
+    fn stmt(&mut self, s: &mut Stmt) {
+        match &mut s.kind {
+            StmtKind::Assign { target, value, .. } | StmtKind::AugAssign { target, value, .. } => {
+                self.expr(target);
+                self.expr(value);
+            }
+            StmtKind::Expr(e) => self.expr(e),
+            StmtKind::Return(e) | StmtKind::Raise(e) => e.iter_mut().for_each(|e| self.expr(e)),
+            StmtKind::If {
+                branches,
+                else_body,
+            } => {
+                for (c, b) in branches {
+                    self.expr(c);
+                    self.block(b);
+                }
+                else_body.iter_mut().for_each(|b| self.block(b));
+            }
+            StmtKind::While { cond, body } => {
+                self.expr(cond);
+                self.block(body);
+            }
+            StmtKind::For { iter, body, .. } => {
+                self.expr(iter);
+                self.block(body);
+            }
+            StmtKind::Try {
+                body,
+                handlers,
+                else_body,
+                finally_body,
+            } => {
+                self.block(body);
+                handlers.iter_mut().for_each(|h| self.block(&mut h.body));
+                else_body.iter_mut().for_each(|b| self.block(b));
+                finally_body.iter_mut().for_each(|b| self.block(b));
+            }
+            StmtKind::Match { subject, arms } => {
+                self.expr(subject);
+                for a in arms {
+                    a.guard.iter_mut().for_each(|g| self.expr(g));
+                    self.block(&mut a.body);
+                }
+            }
+            StmtKind::With { ctx_expr, body, .. } => {
+                self.expr(ctx_expr);
+                self.block(body);
+            }
+            StmtKind::Assert { cond, msg } => {
+                self.expr(cond);
+                msg.iter_mut().for_each(|m| self.expr(m));
+            }
+            StmtKind::Delete(targets) => targets.iter_mut().for_each(|t| self.expr(t)),
+            StmtKind::Break | StmtKind::Continue | StmtKind::Pass => {}
+        }
+    }
+
+    fn expr(&mut self, e: &mut Expr) {
+        match &mut e.kind {
+            ExprKind::Name(n) => {
+                if let Some((_, new)) = self.names.iter().rev().find(|(old, _)| old == n) {
+                    *n = new.clone();
+                }
+            }
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Str(_)
+            | ExprKind::Bool(_)
+            | ExprKind::None => {}
+            ExprKind::FString(parts) => {
+                for p in parts {
+                    if let FStringPart::Expr { expr, .. } = p {
+                        self.expr(expr);
+                    }
+                }
+            }
+            ExprKind::Unary { expr, .. }
+            | ExprKind::Await(expr)
+            | ExprKind::Attr { value: expr, .. } => self.expr(expr),
+            ExprKind::Lambda { params, body } => {
+                let depth = self.names.len();
+                for p in params {
+                    self.names.push((p.name.clone(), p.name.clone()));
+                }
+                self.expr(body);
+                self.names.truncate(depth);
+            }
+            ExprKind::Binary { left, right, .. }
+            | ExprKind::Index {
+                value: left,
+                index: right,
+            } => {
+                self.expr(left);
+                self.expr(right);
+            }
+            ExprKind::Compare { left, ops } => {
+                self.expr(left);
+                ops.iter_mut().for_each(|(_, r)| self.expr(r));
+            }
+            ExprKind::Call { callee, args } => {
+                self.expr(callee);
+                args.iter_mut().for_each(|a| self.expr(&mut a.value));
+            }
+            ExprKind::Slice {
+                value,
+                start,
+                stop,
+                step,
+            } => {
+                self.expr(value);
+                for part in [start, stop, step].into_iter().flatten() {
+                    self.expr(part);
+                }
+            }
+            ExprKind::List(es) | ExprKind::Set(es) | ExprKind::Tuple(es) => {
+                es.iter_mut().for_each(|x| self.expr(x));
+            }
+            ExprKind::Dict(entries) => {
+                for (k, v) in entries {
+                    self.expr(k);
+                    self.expr(v);
+                }
+            }
+            ExprKind::ListComp {
+                elt,
+                target,
+                iter,
+                cond,
+            }
+            | ExprKind::SetComp {
+                elt,
+                target,
+                iter,
+                cond,
+            } => {
+                // The first iterable belongs to the scope outside.
+                self.expr(iter);
+                let depth = self.names.len();
+                let id = self.next;
+                self.next += 1;
+                let mut bind = |n: &mut String| {
+                    let new = format!("{}{}{}", n, MARK, id);
+                    self.names.push((std::mem::replace(n, new.clone()), new));
+                };
+                match target {
+                    ForTarget::Name(n, _, _) => bind(n),
+                    ForTarget::Tuple(items) => items.iter_mut().for_each(|(n, _, _)| bind(n)),
+                }
+                cond.iter_mut().for_each(|c| self.expr(c));
+                self.expr(elt);
+                self.names.truncate(depth);
+            }
+        }
+    }
+}

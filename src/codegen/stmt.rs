@@ -1,4 +1,5 @@
 use crate::ast::*;
+use crate::codegen::expr::{literal_index, tuple_position};
 use crate::codegen::{Codegen, FnCtx, Frame};
 use crate::types::{escape_rust_ident, Type};
 
@@ -404,45 +405,18 @@ impl<'a> Codegen<'a> {
             ExprKind::Tuple(elts) => {
                 let tmp = self.fresh_tmp();
                 let rhs = self.emit_expr_val(value, ctx);
+                let got = self.node_type(value);
                 self.line(&format!("let {} = {};", tmp, rhs));
-                for (i, e) in elts.iter().enumerate() {
-                    match &e.kind {
-                        ExprKind::Name(n) => {
-                            let place = self.emit_place_name(n, ctx);
-                            self.line(&format!("{} = {}.{};", place, tmp, i));
-                        }
-                        _ => {
-                            // Evaluate target index/attr using temp assignment.
-                            let lhs = self.emit_mut_place_no_dict_insert(e, ctx);
-                            self.line(&format!("{} = {}.{};", lhs, tmp, i));
-                        }
-                    }
-                }
+                self.emit_unpack(elts, &tmp, &got, ctx);
             }
-            ExprKind::Index { value: base, index } => {
-                let base_ty = self.typed.node_types.get(&base.id).cloned().unwrap_or(Type::Unknown);
+            ExprKind::Index { .. } => {
                 let val_ty = self.typed.node_types.get(&target.id);
                 let rhs_tmp = self.fresh_tmp();
-                let idx_tmp = self.fresh_tmp();
                 let rhs = self.emit_value_coerced(value, val_ty, ctx);
-                let idx = self.emit_expr_val(index, ctx);
                 self.line("{");
                 self.indent += 1;
                 self.line(&format!("let {} = {};", rhs_tmp, rhs));
-                self.line(&format!("let {} = {};", idx_tmp, idx));
-                match base_ty {
-                    Type::Dict(_, _) => {
-                        let base_mut = self.emit_mut_ref(base, ctx);
-                        self.line(&format!("({}).insert({}, {});", base_mut, idx_tmp, rhs_tmp));
-                    }
-                    _ => {
-                        let base_mut = self.emit_mut_ref(base, ctx);
-                        self.line(&format!(
-                            "(*rat_at_mut({}, {})) = {};",
-                            base_mut, idx_tmp, rhs_tmp
-                        ));
-                    }
-                }
+                self.emit_store_item(target, &rhs_tmp, ctx);
                 self.indent -= 1;
                 self.line("}");
             }
@@ -466,6 +440,59 @@ impl<'a> Codegen<'a> {
         }
     }
 
+    /// Emits `target = val` for an indexed target, evaluating its parts left to right.
+    fn emit_store_item(&mut self, target: &Expr, val: &str, ctx: &FnCtx) {
+        let mut temps = Vec::new();
+        let store = match &target.kind {
+            ExprKind::Index { value: base, index }
+                if matches!(self.node_type(base), Type::Dict(_, _)) =>
+            {
+                let map = self.emit_mut_place_with_temps(base, ctx, &mut temps);
+                let key = self.fresh_tmp();
+                temps.push((key.clone(), self.emit_expr_val(index, ctx)));
+                format!("({}).insert({}, {});", map, key, val)
+            }
+            _ => {
+                let place = self.emit_mut_place_with_temps(target, ctx, &mut temps);
+                format!("{} = {};", place, val)
+            }
+        };
+        for (name, v) in temps {
+            self.line(&format!("let {} = {};", name, v));
+        }
+        self.line(&store);
+    }
+
+    /// Assigns the parts of the tuple `tmp` to `targets`, left to right.
+    fn emit_unpack(&mut self, targets: &[Expr], tmp: &str, ty: &Type, ctx: &FnCtx) {
+        for (i, e) in targets.iter().enumerate() {
+            let got = match ty {
+                Type::Tuple(ts) => ts.get(i).cloned().unwrap_or(Type::Unknown),
+                _ => Type::Unknown,
+            };
+            let part = format!("{}.{}", tmp, i);
+            if let ExprKind::Tuple(inner) = &e.kind {
+                self.emit_unpack(inner, &part, &got, ctx);
+                continue;
+            }
+            let want = self.node_type(e);
+            let val = self.coerce(part, &got, &want);
+            match &e.kind {
+                ExprKind::Name(n) => {
+                    let place = self.emit_place_name(n, ctx);
+                    self.line(&format!("{} = {};", place, val));
+                }
+                _ => {
+                    self.line("{");
+                    self.indent += 1;
+                    self.emit_store_item(e, &val, ctx);
+                    self.indent -= 1;
+                    self.line("}");
+                }
+            }
+        }
+    }
+
     fn emit_aug_assign(&mut self, target: &Expr, op: AugOp, value: &Expr, ctx: &FnCtx) {
         let tgt_ty = self
             .typed
@@ -480,59 +507,40 @@ impl<'a> Codegen<'a> {
             .cloned()
             .unwrap_or(Type::Unknown);
 
-        // Special cases: list += list, str += str
-        if op == AugOp::Add && matches!(tgt_ty, Type::List(_)) {
-            let rhs_tmp = self.fresh_tmp();
-            let rhs = self.emit_expr_val(value, ctx);
-            let mut temps = Vec::new();
-            let place = self.emit_mut_place_with_temps(target, ctx, &mut temps);
-            self.line("{");
-            self.indent += 1;
-            self.line(&format!("let {} = {};", rhs_tmp, rhs));
-            for (tname, tval) in temps {
-                self.line(&format!("let {} = {};", tname, tval));
-            }
-            self.line(&format!("({}).extend({});", place, rhs_tmp));
-            self.indent -= 1;
-            self.line("}");
-            return;
-        }
-        if op == AugOp::Add && tgt_ty == Type::Str {
-            let rhs_tmp = self.fresh_tmp();
-            let rhs = self.emit_expr_val(value, ctx);
-            let mut temps = Vec::new();
-            let place = self.emit_mut_place_with_temps(target, ctx, &mut temps);
-            self.line("{");
-            self.indent += 1;
-            self.line(&format!("let {} = {};", rhs_tmp, rhs));
-            for (tname, tval) in temps {
-                self.line(&format!("let {} = {};", tname, tval));
-            }
-            self.line(&format!("({}).push_str(&{});", place, rhs_tmp));
-            self.indent -= 1;
-            self.line("}");
-            return;
-        }
-
-        let rhs_raw = if tgt_ty == Type::Float && val_ty == Type::Int {
-            format!("({} as f64)", self.emit_expr_val(value, ctx))
-        } else {
-            self.emit_expr_val(value, ctx)
-        };
-        let rhs_tmp = self.fresh_tmp();
+        // As in Python: first the target's index, then the value.
         let mut temps = Vec::new();
         let place = self.emit_mut_place_with_temps(target, ctx, &mut temps);
+        let is_list = matches!(tgt_ty, Type::List(_));
+        // `self.n += self.f()` adds to what `self.n` was before the call.
+        let old = (!is_list && !matches!(target.kind, ExprKind::Name(_)) && !self.is_repeatable(value))
+            .then(|| self.fresh_tmp());
+        let rhs = if is_list && !matches!(val_ty, Type::List(_)) {
+            format!("{}.collect::<Vec<_>>()", self.emit_items(value, ctx))
+        } else {
+            self.emit_value_coerced(value, Some(&tgt_ty), ctx)
+        };
+        let rhs_tmp = self.fresh_tmp();
         self.line("{");
         self.indent += 1;
-        self.line(&format!("let {} = {};", rhs_tmp, rhs_raw));
         for (tname, tval) in temps {
             self.line(&format!("let {} = {};", tname, tval));
         }
+        if let Some(old) = &old {
+            self.line(&format!("let {} = ({}).clone();", old, place));
+        }
+        self.line(&format!("let {} = {};", rhs_tmp, rhs));
+        if let Some(old) = &old {
+            self.line(&format!("{} = {};", place, old));
+        }
         match op {
+            AugOp::Add if is_list => self.line(&format!("({}).extend({});", place, rhs_tmp)),
+            AugOp::Add if tgt_ty == Type::Str => {
+                self.line(&format!("({}).push_str(&{});", place, rhs_tmp))
+            }
             AugOp::Add => self.line(&format!("{} += {};", place, rhs_tmp)),
             AugOp::Sub => self.line(&format!("{} -= {};", place, rhs_tmp)),
             AugOp::Mul => self.line(&format!("{} *= {};", place, rhs_tmp)),
-            AugOp::Div => self.line(&format!("{} /= {};", place, rhs_tmp)),
+            AugOp::Div => self.line(&format!("{} = rat_div({}, {});", place, place, rhs_tmp)),
             AugOp::FloorDiv => {
                 if tgt_ty == Type::Float {
                     self.line(&format!("{} = rat_floordiv_f({}, {});", place, place, rhs_tmp));
@@ -550,13 +558,6 @@ impl<'a> Codegen<'a> {
         }
         self.indent -= 1;
         self.line("};");
-    }
-
-    fn emit_mut_place_no_dict_insert(&mut self, expr: &Expr, ctx: &FnCtx) -> String {
-        let mut temps = Vec::new();
-        let s = self.emit_mut_place_with_temps(expr, ctx, &mut temps);
-        assert!(temps.is_empty());
-        s
     }
 
     pub fn emit_mut_place_with_temps(
@@ -596,7 +597,7 @@ impl<'a> Codegen<'a> {
                     && matches!(&vt, Type::Class(cn) if self.typed.dyn_classes.contains(cn));
                 let base = self.emit_mut_place_with_temps(value, ctx, temps);
                 if is_dyn {
-                    format!("(*({}).__rat_get_{}_mut())", base, escape_rust_ident(name))
+                    format!("(*({}).__rat_get_{}_mut())", base, name)
                 } else {
                     format!("{}.{}", base, escape_rust_ident(name))
                 }
@@ -608,14 +609,34 @@ impl<'a> Codegen<'a> {
                     .get(&value.id)
                     .cloned()
                     .unwrap_or(Type::Unknown);
+                let base = self.emit_mut_place_with_temps(value, ctx, temps);
+                if let (Type::Tuple(ts), Some(i)) = (&vt, literal_index(index)) {
+                    return format!("{}.{}", base, tuple_position(i, ts.len()));
+                }
                 let idx_val = self.emit_expr_val(index, ctx);
                 let idx_tmp = self.fresh_tmp();
                 temps.push((idx_tmp.clone(), idx_val));
-                let base = self.emit_mut_place_with_temps(value, ctx, temps);
                 match vt {
                     Type::Dict(_, _) => format!("(*rat_dict_mut(&mut ({}), &{}))", base, idx_tmp),
                     _ => format!("(*rat_at_mut(&mut ({}), {}))", base, idx_tmp),
                 }
+            }
+            ExprKind::Call { callee, args } if self.typed.place_root(expr).is_some() => {
+                // A method that returns `self`: run it, then go on with the object itself.
+                let ExprKind::Attr { value: recv, name } = &callee.kind else {
+                    return self.emit_expr_val(expr, ctx);
+                };
+                let place = self.emit_mut_place_with_temps(recv, ctx, temps);
+                let Some(Type::Class(class)) = self.typed.node_types.get(&recv.id) else {
+                    return self.emit_expr_val(expr, ctx);
+                };
+                let key = format!("{}::{}", class, name);
+                let root = self.typed.place_root(recv);
+                let arg_map = &self.typed.call_info[&expr.id].arg_map;
+                let call =
+                    self.emit_method_on(&format!("&mut {}", place), root, &key, arg_map, args, ctx);
+                temps.push((self.fresh_tmp(), call));
+                place
             }
             _ => self.emit_expr_val(expr, ctx),
         }
@@ -930,7 +951,7 @@ impl<'a> Codegen<'a> {
                     let fi = &ci.fields[fidx];
                     let resolved = crate::types::subst_type_params_pub(&fi.ty, &subst);
                     let fref = if is_dyn_subj {
-                        format!("({}).__rat_get_{}()", val_ref, escape_rust_ident(&fi.name))
+                        format!("({}).__rat_get_{}()", val_ref, fi.name)
                     } else {
                         format!("&(({}).{})", val_ref, escape_rust_ident(&fi.name))
                     };

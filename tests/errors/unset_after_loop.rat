@@ -1,0 +1,4 @@
+xs: list[int] = []
+for x in xs:
+    pass
+print(x)

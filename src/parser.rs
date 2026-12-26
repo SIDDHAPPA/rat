@@ -7,7 +7,16 @@ struct Parser {
     pos: usize,
     next_id: u32,
     file: u32,
+    /// How many expressions, types, patterns or blocks we are inside of.
+    depth: usize,
+    block_depth: usize,
 }
+
+/// Each bracket counts three times: as an expression, a `not` operand and a unary operand.
+const MAX_NESTING: usize = 600;
+const MAX_BLOCKS: usize = 100;
+/// Longest chain of operators or calls in one expression.
+const MAX_EXPR_DEPTH: usize = 1000;
 
 /// `expr as name` in a `with` statement.
 type WithItem = (Expr, Option<(String, NodeId, Span)>);
@@ -21,7 +30,24 @@ impl Parser {
             pos: 0,
             next_id,
             file,
+            depth: 0,
+            block_depth: 0,
         }
+    }
+
+    /// Runs `parse` one level deeper, with an error instead of a crash for absurd nesting.
+    fn nested<T>(
+        &mut self,
+        parse: impl FnOnce(&mut Self) -> Result<T, Diagnostic>,
+    ) -> Result<T, Diagnostic> {
+        if self.depth >= MAX_NESTING {
+            return Err(Diagnostic::new("this is nested too deeply", self.peek().span)
+                .with_help("split it into smaller parts, stored in variables"));
+        }
+        self.depth += 1;
+        let out = parse(self);
+        self.depth -= 1;
+        out
     }
 
     fn fresh_id(&mut self) -> NodeId {
@@ -327,6 +353,7 @@ impl Parser {
             }
         }
         let mut end = self.expect(&TokenKind::RParen, "`)`")?.span;
+        check_unique(params.iter().map(|p| (&p.name, p.span)), "parameter", &format!("`{}`", name))?;
         let ret_ann = if matches!(self.peek_kind(), TokenKind::Arrow) {
             self.advance();
             let r = self.parse_type_ann()?;
@@ -393,6 +420,7 @@ impl Parser {
             }
             self.expect(&TokenKind::RBracket, "`]`")?;
         }
+        check_unique(type_params.iter().map(|t| (&t.name, t.span)), "type parameter", "this list")?;
         Ok(type_params)
     }
 
@@ -441,6 +469,7 @@ impl Parser {
             }
         }
         self.expect(&TokenKind::RParen, "`)`")?;
+        check_unique(params.iter().map(|p| (&p.name, p.span)), "parameter", &format!("`{}`", name))?;
         let ret_ann = if matches!(self.peek_kind(), TokenKind::Arrow) {
             self.advance();
             Some(self.parse_type_ann()?)
@@ -573,6 +602,9 @@ impl Parser {
             self.skip_newlines();
         }
         self.expect(&TokenKind::Dedent, "dedent")?;
+        let owner = format!("class `{}`", name);
+        check_unique(fields.iter().map(|f| (&f.name, f.span)), "field", &owner)?;
+        check_unique(methods.iter().map(|m| (&m.name, m.name_span)), "method", &owner)?;
         Ok(TopItem::Class(ClassDef {
             id: self.fresh_id(),
             name,
@@ -687,6 +719,12 @@ impl Parser {
             self.skip_newlines();
         }
         self.expect(&TokenKind::Dedent, "dedent")?;
+        let owner = format!("enum `{}`", name);
+        check_unique(methods.iter().map(|m| (&m.name, m.name_span)), "method", &owner)?;
+        for v in &variants {
+            let owner = format!("`{}.{}`", name, v.name);
+            check_unique(v.fields.iter().map(|(n, _, span)| (n, *span)), "field", &owner)?;
+        }
         Ok(EnumDef {
             id: self.fresh_id(),
             name,
@@ -699,6 +737,10 @@ impl Parser {
     }
 
     fn parse_type_ann(&mut self) -> Result<TypeAnn, Diagnostic> {
+        self.nested(Self::parse_type_ann_inner)
+    }
+
+    fn parse_type_ann_inner(&mut self) -> Result<TypeAnn, Diagnostic> {
         let first = self.parse_single_type_ann()?;
         if matches!(self.peek_kind(), TokenKind::Pipe) {
             let mut members = vec![first];
@@ -788,13 +830,18 @@ impl Parser {
     fn parse_suite(&mut self) -> Result<Vec<Stmt>, Diagnostic> {
         if matches!(self.peek_kind(), TokenKind::Newline) {
             self.advance();
-            self.expect(&TokenKind::Indent, "indented block")?;
+            let indent = self.expect(&TokenKind::Indent, "indented block")?;
+            if self.block_depth >= MAX_BLOCKS {
+                return Err(Diagnostic::new("too many levels of indentation", indent.span));
+            }
+            self.block_depth += 1;
             let mut stmts = Vec::new();
             self.skip_newlines();
             while !matches!(self.peek_kind(), TokenKind::Dedent | TokenKind::Eof) {
                 stmts.push(self.parse_stmt()?);
                 self.skip_newlines();
             }
+            self.block_depth -= 1;
             self.expect(&TokenKind::Dedent, "dedent")?;
             Ok(stmts)
         } else {
@@ -982,6 +1029,10 @@ impl Parser {
     }
 
     fn parse_pattern(&mut self) -> Result<Pattern, Diagnostic> {
+        self.nested(Self::parse_pattern_inner)
+    }
+
+    fn parse_pattern_inner(&mut self) -> Result<Pattern, Diagnostic> {
         let first = self.parse_closed_pattern()?;
         if matches!(self.peek_kind(), TokenKind::Pipe) {
             let mut alts = vec![first];
@@ -1608,6 +1659,15 @@ impl Parser {
     }
 
     fn parse_expr(&mut self) -> Result<Expr, Diagnostic> {
+        let e = self.nested(Self::parse_expr_inner)?;
+        if self.depth == 0 && is_deeper_than(&e, MAX_EXPR_DEPTH) {
+            return Err(Diagnostic::new("this expression is too long", e.span)
+                .with_help("split it into smaller parts, stored in variables"));
+        }
+        Ok(e)
+    }
+
+    fn parse_expr_inner(&mut self) -> Result<Expr, Diagnostic> {
         if matches!(self.peek_kind(), TokenKind::Lambda) {
             return self.parse_lambda();
         }
@@ -1672,6 +1732,7 @@ impl Parser {
             }
         }
         self.expect(&TokenKind::Colon, "`:`")?;
+        check_unique(params.iter().map(|p| (&p.name, p.span)), "parameter", "this lambda")?;
         let body = self.parse_expr()?;
         let span = tok.span.merge(body.span);
         Ok(Expr {
@@ -1723,6 +1784,10 @@ impl Parser {
     }
 
     fn parse_not(&mut self) -> Result<Expr, Diagnostic> {
+        self.nested(Self::parse_not_inner)
+    }
+
+    fn parse_not_inner(&mut self) -> Result<Expr, Diagnostic> {
         if matches!(self.peek_kind(), TokenKind::Not) {
             let tok = self.advance();
             let expr = self.parse_not()?;
@@ -1890,6 +1955,10 @@ impl Parser {
     }
 
     fn parse_unary(&mut self) -> Result<Expr, Diagnostic> {
+        self.nested(Self::parse_unary_inner)
+    }
+
+    fn parse_unary_inner(&mut self) -> Result<Expr, Diagnostic> {
         if matches!(self.peek_kind(), TokenKind::Await) {
             let tok = self.advance();
             let expr = self.parse_unary()?;
@@ -1967,6 +2036,12 @@ impl Parser {
                         } else {
                             let val = self.parse_expr()?;
                             let span = val.span;
+                            if args.iter().any(|a: &CallArg| a.name.is_some()) {
+                                return Err(Diagnostic::new(
+                                    "positional argument cannot follow keyword argument",
+                                    span,
+                                ));
+                            }
                             args.push(CallArg {
                                 name: None,
                                 value: val,
@@ -2326,6 +2401,35 @@ impl Parser {
 
 pub fn parse(tokens: Vec<Token>) -> Result<Program, Diagnostic> {
     Parser::new(tokens, 0, 0).parse_program()
+}
+
+fn is_deeper_than(e: &Expr, limit: usize) -> bool {
+    let mut todo = vec![(e, 1)];
+    while let Some((e, depth)) = todo.pop() {
+        if depth > limit {
+            return true;
+        }
+        todo.extend(e.children().into_iter().map(|c| (c, depth + 1)));
+    }
+    false
+}
+
+/// Reports the second use of a name that must be unique.
+fn check_unique<'a>(
+    names: impl IntoIterator<Item = (&'a String, Span)>,
+    what: &str,
+    owner: &str,
+) -> Result<(), Diagnostic> {
+    let mut seen = std::collections::HashSet::new();
+    for (name, span) in names {
+        if !seen.insert(name) {
+            return Err(Diagnostic::new(
+                format!("{} `{}` is defined more than once in {}", what, name, owner),
+                span,
+            ));
+        }
+    }
+    Ok(())
 }
 
 pub fn parse_with(tokens: Vec<Token>, file: u32, start_id: u32) -> Result<Program, Diagnostic> {

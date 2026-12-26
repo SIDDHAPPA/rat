@@ -1,0 +1,8 @@
+class A:
+    n: int
+
+    def m(self) -> None:
+        pass
+
+    def m(self) -> None:
+        pass

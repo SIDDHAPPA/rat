@@ -1,0 +1,50 @@
+class Version:
+    n: int
+    tag: str
+
+    def __eq__(self, other: Version) -> bool:
+        return self.n == other.n
+
+    def __lt__(self, other: Version) -> bool:
+        return self.n < other.n
+
+    def __repr__(self) -> str:
+        return "v" + str(self.n)
+
+    def __len__(self) -> int:
+        return self.n
+
+
+a = Version(1, "a")
+b = Version(1, "b")
+c = Version(2, "c")
+print(a == b, a != b, a in [b], a < c, a > c, len(c))
+print(sorted([c, a]), max([a, c]), [c, a].index(b), a, {"k": c})
+
+
+class Animal:
+    legs: int
+
+    def __eq__(self, other: Animal) -> bool:
+        return self.legs == other.legs
+
+    def like(self, other: Animal) -> bool:
+        return self == other
+
+
+class Dog(Animal):
+    name: str
+
+
+print(Dog(4, "x") == Dog(4, "y"), Dog(4, "x") == Animal(4), Dog(4, "x").like(Animal(3)))
+
+
+class Color(Enum):
+    Named(name: str)
+    Clear
+
+    def __repr__(self) -> str:
+        return "color"
+
+
+print([Color.Named("red"), Color.Clear])

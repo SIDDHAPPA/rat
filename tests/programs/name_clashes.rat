@@ -1,0 +1,62 @@
+# Names that also mean something in Rust or in Rat's runtime.
+def rat_raise(x: int) -> int:
+    return x
+
+
+def u_rat_raise(x: int) -> int:
+    return x + 1
+
+
+class HashMap:
+    clone: int
+
+    def eq(self) -> int:
+        return self.clone
+
+
+class Base:
+    type: int
+
+
+class BaseDyn(Base):
+    fn: int
+
+
+rat_print = 3
+Some = 4
+h = HashMap(5)
+g = h
+g.clone += 1
+print(rat_raise(1), u_rat_raise(1), rat_print, Some, h, g.eq())
+b: Base = BaseDyn(1, 2)
+b.type = 7
+print(b, b.type, 7 // 2)
+
+
+class Tree(Enum):
+    Leaf(n: int)
+    Node(left: Tree | None, right: Tree | None)
+    Pair(both: tuple[int, Tree])
+
+
+def total(t: Tree) -> int:
+    match t:
+        case Tree.Leaf(n):
+            return n
+        case Tree.Node(left, right):
+            out = 0
+            if left is not None:
+                out += total(left)
+            if right is not None:
+                out += total(right)
+            return out
+        case Tree.Pair(both):
+            return both[0] + total(both[1])
+
+
+print(total(Tree.Node(Tree.Leaf(1), Tree.Pair((2, Tree.Node(None, Tree.Leaf(5)))))))
+
+for _ in range(2):
+    print("again")
+first, _ = 1, 2
+print(first)

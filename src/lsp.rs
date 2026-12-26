@@ -1,3 +1,4 @@
+use crate::scope::original_names;
 use crate::ast::*;
 use crate::check::{self, Typed};
 use crate::diagnostics::{Diagnostic, SourceMap, Span};
@@ -804,7 +805,13 @@ impl Enclosing<'_> {
             .into_iter()
             .find(|(n, _)| n == name)
             .map(|(_, ty)| ty)
-            .or_else(|| typed.locals.get(&fid)?.get(name).cloned())
+            .or_else(|| {
+                let locals = typed.locals.get(&fid)?;
+                let comp_var = || {
+                    locals.iter().find(|(n, _)| original_names(n) == name).map(|(_, ty)| ty)
+                };
+                locals.get(name).or_else(comp_var).cloned()
+            })
     }
 
     fn params(&self, typed: &Typed) -> Vec<(String, crate::types::Type)> {
@@ -1408,6 +1415,7 @@ fn handle_completion(doc: &DocState, uri: &str, line0: usize, col0: usize) -> Js
             let fid = enc.func.map(|f| f.id).unwrap_or(crate::check::TOPLEVEL_ID);
             if let Some(locals) = typed.locals.get(&fid) {
                 for (name, ty) in locals {
+                    let name = &original_names(name);
                     if name.starts_with(&partial) && seen.insert(name.clone()) {
                         items.push(completion_item(name, 6.0, Some(&ty.display())));
                     }

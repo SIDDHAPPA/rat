@@ -1,0 +1,9 @@
+# The program waits for threads that nobody joined.
+def worker(n: int) -> None:
+    total = 0
+    for i in range(1000):
+        total += i * n
+    print("worker", total)
+
+
+t = spawn(worker, 1)

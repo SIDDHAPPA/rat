@@ -574,21 +574,30 @@ impl<'a> Lexer<'a> {
             '\'' => out.push('\''),
             '"' => out.push('"'),
             '0' => out.push('\0'),
-            'x' => {
-                let mut hex = String::new();
-                for _ in 0..2 {
-                    match self.advance_char() {
-                        Some(h) if h.is_ascii_hexdigit() => hex.push(h),
-                        _ => {
-                            return Err(Diagnostic::new(
-                                "invalid \\x escape sequence",
-                                self.span_from(err_span.start, err_span.line, err_span.col),
-                            ));
-                        }
-                    }
+            'x' | 'u' | 'U' => {
+                let digits = match ch {
+                    'x' => 2,
+                    'u' => 4,
+                    _ => 8,
+                };
+                let mut code = 0u32;
+                for _ in 0..digits {
+                    let Some(d) = self.peek().and_then(|b| (b as char).to_digit(16)) else {
+                        return Err(Diagnostic::new(
+                            format!("`\\{}` needs {} hex digits after it", ch, digits),
+                            self.span_from(err_span.start, err_span.line, err_span.col),
+                        ));
+                    };
+                    self.advance_char();
+                    code = code << 4 | d;
                 }
-                let byte = u8::from_str_radix(&hex, 16).unwrap();
-                out.push(byte as char);
+                let Some(c) = char::from_u32(code) else {
+                    return Err(Diagnostic::new(
+                        format!("`\\{}{:0w$x}` is not a character", ch, code, w = digits),
+                        self.span_from(err_span.start, err_span.line, err_span.col),
+                    ));
+                };
+                out.push(c);
             }
             '\n' => {
                 // line continuation inside string
@@ -728,7 +737,7 @@ impl<'a> Lexer<'a> {
                             self.advance_char();
                         }
                         b'}' => {
-                            depth -= 1;
+                            depth = depth.saturating_sub(1);
                             if depth == 0 {
                                 break;
                             }
@@ -985,7 +994,11 @@ impl<'a> Lexer<'a> {
 }
 
 pub fn lex(src: &str) -> Result<Vec<Token>, Diagnostic> {
-    Lexer::new(src, 0, 1, 1).lex_all()
+    // Some editors start a file with a byte order mark.
+    match src.strip_prefix('\u{feff}') {
+        Some(rest) => Lexer::new(rest, '\u{feff}'.len_utf8(), 1, 1).lex_all(),
+        None => Lexer::new(src, 0, 1, 1).lex_all(),
+    }
 }
 
 pub fn set_file(tokens: &mut [Token], file: u32) {

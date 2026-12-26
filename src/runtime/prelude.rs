@@ -124,8 +124,21 @@ fn rat_unmangle(s: &str) -> String {
     }
 }
 
+/// The kind of the exception behind `sys.exit()`. Only a bare `except:` catches it.
+const RAT_SYS_EXIT: &str = "sys.exit";
+
 fn rat_report_uncaught(payload: RatPayload) -> ! {
     let exc = rat_exc_from_payload(payload);
+    if exc.kind == RAT_SYS_EXIT {
+        rat_finish_threads();
+        std::process::exit(exc.msg.parse::<i64>().map_or(0, |c| (c & 0xff) as i32));
+    }
+    rat_print_error(&exc);
+    rat_finish_threads();
+    std::process::exit(1);
+}
+
+fn rat_print_error(exc: &RatException) {
     let kind = rat_unmangle(&exc.kind);
     if exc.msg.is_empty() {
         eprintln!("RatError: {}", kind);
@@ -135,7 +148,6 @@ fn rat_report_uncaught(payload: RatPayload) -> ! {
     if !exc.file.is_empty() && exc.line > 0 {
         eprintln!("  --> {}:{}", exc.file, exc.line);
     }
-    std::process::exit(1);
 }
 
 fn rat_div(a: f64, b: f64) -> f64 {
@@ -221,18 +233,133 @@ fn rat_recursion_error() -> ! {
     rat_raise("RecursionError", "maximum recursion depth exceeded".to_string());
 }
 
+/// The number of running threads that `spawn` started.
+static RAT_THREADS: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
+static RAT_THREAD_DONE: std::sync::Condvar = std::sync::Condvar::new();
+
+fn rat_lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Waits for threads that nobody joined, as Python does when a program ends.
+fn rat_finish_threads() {
+    let mut running = rat_lock(&RAT_THREADS);
+    while *running > 0 {
+        running = RAT_THREAD_DONE.wait(running).unwrap_or_else(|e| e.into_inner());
+    }
+}
+
+struct RatThreadRunning;
+
+impl RatThreadRunning {
+    fn new() -> Self {
+        *rat_lock(&RAT_THREADS) += 1;
+        Self
+    }
+}
+
+impl Drop for RatThreadRunning {
+    fn drop(&mut self) {
+        *rat_lock(&RAT_THREADS) -= 1;
+        RAT_THREAD_DONE.notify_all();
+    }
+}
+
+/// What a thread and its task know about each other, so that an error is printed when
+/// nobody is left to join the thread.
+#[derive(Default)]
+struct RatThreadLink {
+    abandoned: bool,
+    error: Option<RatException>,
+}
+
+type RatJoinHandle<R> = std::thread::JoinHandle<Result<R, RatPayload>>;
+
+struct RatThread<R> {
+    handle: Option<RatJoinHandle<R>>,
+    link: std::sync::Arc<std::sync::Mutex<RatThreadLink>>,
+}
+
+impl<R> RatThread<R> {
+    fn join(mut self) -> R {
+        let result = match self.handle.take() {
+            Some(h) => h.join(),
+            None => rat_raise("RuntimeError", "task already awaited".to_string()),
+        };
+        rat_lock(&self.link).error = None;
+        match result {
+            Ok(Ok(v)) => v,
+            Ok(Err(p)) | Err(p) => std::panic::resume_unwind(p),
+        }
+    }
+}
+
+impl<R> Drop for RatThread<R> {
+    fn drop(&mut self) {
+        let mut link = rat_lock(&self.link);
+        link.abandoned = true;
+        if let Some(exc) = link.error.take() {
+            rat_print_error(&exc);
+        }
+    }
+}
+
 fn rat_spawn_thread<R: Send + 'static>(
     f: impl FnOnce() -> Result<R, RatPayload> + Send + 'static,
 ) -> RatTask<R> {
+    let running = RatThreadRunning::new();
+    let link = std::sync::Arc::new(std::sync::Mutex::new(RatThreadLink::default()));
+    let link2 = std::sync::Arc::clone(&link);
     let started = std::thread::Builder::new()
         .stack_size(RAT_THREAD_STACK)
         .spawn(move || {
+            let _running = running;
             rat_stack_init();
-            f()
+            match f() {
+                Ok(v) => Ok(v),
+                Err(p) => {
+                    let exc = rat_exc_from_payload(p);
+                    if exc.kind != RAT_SYS_EXIT {
+                        let mut link = rat_lock(&link2);
+                        if link.abandoned {
+                            rat_print_error(&exc);
+                        } else {
+                            link.error = Some(exc.clone());
+                        }
+                    }
+                    Err(std::boxed::Box::new(exc) as RatPayload)
+                }
+            }
         });
     match started {
-        Ok(jh) => RatTask::from_thread(jh),
+        Ok(jh) => RatTask::from_thread(RatThread {
+            handle: Some(jh),
+            link,
+        }),
         Err(e) => rat_raise("RuntimeError", format!("could not start thread: {}", e)),
+    }
+}
+
+/// Prints like Python's `print`. Ends the program quietly if nobody reads the output
+/// any more, as in `rat run x.rat | head`.
+fn rat_print(parts: &[String], sep: &str, end: &str) {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    let mut write = || -> std::io::Result<()> {
+        for (i, p) in parts.iter().enumerate() {
+            if i > 0 {
+                out.write_all(sep.as_bytes())?;
+            }
+            out.write_all(p.as_bytes())?;
+        }
+        out.write_all(end.as_bytes())
+    };
+    if let Err(e) = write() {
+        drop(out);
+        if e.kind() == std::io::ErrorKind::BrokenPipe {
+            std::process::exit(1);
+        }
+        rat_raise("OSError", format!("can't write output: {}", e));
     }
 }
 
@@ -259,15 +386,21 @@ impl RatShow for f64 {
             } else {
                 "inf".to_string()
             }
-        } else if self.fract() == 0.0 && self.abs() < 1e16 {
-            let v = if *self == 0.0 && self.is_sign_negative() {
-                return "-0.0".to_string();
-            } else {
-                *self as i64
-            };
-            format!("{}.0", v)
+        } else if *self != 0.0 && !(1e-4..1e16).contains(&self.abs()) {
+            // Like Python: `1e+16`, `1.5e-07`.
+            let s = format!("{:e}", self);
+            match s.split_once('e') {
+                Some((m, e)) => {
+                    let (sign, digits) = match e.strip_prefix('-') {
+                        Some(d) => ('-', d),
+                        None => ('+', e),
+                    };
+                    format!("{}e{}{:0>2}", m, sign, digits)
+                }
+                None => s,
+            }
         } else {
-            format!("{}", self)
+            format!("{:?}", self)
         }
     }
 }
@@ -278,10 +411,32 @@ impl RatShow for bool {
     }
 }
 
+/// A string in quotes, written as Python's `repr` writes it.
+fn rat_repr_str(s: &str) -> String {
+    let quote = if s.contains('\'') && !s.contains('"') { '"' } else { '\'' };
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push(quote);
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c == quote => {
+                out.push('\\');
+                out.push(c);
+            }
+            c if c.is_control() => out.push_str(&format!("\\x{:02x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push(quote);
+    out
+}
+
 impl RatShow for String {
     fn rat_repr(&self) -> String {
-        let escaped = self.replace('\\', "\\\\").replace('\'', "\\'");
-        format!("'{}'", escaped)
+        rat_repr_str(self)
     }
     fn rat_str(&self) -> String {
         self.clone()
@@ -290,8 +445,7 @@ impl RatShow for String {
 
 impl RatShow for &str {
     fn rat_repr(&self) -> String {
-        let escaped = self.replace('\\', "\\\\").replace('\'', "\\'");
-        format!("'{}'", escaped)
+        rat_repr_str(self)
     }
     fn rat_str(&self) -> String {
         (*self).to_string()
@@ -306,8 +460,7 @@ impl RatShow for () {
 
 impl RatShow for RatException {
     fn rat_repr(&self) -> String {
-        let escaped = self.msg.replace('\\', "\\\\").replace('\'', "\\'");
-        format!("{}('{}')", self.kind, escaped)
+        format!("{}({})", rat_unmangle(&self.kind), rat_repr_str(&self.msg))
     }
     fn rat_str(&self) -> String {
         self.msg.clone()
@@ -399,34 +552,23 @@ impl<A: RatShow> RatShow for (A,) {
     }
 }
 
-impl<A: RatShow, B: RatShow> RatShow for (A, B) {
-    fn rat_repr(&self) -> String {
-        format!("({}, {})", self.0.rat_repr(), self.1.rat_repr())
-    }
+macro_rules! rat_show_tuple {
+    ($($t:ident $i:tt),+) => {
+        impl<$($t: RatShow),+> RatShow for ($($t),+) {
+            fn rat_repr(&self) -> String {
+                format!("({})", [$(self.$i.rat_repr()),+].join(", "))
+            }
+        }
+    };
 }
 
-impl<A: RatShow, B: RatShow, C: RatShow> RatShow for (A, B, C) {
-    fn rat_repr(&self) -> String {
-        format!(
-            "({}, {}, {})",
-            self.0.rat_repr(),
-            self.1.rat_repr(),
-            self.2.rat_repr()
-        )
-    }
-}
-
-impl<A: RatShow, B: RatShow, C: RatShow, D: RatShow> RatShow for (A, B, C, D) {
-    fn rat_repr(&self) -> String {
-        format!(
-            "({}, {}, {}, {})",
-            self.0.rat_repr(),
-            self.1.rat_repr(),
-            self.2.rat_repr(),
-            self.3.rat_repr()
-        )
-    }
-}
+rat_show_tuple!(A 0, B 1);
+rat_show_tuple!(A 0, B 1, C 2);
+rat_show_tuple!(A 0, B 1, C 2, D 3);
+rat_show_tuple!(A 0, B 1, C 2, D 3, E 4);
+rat_show_tuple!(A 0, B 1, C 2, D 3, E 4, F 5);
+rat_show_tuple!(A 0, B 1, C 2, D 3, E 4, F 5, G 6);
+rat_show_tuple!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7);
 
 fn rat_format_value(s: String, align: char, width: usize) -> String {
     let len = s.chars().count();
@@ -605,8 +747,74 @@ fn rat_ipow(base: i64, exp: i64) -> i64 {
     if exp < 0 {
         panic!("negative exponent in integer power");
     }
-    base.checked_pow(exp as u32)
-        .unwrap_or_else(|| panic!("integer overflow"))
+    let small = match u32::try_from(exp) {
+        Ok(e) => base.checked_pow(e),
+        Err(_) => match base {
+            0 | 1 => Some(base),
+            -1 => Some(if exp % 2 == 0 { 1 } else { -1 }),
+            _ => None,
+        },
+    };
+    small.unwrap_or_else(|| panic!("integer overflow"))
+}
+
+fn rat_fpow(a: f64, b: f64) -> f64 {
+    if a == 0.0 && b < 0.0 {
+        rat_raise(
+            "ZeroDivisionError",
+            "0.0 cannot be raised to a negative power".to_string(),
+        );
+    }
+    let r = a.powf(b);
+    if a.is_finite() && b.is_finite() {
+        if r.is_nan() {
+            rat_raise(
+                "ValueError",
+                "negative number cannot be raised to a fractional power".to_string(),
+            );
+        }
+        if r.is_infinite() {
+            rat_raise("OverflowError", "result is too large for a float".to_string());
+        }
+    }
+    r
+}
+
+#[inline]
+fn rat_sqrt(x: f64) -> f64 {
+    if x < 0.0 {
+        rat_raise("ValueError", "math domain error".to_string());
+    }
+    x.sqrt()
+}
+
+/// Checks the result `r` of a `math` function called with `args`.
+#[inline]
+fn rat_math_check(r: f64, args: &[f64], pole: bool) -> f64 {
+    if r.is_nan() && !args.iter().any(|a| a.is_nan()) || pole {
+        rat_raise("ValueError", "math domain error".to_string());
+    }
+    if r.is_infinite() && args.iter().all(|a| a.is_finite()) {
+        rat_raise("OverflowError", "math range error".to_string());
+    }
+    r
+}
+
+#[inline]
+fn rat_float_to_int(x: f64) -> i64 {
+    if x >= -9223372036854775808.0 && x < 9223372036854775808.0 {
+        return x as i64;
+    }
+    if x.is_nan() {
+        rat_raise("ValueError", "cannot convert float NaN to integer".to_string());
+    }
+    if x.is_infinite() {
+        rat_raise(
+            "OverflowError",
+            "cannot convert float infinity to integer".to_string(),
+        );
+    }
+    rat_raise("OverflowError", "float too large to convert to int".to_string());
 }
 
 fn rat_slice_bounds(len: i64, start: Option<i64>, stop: Option<i64>, step: i64) -> Vec<usize> {
@@ -687,6 +895,26 @@ impl RatRange {
             step,
         }
     }
+
+    fn rat_len(&self) -> i64 {
+        let (lo, hi) = if self.step > 0 {
+            (self.cur as i128, self.stop as i128)
+        } else {
+            (self.stop as i128, self.cur as i128)
+        };
+        let step = (self.step as i128).abs();
+        ((hi - lo + step - 1).max(0) / step) as i64
+    }
+}
+
+impl RatShow for RatRange {
+    fn rat_repr(&self) -> String {
+        if self.step == 1 {
+            format!("range({}, {})", self.cur, self.stop)
+        } else {
+            format!("range({}, {}, {})", self.cur, self.stop, self.step)
+        }
+    }
 }
 
 impl Iterator for RatRange {
@@ -739,28 +967,93 @@ fn rat_parse_float(s: &str) -> f64 {
     }
 }
 
-fn rat_round_int(x: f64) -> i64 {
-    x.round_ties_even() as i64
+fn rat_round_even(x: f64) -> f64 {
+    x.round_ties_even()
 }
 
 fn rat_round_digits(x: f64, digits: i64) -> f64 {
+    if !x.is_finite() || digits > 330 {
+        return x;
+    }
     if digits >= 0 {
-        let factor = 10f64.powi(digits as i32);
-        (x * factor).round_ties_even() / factor
+        // Rounds the exact value, so `round(2.675, 2)` is `2.67`.
+        let s = format!("{:.*}", digits as usize, x);
+        s.parse().unwrap_or(x)
+    } else if digits < -308 {
+        0.0 * x
     } else {
         let factor = 10f64.powi((-digits) as i32);
-        (x / factor).round_ties_even() * factor
+        rat_round_even(x / factor) * factor
     }
 }
 
-fn rat_sort_list<T: PartialOrd>(xs: &mut Vec<T>) {
-    xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+fn rat_round_int_digits(x: i64, digits: i64) -> i64 {
+    if digits >= 0 {
+        return x;
+    }
+    if digits < -19 {
+        return 0;
+    }
+    let p = 10i128.pow((-digits) as u32);
+    let x = x as i128;
+    let rem = x.rem_euclid(p);
+    let low = x - rem;
+    let up = rem * 2 > p || (rem * 2 == p && (low / p) % 2 != 0);
+    let r = if up { low + p } else { low };
+    i64::try_from(r).unwrap_or_else(|_| panic!("integer overflow"))
 }
 
-fn rat_sorted<T: Clone + PartialOrd>(xs: &Vec<T>) -> Vec<T> {
-    let mut out = xs.clone();
-    rat_sort_list(&mut out);
-    out
+fn rat_sum<T: std::ops::Add<Output = T>>(items: impl Iterator<Item = T>, start: T) -> T {
+    items.fold(start, |a, b| a + b)
+}
+
+fn rat_best_of<T: PartialOrd>(
+    mut items: impl Iterator<Item = T>,
+    name: &str,
+    better: impl Fn(&T, &T) -> bool,
+) -> T {
+    let Some(mut best) = items.next() else {
+        rat_raise("ValueError", format!("{}() iterable argument is empty", name));
+    };
+    for x in items {
+        if better(&x, &best) {
+            best = x;
+        }
+    }
+    best
+}
+
+fn rat_min_of<T: PartialOrd>(items: impl Iterator<Item = T>) -> T {
+    rat_best_of(items, "min", |a, b| a < b)
+}
+
+fn rat_max_of<T: PartialOrd>(items: impl Iterator<Item = T>) -> T {
+    rat_best_of(items, "max", |a, b| a > b)
+}
+
+fn rat_enumerate<T>(items: impl Iterator<Item = T>, start: i64) -> Vec<(i64, T)> {
+    items.enumerate().map(|(i, x)| (start + i as i64, x)).collect()
+}
+
+fn rat_check_len(n: i64) -> i64 {
+    if n < 0 {
+        rat_raise("ValueError", "__len__() should return >= 0".to_string());
+    }
+    n
+}
+
+fn rat_sort_list<T: PartialOrd>(xs: &mut Vec<T>, reverse: bool) {
+    if reverse {
+        // Equal items keep their order, as in Python.
+        xs.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
+    } else {
+        xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    }
+}
+
+fn rat_sorted<T: PartialOrd>(mut xs: Vec<T>, reverse: bool) -> Vec<T> {
+    rat_sort_list(&mut xs, reverse);
+    xs
 }
 
 fn rat_str_split(s: &str, sep: Option<&str>) -> Vec<String> {
@@ -845,7 +1138,7 @@ fn rat_sleep_ms_async(ms: i64) -> RatSleep {
 
 enum RatTaskInner<R> {
     Future(std::pin::Pin<std::boxed::Box<dyn std::future::Future<Output = R> + Send + 'static>>),
-    Thread(std::thread::JoinHandle<Result<R, RatPayload>>),
+    Thread(RatThread<R>),
 }
 
 struct RatTask<R>(std::sync::Arc<std::sync::Mutex<Option<RatTaskInner<R>>>>);
@@ -909,7 +1202,7 @@ impl<R: Send + 'static> RatTask<R> {
         ))))
     }
 
-    fn from_thread(jh: std::thread::JoinHandle<Result<R, RatPayload>>) -> Self {
+    fn from_thread(jh: RatThread<R>) -> Self {
         Self(std::sync::Arc::new(std::sync::Mutex::new(Some(
             RatTaskInner::Thread(jh),
         ))))
@@ -923,11 +1216,7 @@ impl<R: Send + 'static> RatTask<R> {
             .take()
             .unwrap_or_else(|| rat_raise("RuntimeError", "task already awaited".to_string()));
         match inner {
-            RatTaskInner::Thread(jh) => match jh.join() {
-                Ok(Ok(v)) => v,
-                Ok(Err(p)) => std::panic::resume_unwind(p),
-                Err(p) => std::panic::resume_unwind(p),
-            },
+            RatTaskInner::Thread(jh) => jh.join(),
             RatTaskInner::Future(mut fut) => {
                 let waker = rat_noop_waker();
                 let mut cx = std::task::Context::from_waker(&waker);
@@ -948,7 +1237,7 @@ impl<R: Send + 'static> std::future::Future for RatTask<R> {
         self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<R> {
-        let mut guard = self.0.lock().unwrap();
+        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
         match guard.as_mut() {
             None => rat_raise("RuntimeError", "task already awaited".to_string()),
             Some(RatTaskInner::Future(fut)) => {
@@ -971,11 +1260,7 @@ impl<R: Send + 'static> std::future::Future for RatTask<R> {
                     unreachable!();
                 };
                 drop(guard);
-                match jh.join() {
-                    Ok(Ok(v)) => std::task::Poll::Ready(v),
-                    Ok(Err(p)) => std::panic::resume_unwind(p),
-                    Err(p) => std::panic::resume_unwind(p),
-                }
+                std::task::Poll::Ready(jh.join())
             }
         }
     }
@@ -990,7 +1275,7 @@ fn rat_gather_loop<R: Send + 'static>(tasks: Vec<RatTask<R>>) -> Vec<R> {
     let mut results: Vec<Option<R>> = (0..n).map(|_| None).collect();
     let mut inners: Vec<Option<RatTaskInner<R>>> = tasks
         .into_iter()
-        .map(|t| t.0.lock().unwrap().take())
+        .map(|t| t.0.lock().unwrap_or_else(|e| e.into_inner()).take())
         .collect();
     let waker = rat_noop_waker();
     let mut cx = std::task::Context::from_waker(&waker);
@@ -1020,11 +1305,7 @@ fn rat_gather_loop<R: Send + 'static>(tasks: Vec<RatTask<R>>) -> Vec<R> {
                     let Some(RatTaskInner::Thread(jh)) = inners[i].take() else {
                         unreachable!();
                     };
-                    match jh.join() {
-                        Ok(Ok(v)) => results[i] = Some(v),
-                        Ok(Err(p)) => std::panic::resume_unwind(p),
-                        Err(p) => std::panic::resume_unwind(p),
-                    }
+                    results[i] = Some(jh.join());
                 }
             }
         }
@@ -1065,7 +1346,7 @@ impl<T> RatMutex<T> {
     /// Take the lock (`with m:`). Other threads' `get`/`set`/`with` wait until `release`.
     fn acquire(&self) {
         let me = std::thread::current().id();
-        let mut owner = self.0.owner.lock().unwrap();
+        let mut owner = self.0.owner.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             match &mut *owner {
                 None => {
@@ -1082,7 +1363,7 @@ impl<T> RatMutex<T> {
     }
 
     fn release(&self) {
-        let mut owner = self.0.owner.lock().unwrap();
+        let mut owner = self.0.owner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((_, depth)) = &mut *owner {
             *depth -= 1;
             if *depth == 0 {
@@ -1099,14 +1380,14 @@ impl<T> RatMutex<T> {
 
     fn set(&self, v: T) {
         let _g = self.guard();
-        *self.0.value.lock().unwrap() = v;
+        *self.0.value.lock().unwrap_or_else(|e| e.into_inner()) = v;
     }
 }
 
 impl<T: Clone> RatMutex<T> {
     fn get(&self) -> T {
         let _g = self.guard();
-        let v = self.0.value.lock().unwrap().clone();
+        let v = self.0.value.lock().unwrap_or_else(|e| e.into_inner()).clone();
         v
     }
 }
@@ -1126,7 +1407,7 @@ impl<T: Default> Default for RatMutex<T> {
 impl<T: std::fmt::Debug> std::fmt::Debug for RatMutex<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let _g = self.guard();
-        f.debug_tuple("Mutex").field(&*self.0.value.lock().unwrap()).finish()
+        f.debug_tuple("Mutex").field(&*self.0.value.lock().unwrap_or_else(|e| e.into_inner())).finish()
     }
 }
 
@@ -1147,7 +1428,7 @@ impl<T: PartialOrd> PartialOrd for RatMutex<T> {
 impl<T: RatShow> RatShow for RatMutex<T> {
     fn rat_repr(&self) -> String {
         let _g = self.guard();
-        let s = self.0.value.lock().unwrap().rat_repr();
+        let s = self.0.value.lock().unwrap_or_else(|e| e.into_inner()).rat_repr();
         format!("Mutex({})", s)
     }
 }
@@ -1289,7 +1570,7 @@ fn rat_open(path: &str, mode: &str) -> RatFile {
 
 fn rat_file_read(f: &RatFile) -> String {
     use std::io::Read;
-    let mut guard = f.inner.lock().unwrap();
+    let mut guard = f.inner.lock().unwrap_or_else(|e| e.into_inner());
     let Some(file) = guard.as_mut() else {
         rat_raise("ValueError", "I/O operation on closed file".to_string());
     };
@@ -1321,7 +1602,7 @@ fn rat_file_readlines(f: &RatFile) -> Vec<String> {
 
 fn rat_file_readline(f: &RatFile) -> String {
     use std::io::Read;
-    let mut guard = f.inner.lock().unwrap();
+    let mut guard = f.inner.lock().unwrap_or_else(|e| e.into_inner());
     let Some(file) = guard.as_mut() else {
         rat_raise("ValueError", "I/O operation on closed file".to_string());
     };
@@ -1344,7 +1625,7 @@ fn rat_file_readline(f: &RatFile) -> String {
 
 fn rat_file_write(f: &RatFile, s: &str) -> i64 {
     use std::io::Write;
-    let mut guard = f.inner.lock().unwrap();
+    let mut guard = f.inner.lock().unwrap_or_else(|e| e.into_inner());
     let Some(file) = guard.as_mut() else {
         rat_raise("ValueError", "I/O operation on closed file".to_string());
     };
@@ -1355,7 +1636,7 @@ fn rat_file_write(f: &RatFile, s: &str) -> i64 {
 }
 
 fn rat_file_close(f: &RatFile) {
-    let mut guard = f.inner.lock().unwrap();
+    let mut guard = f.inner.lock().unwrap_or_else(|e| e.into_inner());
     *guard = None;
 }
 
@@ -1364,7 +1645,7 @@ fn rat_sys_argv() -> Vec<String> {
 }
 
 fn rat_sys_exit(code: i64) -> ! {
-    std::process::exit((code & 0xff) as i32);
+    rat_raise(RAT_SYS_EXIT, code.to_string());
 }
 
 fn rat_os_getenv(key: &str) -> Option<String> {
@@ -1407,4 +1688,13 @@ fn rat_os_listdir(path: &str) -> Vec<String> {
     }
     out.sort();
     out
+}
+
+/// `f"{x:.2f}"`
+fn rat_fixed(x: f64, digits: usize) -> String {
+    if x.is_nan() {
+        "nan".to_string()
+    } else {
+        format!("{:.*}", digits, x)
+    }
 }

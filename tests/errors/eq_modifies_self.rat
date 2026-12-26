@@ -1,0 +1,6 @@
+class V:
+    n: int
+
+    def __eq__(self, other: V) -> bool:
+        self.n += 1
+        return True
