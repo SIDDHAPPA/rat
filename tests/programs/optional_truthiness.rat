@@ -1,0 +1,35 @@
+# `0`, `""` and empty lists count as false, also when the type is `T | None`.
+def f(z: int | None, s: str | None, l: list[int] | None, fl: float | None, b: bool | None) -> str:
+    r = ""
+    if z:
+        r += "z"
+    if s:
+        r += "s"
+    if l:
+        r += "l"
+    if fl:
+        r += "f"
+    if b:
+        r += "b"
+    if not z:
+        r += "!"
+    return r + ("x" if z else "y") + ("p" if s and l else "q") + ("o" if z or b else "n")
+print(f(0, "", [], 0.0, False))
+print(f(1, "a", [0], 1.5, True))
+print(f(None, None, None, None, None))
+xs: list[int | None] = [0, 1, None, 2]
+print([x for x in xs if x], any(xs), all(xs), any([x for x in xs if not x]))
+ys: list[int | None] = [0, None]
+print(any(ys), all(ys), bool(ys[0]))
+
+
+class C:
+    def go(self) -> int:
+        return 1
+c: C | None = C()
+if c:
+    print("obj")
+d: dict[str, int] = {"a": 0}
+if not d.get("a"):
+    print("zero")
+print(all([]), any([]))

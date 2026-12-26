@@ -1,0 +1,40 @@
+# A `KeyError` shows the key itself, as code.
+try:
+    raise KeyError("k")
+except KeyError as e:
+    print(e, str(e))
+d = {"b": 1}
+for k in ["a"]:
+    try:
+        print(d[k])
+    except LookupError as e:
+        print(e)
+
+
+class My(KeyError):
+    pass
+try:
+    raise My("it's")
+except KeyError as e:
+    print(e)
+s = {1}
+try:
+    s.remove(4)
+except KeyError as e:
+    print(e)
+s.clear()
+try:
+    s.pop()
+except KeyError as e:
+    print(e)
+try:
+    try:
+        raise KeyError("a" + "b")
+    except KeyError as e:
+        raise
+except Exception as e:
+    print(f"got {e}")
+try:
+    raise ValueError("k")
+except ValueError as e:
+    print(e)

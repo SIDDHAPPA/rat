@@ -1,0 +1,33 @@
+s = "héllo wörld ✓ 𝄞 " * 10
+print(len(s), s[0], s[1], s[-1], s[-2], s[50], s[3:9], s[::-1][:20], s[5:-5:7], s[200:], s[-3:])
+a = "abcdefghij" * 10
+print(len(a), a[99], a[-100], a[10:13], a[::25], a[5:2], a[95:200], a[-5:-2])
+n = 0
+for i in range(len(s)):
+    if s[i] == "ö":
+        n += i
+for i in range(len(s) - 1, -1, -1):
+    if s[i] == "ö":
+        n += i
+print(n)
+b = a
+t = 0
+for k in range(50):
+    b = b + ("é" if k % 3 == 0 else "e")
+    if b[-1] == "é":
+        t += len(b)
+    a = a[1:] + "ü"
+    t += len(a) + a.count("ü") + a.find("ü")
+    if a[-1] != "ü" or a[0] == "é":
+        print("bad", k)
+print(t, b[99:104], a[45:55])
+try:
+    print(a[100])
+except IndexError as e:
+    print(e)
+w = ""
+for k in range(300):
+    w += "é" if k % 7 == 0 else "e"
+    if w[k] != ("é" if k % 7 == 0 else "e"):
+        print("bad")
+print(len(w), w[7], w[8], w[290:])

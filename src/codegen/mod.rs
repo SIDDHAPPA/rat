@@ -6,7 +6,7 @@ use crate::check::order_methods;
 use crate::check::{FuncSig, ParamMode, Typed, TOPLEVEL_ID};
 use crate::diagnostics::SourceMap;
 use crate::types::{escape_rust_ident, escape_rust_type_name, Type};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 const PRELUDE: &str = include_str!("../runtime/prelude.rs");
 
@@ -25,6 +25,11 @@ pub struct Codegen<'a> {
     pub tmp_counter: u32,
     pub frames: Vec<Frame>,
     pub exc_var_stack: Vec<String>,
+    /// Parameters of the current function that are a `RatParam`: changed in place for the
+    /// caller, and also given new values, which the caller doesn't see.
+    pub rebound_params: HashSet<String>,
+    /// Classes that enums hold in a `Box`, because objects of them contain that enum again.
+    pub boxed_classes: HashSet<String>,
 }
 
 pub struct FnCtx {
@@ -86,6 +91,74 @@ impl FnCtx {
     }
 }
 
+/// The types stored directly inside a value of type `ty`, as names of the Rust types.
+fn direct_parts(ty: &Type, typed: &Typed, out: &mut Vec<String>) {
+    match ty {
+        Type::Class(c) if typed.dyn_classes.contains(c) => out.push(format!("{}Dyn", c)),
+        Type::Protocol(p) => out.push(format!("{}ProtoDyn", p)),
+        Type::Class(c) => out.push(c.clone()),
+        Type::GenericClass(n, args) | Type::Enum(n, args) => {
+            out.push(n.clone());
+            args.iter().for_each(|t| direct_parts(t, typed, out));
+        }
+        Type::Tuple(ts) => ts.iter().for_each(|t| direct_parts(t, typed, out)),
+        Type::Optional(t) if !matches!(**t, Type::Class(_) | Type::GenericClass(_, _)) => {
+            direct_parts(t, typed, out)
+        }
+        _ => {}
+    }
+}
+
+/// Rust needs to know the size of every type, so an enum for "a class or its subclasses" can't
+/// directly hold a class with a field of that same enum.
+fn find_boxed_classes(typed: &Typed) -> HashSet<String> {
+    let mut parts: HashMap<String, Vec<String>> = HashMap::new();
+    for (name, class) in &typed.classes {
+        let out = parts.entry(name.clone()).or_default();
+        class.fields.iter().for_each(|f| direct_parts(&f.ty, typed, out));
+    }
+    for (name, e) in &typed.enums {
+        let out = parts.entry(name.clone()).or_default();
+        for (_, ty, is_boxed) in e.variants.iter().flat_map(|v| &v.fields) {
+            if !is_boxed {
+                direct_parts(ty, typed, out);
+            }
+        }
+    }
+    let mut holders: Vec<(String, Vec<String>)> = Vec::new();
+    for c in &typed.dyn_classes {
+        let mut classes = typed.class_descendants.get(c).cloned().unwrap_or_default();
+        classes.push(c.clone());
+        holders.push((format!("{}Dyn", c), classes));
+    }
+    for p in typed.protocols.keys() {
+        let classes = typed.protocol_impls.get(p).cloned().unwrap_or_default();
+        holders.push((format!("{}ProtoDyn", p), classes));
+    }
+    parts.extend(holders.iter().cloned());
+
+    let contains = |outer: &str, inner: &str| {
+        let mut seen = HashSet::new();
+        let mut todo = vec![outer];
+        while let Some(t) = todo.pop() {
+            for part in parts.get(t).into_iter().flatten() {
+                if part == inner {
+                    return true;
+                }
+                if seen.insert(part) {
+                    todo.push(part);
+                }
+            }
+        }
+        false
+    };
+    let mut boxed = HashSet::new();
+    for (holder, classes) in &holders {
+        boxed.extend(classes.iter().filter(|c| contains(c, holder)).cloned());
+    }
+    boxed
+}
+
 pub enum CodegenMode<'a> {
     Normal,
     TestHarness(&'a [String]),
@@ -110,6 +183,8 @@ pub fn generate_with_mode(
         tmp_counter: 0,
         frames: Vec::new(),
         exc_var_stack: Vec::new(),
+        rebound_params: HashSet::new(),
+        boxed_classes: find_boxed_classes(typed),
     };
 
     cg.line("#![allow(warnings, arithmetic_overflow, unconditional_panic)]");
@@ -467,12 +542,13 @@ impl<'a> Codegen<'a> {
                     "}".into(),
                 ]
             } else {
+                let deref = if self.boxed_classes.contains(class) { "**" } else { "*" };
                 vec![
                     format!("fn __rat_as_{rc}(&self) -> &{rc} {{"),
-                    format!("    match self {{ {from}::{rc}(__rat_o) => __rat_o, {fail} }}"),
+                    format!("    match self {{ {from}::{rc}(__rat_o) => &{deref}__rat_o, {fail} }}"),
                     "}".into(),
                     format!("fn __rat_as_{rc}_mut(&mut self) -> &mut {rc} {{"),
-                    format!("    match self {{ {from}::{rc}(__rat_o) => __rat_o, {fail} }}"),
+                    format!("    match self {{ {from}::{rc}(__rat_o) => &mut {deref}__rat_o, {fail} }}"),
                     "}".into(),
                 ]
             };
@@ -484,6 +560,24 @@ impl<'a> Codegen<'a> {
             self.indent -= 1;
             self.line("}");
             self.out.push('\n');
+        }
+    }
+
+    /// How the enums for "this class or a subclass" and for protocols hold an object.
+    fn held_type(&self, class: &str) -> String {
+        let rc = escape_rust_type_name(class);
+        if self.boxed_classes.contains(class) {
+            format!("std::boxed::Box<{}>", rc)
+        } else {
+            rc
+        }
+    }
+
+    pub fn held(&self, class: &str, val: &str) -> String {
+        if self.boxed_classes.contains(class) {
+            format!("std::boxed::Box::new({})", val)
+        } else {
+            val.to_string()
         }
     }
 
@@ -504,7 +598,7 @@ impl<'a> Codegen<'a> {
         self.indent += 1;
         for v in &variants {
             let rv = escape_rust_type_name(v);
-            self.line(&format!("{}({}),", rv, rv));
+            self.line(&format!("{}({}),", rv, self.held_type(v)));
         }
         self.indent -= 1;
         self.line("}");
@@ -516,7 +610,8 @@ impl<'a> Codegen<'a> {
         self.indent += 1;
         self.line("fn default() -> Self {");
         self.indent += 1;
-        self.line(&format!("{}::{}({}::default())", enum_name, rc, rc));
+        let first = self.held(cname, &format!("{}::default()", rc));
+        self.line(&format!("{}::{}({})", enum_name, rc, first));
         self.indent -= 1;
         self.line("}");
         self.indent -= 1;
@@ -561,7 +656,7 @@ impl<'a> Codegen<'a> {
             self.indent += 1;
             self.line(&format!("fn from(__rat_o: {}) -> Self {{", rv));
             self.indent += 1;
-            self.line(&format!("{}::{}(__rat_o)", enum_name, rv));
+            self.line(&format!("{}::{}({})", enum_name, rv, self.held(v, "__rat_o")));
             self.indent -= 1;
             self.line("}");
             self.indent -= 1;
@@ -854,7 +949,7 @@ impl<'a> Codegen<'a> {
         self.line("__RatEmpty,");
         for cname in &impls {
             let rc = escape_rust_type_name(cname);
-            self.line(&format!("{}({}),", rc, rc));
+            self.line(&format!("{}({}),", rc, self.held_type(cname)));
         }
         self.indent -= 1;
         self.line("}");
@@ -917,8 +1012,11 @@ impl<'a> Codegen<'a> {
             self.line(&format!("impl From<{}> for {} {{", rc, enum_name));
             self.indent += 1;
             self.line(&format!(
-                "fn from(__rat_o: {}) -> Self {{ {}::{}(__rat_o) }}",
-                rc, enum_name, rc
+                "fn from(__rat_o: {}) -> Self {{ {}::{}({}) }}",
+                rc,
+                enum_name,
+                rc,
+                self.held(cname, "__rat_o")
             ));
             self.indent -= 1;
             self.line("}");
@@ -1303,6 +1401,7 @@ impl<'a> Codegen<'a> {
         let needs_stack_check = self.typed.recursive_fns.contains(sig_key);
         self.tmp_counter = 0;
         self.last_loc = ("", 0);
+        self.rebound_params = self.typed.rebound_params.get(sig_key).cloned().unwrap_or_default();
 
         let mut params = Vec::new();
         if sig.has_self {
@@ -1375,6 +1474,13 @@ impl<'a> Codegen<'a> {
                 self.line("let __rat_frame = 0u8;");
                 self.line("std::hint::black_box(&__rat_frame);");
             }
+            for p in &sig.params {
+                if !self.rebound_params.contains(&p.name) {
+                    continue;
+                }
+                let rname = escape_rust_ident(&p.name);
+                self.line(&format!("let mut {} = RatParam::new({});", rname, rname));
+            }
             self.emit_hoisted_locals(f.id, &ctx);
             for s in &f.body {
                 self.emit_stmt(s, &ctx);
@@ -1387,5 +1493,6 @@ impl<'a> Codegen<'a> {
         }
         self.indent -= 1;
         self.line("}");
+        self.rebound_params.clear();
     }
 }

@@ -1,7 +1,7 @@
 use crate::ast::*;
 use crate::codegen::expr::{literal_index, tuple_position};
 use crate::codegen::{Codegen, FnCtx, Frame};
-use crate::types::{escape_rust_ident, Type};
+use crate::types::{escape_rust_ident, escape_rust_type_name, Type};
 
 impl<'a> Codegen<'a> {
     pub(super) fn in_try_closure(&self) -> bool {
@@ -87,7 +87,13 @@ impl<'a> Codegen<'a> {
                             _ => "RuntimeError",
                         };
                         let msg = if let Some(a) = args.first() {
-                            self.emit_expr_val(&a.value, ctx)
+                            let text = self.emit_expr_val(&a.value, ctx);
+                            // As in Python, a `KeyError` shows the key itself.
+                            if self.is_key_error(kind) {
+                                format!("rat_repr_str(&{})", text)
+                            } else {
+                                text
+                            }
                         } else {
                             "String::new()".to_string()
                         };
@@ -217,11 +223,11 @@ impl<'a> Codegen<'a> {
                 self.last_loc = ("", 0);
                 match target {
                     ForTarget::Name(n, _, _) => {
-                        self.line(&format!("{} = {};", escape_rust_ident(n), it_var));
+                        self.line(&format!("{} = {};", self.bind_place(n), it_var));
                     }
                     ForTarget::Tuple(items) => {
                         for (i, (n, _, _)) in items.iter().enumerate() {
-                            self.line(&format!("{} = {}.{};", escape_rust_ident(n), it_var, i));
+                            self.line(&format!("{} = {}.{};", self.bind_place(n), it_var, i));
                         }
                     }
                 }
@@ -319,7 +325,7 @@ impl<'a> Codegen<'a> {
                 }
                 self.indent += 1;
                 if let Some((n, _, _)) = &h.name {
-                    self.line(&format!("{} = {}.clone();", escape_rust_ident(n), e_var));
+                    self.line(&format!("{} = {}.clone();", self.bind_place(n), e_var));
                 }
                 self.line(&format!(
                     "std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> RatFlow<{}> {{",
@@ -394,12 +400,23 @@ impl<'a> Codegen<'a> {
         self.last_loc = ("", 0);
     }
 
+    fn is_key_error(&self, kind: &str) -> bool {
+        let mut kind = kind;
+        while kind != "KeyError" {
+            match self.typed.user_exceptions.iter().find(|(name, _)| name == kind) {
+                Some((_, parent)) => kind = parent,
+                None => return false,
+            }
+        }
+        true
+    }
+
     fn emit_assign(&mut self, target: &Expr, value: &Expr, ctx: &FnCtx) {
         match &target.kind {
             ExprKind::Name(n) => {
                 let expected = self.typed.node_types.get(&target.id);
                 let rhs = self.emit_value_coerced(value, expected, ctx);
-                let place = self.emit_place_name(n, ctx);
+                let place = self.bind_place(n);
                 self.line(&format!("{} = {};", place, rhs));
             }
             ExprKind::Tuple(elts) => {
@@ -479,7 +496,7 @@ impl<'a> Codegen<'a> {
             let val = self.coerce(part, &got, &want);
             match &e.kind {
                 ExprKind::Name(n) => {
-                    let place = self.emit_place_name(n, ctx);
+                    let place = self.bind_place(n);
                     self.line(&format!("{} = {};", place, val));
                 }
                 _ => {
@@ -662,17 +679,17 @@ impl<'a> Codegen<'a> {
         let res_tmp = self.fresh_tmp();
         if is_file {
             if let Some((vname, _, _)) = var {
-                self.line(&format!("{} = {}.clone();", escape_rust_ident(vname), ctx_tmp));
+                self.line(&format!("{} = {}.clone();", self.bind_place(vname), ctx_tmp));
             }
         } else if is_mutex {
             self.line(&format!("{}.acquire();", ctx_tmp));
             if let Some((vname, _, _)) = var {
-                self.line(&format!("{} = {}.get();", escape_rust_ident(vname), ctx_tmp));
+                self.line(&format!("{} = {}.get();", self.bind_place(vname), ctx_tmp));
             }
         } else if let Some((vname, _, _)) = var {
             self.line(&format!(
                 "{} = {}.__enter__();",
-                escape_rust_ident(vname),
+                self.bind_place(vname),
                 ctx_tmp
             ));
         } else {
@@ -745,7 +762,7 @@ impl<'a> Codegen<'a> {
             self.line(&format!("if {} {{", cond));
             self.indent += 1;
             for (vname, expr_str) in bindings {
-                self.line(&format!("{} = {};", escape_rust_ident(&vname), expr_str));
+                self.line(&format!("{} = {};", self.bind_place(&vname), expr_str));
             }
             if let Some(g) = &arm.guard {
                 let gv = self.emit_truthy(g, ctx);
@@ -896,7 +913,7 @@ impl<'a> Codegen<'a> {
                 for (bn, be) in sub_binds {
                     bindings.push((bn.clone(), format!("({}).clone()", escape_rust_ident(&bn))));
                     // Actually assign directly right inside the match arm!
-                    assign_stmts.push_str(&format!("{} = {}; ", escape_rust_ident(&bn), be));
+                    assign_stmts.push_str(&format!("{} = {}; ", self.bind_place(&bn), be));
                 }
                 // Avoid double-assigning in outer loop by popping those we just handled directly.
                 let handled = assign_stmts.matches(" = ").count();
@@ -927,6 +944,21 @@ impl<'a> Codegen<'a> {
                         .collect(),
                     _ => std::collections::HashMap::new(),
                 };
+                // The variants of the subject's enum that are a `class_name`.
+                let mut variants = Vec::new();
+                let mut base_fields = Vec::new();
+                if let Type::Class(base) = ty {
+                    let subclasses = self.typed.class_descendants.get(base).into_iter().flatten();
+                    variants = std::iter::once(base)
+                        .chain(subclasses)
+                        .filter(|c| self.typed.is_subtype(c, class_name))
+                        .map(|c| {
+                            let (from, to) = (escape_rust_type_name(base), escape_rust_type_name(c));
+                            format!("{}Dyn::{}", from, to)
+                        })
+                        .collect();
+                    base_fields = self.typed.classes[base].fields.iter().map(|f| &f.name).collect();
+                }
                 let mut conds = Vec::new();
                 let mut sub_binds = Vec::new();
                 for (i, (kw, p)) in args.iter().enumerate() {
@@ -936,7 +968,14 @@ impl<'a> Codegen<'a> {
                     };
                     let fi = &ci.fields[fidx];
                     let resolved = crate::types::subst_type_params_pub(&fi.ty, &subst);
-                    let fref = if is_dyn_subj {
+                    let fref = if is_dyn_subj && !base_fields.contains(&&fi.name) {
+                        let field = escape_rust_ident(&fi.name);
+                        let arms: Vec<String> = variants
+                            .iter()
+                            .map(|v| format!("{}(__rat_o) => &__rat_o.{},", v, field))
+                            .collect();
+                        format!("(match {} {{ {} _ => unreachable!() }})", val_ref, arms.join(" "))
+                    } else if is_dyn_subj {
                         format!("({}).__rat_get_{}()", val_ref, fi.name)
                     } else {
                         format!("&(({}).{})", val_ref, escape_rust_ident(&fi.name))
@@ -945,7 +984,7 @@ impl<'a> Codegen<'a> {
                 }
                 let mut assign_stmts = String::new();
                 for (bn, be) in sub_binds {
-                    assign_stmts.push_str(&format!("{} = {}; ", escape_rust_ident(&bn), be));
+                    assign_stmts.push_str(&format!("{} = {}; ", self.bind_place(&bn), be));
                 }
                 let inner_ok = if conds.is_empty() {
                     "true".to_string()
@@ -957,23 +996,7 @@ impl<'a> Codegen<'a> {
                     inner_ok, assign_stmts
                 );
                 if is_dyn_subj {
-                    let Type::Class(base_cn) = ty else { unreachable!() };
-                    let enum_name = format!("{}Dyn", crate::types::escape_rust_type_name(base_cn));
-                    let mut cands = vec![base_cn.clone()];
-                    if let Some(ds) = self.typed.class_descendants.get(base_cn) {
-                        cands.extend(ds.clone());
-                    }
-                    let arms: Vec<String> = cands
-                        .into_iter()
-                        .filter(|c| self.typed.is_subtype(c, class_name))
-                        .map(|c| {
-                            format!(
-                                "{}::{}(_)",
-                                enum_name,
-                                crate::types::escape_rust_type_name(&c)
-                            )
-                        })
-                        .collect();
+                    let arms: Vec<String> = variants.iter().map(|v| format!("{}(_)", v)).collect();
                     if arms.is_empty() {
                         "false".to_string()
                     } else {

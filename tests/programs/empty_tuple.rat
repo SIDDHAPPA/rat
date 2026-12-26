@@ -1,0 +1,10 @@
+print(())
+print(str(()), [()], ((), 1), (((),),))
+x = ()
+print(x, len(x), x == ())
+print(f"{x}")
+
+
+def g():
+    pass
+print(g())

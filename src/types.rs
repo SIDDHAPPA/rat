@@ -159,7 +159,7 @@ impl Type {
             ),
             Type::Tuple(ts) => {
                 if ts.is_empty() {
-                    "()".into()
+                    "RatEmptyTuple".into()
                 } else if ts.len() == 1 {
                     format!("({},)", ts[0].to_rust_with(dyn_classes))
                 } else {

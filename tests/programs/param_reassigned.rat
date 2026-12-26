@@ -1,0 +1,76 @@
+# A parameter can be changed in place, for the caller, and then get a new value.
+def add(xs: list[int]):
+    xs.append(1)
+    xs = [9]
+    xs.append(3)
+    print(xs)
+
+
+def cond(xs: list[int], c: bool) -> int:
+    if c:
+        xs = [5]
+    xs.append(2)
+    return len(xs)
+
+
+def loop(xs: list[int]) -> list[int]:
+    for i in range(3):
+        xs.append(i)
+        if i == 1:
+            xs = xs[1:]
+    return xs
+
+
+def tr(xs: list[int]) -> list[int]:
+    try:
+        xs.append(7)
+        xs = xs + [8]
+        xs.append(xs[0])
+        raise ValueError("x")
+    except ValueError as e:
+        xs.append(100)
+    return xs
+
+
+def after(xs: list[int]) -> list[int]:
+    xs = sorted(xs)
+    xs.append(1)
+    return xs
+
+
+def fr(xs: list[int], ys: list[list[int]]):
+    xs.append(4)
+    for xs in ys:
+        print(xs)
+    print(xs)
+
+
+def unp(xs: list[int], s: str) -> int:
+    xs.append(4)
+    xs, s = [1, 2], s + "a"
+    xs[0] = 50
+    xs.append(len(xs))
+    print(xs, s)
+    return xs[0] + xs[-1]
+
+
+def comp(xs: list[int]) -> int:
+    xs[0] += 1
+    xs = [x * 2 for x in xs]
+    add(xs)
+    f = lambda k: k + len(xs)
+    print(xs, f(1))
+    return sum(xs)
+a = [0]
+add(a)
+print(a)
+print(cond(a, True), cond(a, False))
+print(a)
+print(loop(a), a)
+print(tr(a), a)
+print(after(a), a)
+print(after(a) == a, after([3, 2]))
+fr(a, [[1], [2]])
+print(a)
+print(unp(a, "q"), a)
+print(comp(a), a)

@@ -31,6 +31,7 @@ pub const BUILTIN_EXCEPTIONS: &[&str] = &[
     "OSError",
     "IOError",
     "FileNotFoundError",
+    "EOFError",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,6 +183,8 @@ pub struct Typed {
     pub recursive_fns: HashSet<String>,
     /// Keys of methods whose every `return` is `return self`.
     pub returns_self: HashSet<String>,
+    /// Parameters, by function, that are changed in place and also given new values.
+    pub rebound_params: HashMap<String, HashSet<String>>,
     pub user_exceptions: Vec<(String, String)>,
     pub dyn_classes: HashSet<String>,
     pub class_descendants: HashMap<String, Vec<String>>,

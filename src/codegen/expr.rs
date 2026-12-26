@@ -17,6 +17,16 @@ impl<'a> Codegen<'a> {
         }
     }
 
+    /// Where a new value of the variable `name` goes.
+    pub fn bind_place(&self, name: &str) -> String {
+        let rname = escape_rust_ident(name);
+        if self.rebound_params.contains(name) {
+            format!("*{}.slot()", rname)
+        } else {
+            rname
+        }
+    }
+
     pub fn wrap_some(val: String, inner: &Type) -> String {
         if matches!(inner, Type::Class(_) | Type::GenericClass(_, _)) {
             format!("Some(std::boxed::Box::new({}))", val)
@@ -176,7 +186,11 @@ impl<'a> Codegen<'a> {
                 } else if n == "self" && ctx.has_self {
                     "self".to_string()
                 } else if ctx.param_modes.get(n) == Some(&ParamMode::BorrowMut) {
-                    rname
+                    if self.rebound_params.contains(n) {
+                        format!("&mut *{}", rname)
+                    } else {
+                        rname
+                    }
                 } else {
                     format!("&mut {}", rname)
                 }
@@ -305,6 +319,26 @@ impl<'a> Codegen<'a> {
         }
     }
 
+    /// Whether the value behind the reference `r` counts as true.
+    fn truthy_ref(ty: &Type, r: &str) -> String {
+        match ty {
+            Type::Bool => format!("(*{})", r),
+            Type::Int => format!("(*{} != 0)", r),
+            Type::Float => format!("(*{} != 0.0)", r),
+            Type::Str | Type::List(_) | Type::Set(_) | Type::Dict(_, _) => {
+                format!("(!{}.is_empty())", r)
+            }
+            Type::Optional(t) => match Self::truthy_ref(t, "__rat_x") {
+                always if always == "true" => format!("{}.is_some()", r),
+                test => format!("{}.as_ref().is_some_and(|__rat_x| {})", r, test),
+            },
+            Type::Tuple(ts) if ts.is_empty() => "false".to_string(),
+            // No value at all, like the items of `all([])`.
+            Type::None | Type::Unknown | Type::Var(_) => "false".to_string(),
+            _ => "true".to_string(),
+        }
+    }
+
     pub fn emit_truthy(&mut self, expr: &Expr, ctx: &FnCtx) -> String {
         let ty = self
             .typed
@@ -350,7 +384,7 @@ impl<'a> Codegen<'a> {
             }
             Type::Optional(_) => {
                 let r = self.emit_ref(expr, ctx);
-                format!("({}).is_some()", r)
+                Self::truthy_ref(&ty, &format!("({})", r))
             }
             Type::None => "false".to_string(),
             _ => self.emit_expr_val(expr, ctx),
@@ -704,13 +738,19 @@ impl<'a> Codegen<'a> {
                 }
             }
             ExprKind::Tuple(elts) => {
-                if elts.is_empty() {
-                    "()".to_string()
-                } else if elts.len() == 1 {
-                    format!("({},)", self.emit_expr_val(&elts[0], ctx))
-                } else {
-                    let items: Vec<String> = elts.iter().map(|e| self.emit_expr_val(e, ctx)).collect();
-                    format!("({})", items.join(", "))
+                let tys = match &ty {
+                    Type::Tuple(ts) => ts.clone(),
+                    _ => Vec::new(),
+                };
+                let items: Vec<String> = elts
+                    .iter()
+                    .enumerate()
+                    .map(|(i, e)| self.emit_value_coerced(e, tys.get(i), ctx))
+                    .collect();
+                match items.as_slice() {
+                    [] => "RatEmptyTuple".to_string(),
+                    [one] => format!("({},)", one),
+                    _ => format!("({})", items.join(", ")),
                 }
             }
             ExprKind::Dict(entries) => {
@@ -758,8 +798,12 @@ impl<'a> Codegen<'a> {
                 cond,
             } => {
                 let out = self.fresh_tmp();
+                let want = match &ty {
+                    Type::List(t) => Some(t.as_ref()),
+                    _ => None,
+                };
                 let looping = self.emit_comp_loop(target, iter, cond.as_deref(), ctx, |cg| {
-                    format!("{}.push({});", out, cg.emit_expr_val(elt, ctx))
+                    format!("{}.push({});", out, cg.emit_value_coerced(elt, want, ctx))
                 });
                 format!("{{ let mut {} = Vec::new(); {} {} }}", out, looping, out)
             }
@@ -785,9 +829,17 @@ impl<'a> Codegen<'a> {
                 cond,
             } => {
                 let out = self.fresh_tmp();
+                let want = match &ty {
+                    Type::Dict(k, v) => [Some(k.as_ref()), Some(v.as_ref())],
+                    _ => [None, None],
+                };
                 let looping = self.emit_comp_loop(target, iter, cond.as_deref(), ctx, |cg| {
-                    let kv: Vec<String> =
-                        elt.children().into_iter().map(|e| cg.emit_expr_val(e, ctx)).collect();
+                    let kv: Vec<String> = elt
+                        .children()
+                        .into_iter()
+                        .zip(want)
+                        .map(|(e, t)| cg.emit_value_coerced(e, t, ctx))
+                        .collect();
                     format!("{}.insert({});", out, kv.join(", "))
                 });
                 format!(
@@ -817,15 +869,21 @@ impl<'a> Codegen<'a> {
         let items = self.emit_for_iter(iter, ctx);
         let item = self.fresh_tmp();
         // Function locals are declared up front; a lambda body has no such place.
-        let decl = if ctx.in_lambda { "let mut " } else { "" };
+        let place = |cg: &Self, n: &str| {
+            if ctx.in_lambda {
+                format!("let mut {}", escape_rust_ident(n))
+            } else {
+                cg.bind_place(n)
+            }
+        };
         let mut assign = String::new();
         match target {
             ForTarget::Name(n, _, _) => {
-                assign.push_str(&format!("{}{} = {}; ", decl, escape_rust_ident(n), item));
+                assign.push_str(&format!("{} = {}; ", place(self, n), item));
             }
             ForTarget::Tuple(names) => {
                 for (i, (n, _, _)) in names.iter().enumerate() {
-                    assign.push_str(&format!("{}{} = {}.{}; ", decl, escape_rust_ident(n), item, i));
+                    assign.push_str(&format!("{} = {}.{}; ", place(self, n), item, i));
                 }
             }
         }
@@ -1270,7 +1328,7 @@ impl<'a> Codegen<'a> {
                 let rc = escape_rust_type_name(cname);
                 let inner = call_args.call(&format!("{}::__rat_new", rc));
                 if self.typed.dyn_classes.contains(cname) {
-                    format!("{}Dyn::{}({})", rc, rc, inner)
+                    format!("{}Dyn::{}({})", rc, rc, self.held(cname, &inner))
                 } else {
                     inner
                 }
@@ -1294,7 +1352,7 @@ impl<'a> Codegen<'a> {
                 let fields: Vec<String> = fields.into_iter().map(|(_, f)| f).collect();
                 let inner = format!("{} {{ {} }}", rc, fields.join(", "));
                 if self.typed.dyn_classes.contains(cname) {
-                    format!("{}Dyn::{}({})", rc, rc, inner)
+                    format!("{}Dyn::{}({})", rc, rc, self.held(cname, &inner))
                 } else {
                     inner
                 }
@@ -1873,10 +1931,11 @@ impl<'a> Codegen<'a> {
                     .iter()
                     .map(|k| {
                         let rk = escape_rust_type_name(k);
+                        let object = if self.boxed_classes.contains(k) { "*__rat_o" } else { "__rat_o" };
                         let val = if is_dyn {
-                            format!("{}Dyn::from(__rat_o)", escape_rust_type_name(c))
+                            format!("{}Dyn::from({})", escape_rust_type_name(c), object)
                         } else {
-                            "__rat_o".to_string()
+                            object.to_string()
                         };
                         format!("{}::{}(__rat_o) => {}, ", from, rk, val)
                     })
@@ -2281,7 +2340,7 @@ impl<'a> Codegen<'a> {
                         let r = self.emit_receiver(a0, ctx);
                         format!("rat_check_len(({}).__len__())", r)
                     }
-                    Type::Str => format!("(({}).chars().count() as i64)", self.emit_ref(a0, ctx)),
+                    Type::Str => format!("rat_str_len({})", self.emit_ref(a0, ctx)),
                     _ => format!("(({}).len() as i64)", self.emit_ref(a0, ctx)),
                 }
             }
@@ -2379,19 +2438,13 @@ impl<'a> Codegen<'a> {
                     return format!("('{}: {{ {} {} }})", label, looping, !is_any);
                 }
                 let item = self.node_type(a0).iter_item_type().unwrap_or(Type::Unknown);
-                let test = match item {
-                    Type::Int => "__rat_x != 0",
-                    Type::Float => "__rat_x != 0.0",
-                    Type::Str | Type::List(_) | Type::Set(_) | Type::Dict(_, _) => {
-                        "!__rat_x.is_empty()"
-                    }
-                    Type::Optional(_) => "__rat_x.is_some()",
-                    Type::Bool => "__rat_x",
-                    // No items at all, like `all([])`.
-                    Type::None | Type::Unknown | Type::Var(_) => "false",
-                    _ => "true",
-                };
-                format!("{}.{}(|__rat_x| {})", self.emit_items(a0, ctx), name, test)
+                let test = Self::truthy_ref(&item, "__rat_x");
+                format!(
+                    "{}.{}(|__rat_x| {{ let __rat_x = &__rat_x; {} }})",
+                    self.emit_items(a0, ctx),
+                    name,
+                    test
+                )
             }
             "sum" => {
                 let a0 = &args[0].value;

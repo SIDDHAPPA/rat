@@ -1,0 +1,64 @@
+class P:
+    x: int
+    ys: list[int]
+    def __init__(self, x: int):
+        self.x = x
+        self.ys = []
+    def bump(self, k: int):
+        self.x += k
+
+
+def f(p: P):
+    p.x = 5
+    p.bump(p.x)
+    p.ys.append(len(p.ys))
+    p = P(9)
+    p.x = 7
+    p.bump(p.x)
+    p.ys.append(p.x)
+    p.x, p.ys = p.x + 1, p.ys + [p.x]
+    print(p.x, p.ys)
+
+
+def g(p: P | None):
+    if p is not None:
+        p.x = 3
+    p = None
+    print(p is None)
+
+
+def h(d: dict[str, list[int]], k: str):
+    d["a"].append(1)
+    d[k] = [2]
+    d = {}
+    d["z"] = [1]
+    print(d)
+
+
+class A:
+    def m(self, xs: list[int]):
+        xs.append(1)
+    def n(self, xs: list[int]):
+        xs = [1]
+
+
+class B(A):
+    def m(self, xs: list[int]):
+        xs = [2]
+        xs.append(3)
+    def n(self, xs: list[int]):
+        xs.append(5)
+q = P(1)
+f(q)
+print(q.x, q.ys)
+g(q)
+print(q.x)
+dd = {"a": [0]}
+h(dd, "b")
+print(dd)
+os_: list[A] = [A(), B()]
+for i in range(2):
+    t = [0]
+    os_[i].m(t)
+    os_[i].n(t)
+    print(t)

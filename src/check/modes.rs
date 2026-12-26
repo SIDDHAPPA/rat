@@ -61,15 +61,24 @@ pub fn analyze_modes(program: &Program, typed: &mut Typed) {
     loop {
         let mut changed = false;
         let snapshot_sigs = typed.func_sigs.clone();
+        typed.rebound_params.clear();
 
         for (sig_key, fdef) in &fn_bodies {
             let mut rebound: HashSet<String> = HashSet::new();
             let mut mutated: HashSet<String> = HashSet::new();
 
+            // Once a parameter has a new value for sure, changes to it are not the caller's.
+            let mut replaced: HashSet<String> = HashSet::new();
             for stmt in &fdef.body {
-                visit_stmt(stmt, &snapshot_sigs, typed, &mut rebound, &mut mutated);
+                let mut changed_here = HashSet::new();
+                visit_stmt(stmt, &snapshot_sigs, typed, &mut rebound, &mut changed_here);
+                mutated.extend(changed_here.into_iter().filter(|n| !replaced.contains(n)));
+                if let StmtKind::Assign { target, .. } = &stmt.kind {
+                    mark_target(typed, target, &mut replaced, &mut HashSet::new());
+                }
             }
 
+            typed.rebound_params.insert(sig_key.clone(), rebound.clone());
             let sig = typed.func_sigs.get_mut(sig_key).unwrap();
             if sig.is_method && sig.has_self {
                 let want_mut = mutated.contains("self")
@@ -92,14 +101,14 @@ pub fn analyze_modes(program: &Program, typed: &mut Typed) {
                     continue;
                 }
                 let old = sig.param_modes[i];
-                let new_mode = if rebound.contains(&p.name) {
-                    ParamMode::Owned
-                } else if mutated.contains(&p.name) {
+                let new_mode = if mutated.contains(&p.name) {
                     ParamMode::BorrowMut
+                } else if rebound.contains(&p.name) {
+                    ParamMode::Owned
                 } else {
                     ParamMode::Borrow
                 };
-                // Monotone lattice: Borrow < BorrowMut < Owned
+                // Monotone lattice: Borrow < Owned < BorrowMut
                 let merged = merge_mode(old, new_mode);
                 if merged != old {
                     sig.param_modes[i] = merged;
@@ -239,13 +248,19 @@ pub fn analyze_modes(program: &Program, typed: &mut Typed) {
             break;
         }
     }
+
+    for (key, names) in &mut typed.rebound_params {
+        let sig = &typed.func_sigs[key];
+        let modes = sig.params.iter().zip(&sig.param_modes);
+        names.retain(|n| modes.clone().any(|(p, m)| p.name == *n && *m == ParamMode::BorrowMut));
+    }
 }
 
 fn merge_mode(a: ParamMode, b: ParamMode) -> ParamMode {
     use ParamMode::*;
     match (a, b) {
-        (Owned, _) | (_, Owned) => Owned,
         (BorrowMut, _) | (_, BorrowMut) => BorrowMut,
+        (Owned, _) | (_, Owned) => Owned,
         _ => Borrow,
     }
 }

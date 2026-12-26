@@ -45,7 +45,7 @@ enum RatFlow<R> {
 fn rat_builtin_exc_parent(kind: &str) -> Option<&'static str> {
     match kind {
         "ArithmeticError" | "LookupError" | "ValueError" | "TypeError" | "RuntimeError"
-        | "AssertionError" | "NotImplementedError" | "OSError" => Some("Exception"),
+        | "AssertionError" | "NotImplementedError" | "OSError" | "EOFError" => Some("Exception"),
         "IOError" | "FileNotFoundError" => Some("OSError"),
         "RecursionError" => Some("RuntimeError"),
         "ZeroDivisionError" | "OverflowError" => Some("ArithmeticError"),
@@ -512,9 +512,25 @@ impl RatShow for () {
     }
 }
 
+/// The value `()`. Rust's own `()` stands for `None`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+struct RatEmptyTuple;
+
+impl RatShow for RatEmptyTuple {
+    fn rat_repr(&self) -> String {
+        "()".to_string()
+    }
+}
+
 impl RatShow for RatException {
     fn rat_repr(&self) -> String {
-        format!("{}({})", rat_unmangle(&self.kind), rat_repr_str(&self.msg))
+        // The text of a `KeyError` is already the key as code.
+        let msg = if rat_exc_matches(self, &["KeyError"]) {
+            self.msg.clone()
+        } else {
+            rat_repr_str(&self.msg)
+        };
+        format!("{}({})", rat_unmangle(&self.kind), msg)
     }
     fn rat_str(&self) -> String {
         self.msg.clone()
@@ -572,16 +588,16 @@ impl<T: RatShow> RatShow for std::collections::BTreeSet<T> {
     }
 }
 
-fn rat_set_remove<T: Ord>(s: &mut std::collections::BTreeSet<T>, v: &T) {
+fn rat_set_remove<T: Ord + RatShow>(s: &mut std::collections::BTreeSet<T>, v: &T) {
     if !s.remove(v) {
-        rat_raise("KeyError", "element not in set".to_string());
+        rat_raise("KeyError", v.rat_repr());
     }
 }
 
 fn rat_set_pop<T: Ord + Clone>(s: &mut std::collections::BTreeSet<T>) -> T {
     match s.pop_first() {
         Some(v) => v,
-        None => rat_raise("KeyError", "pop from empty set".to_string()),
+        None => rat_raise("KeyError", "'pop from an empty set'".to_string()),
     }
 }
 
@@ -917,17 +933,215 @@ fn rat_slice_list<T: Clone>(xs: &Vec<T>, start: Option<i64>, stop: Option<i64>, 
     idxs.into_iter().map(|i| xs[i].clone()).collect()
 }
 
+/// Strings are UTF-8, where finding a character by its number means counting from the start.
+/// So that a loop over `s[i]` stays fast, the last long strings used are remembered here.
+#[derive(Clone, Copy)]
+struct RatStrInfo {
+    ptr: usize,
+    len: usize,
+    /// How many characters there are. The same as `len` if they are all ASCII.
+    chars: usize,
+    /// The last character that was looked up, and the byte where it starts.
+    at_char: usize,
+    at_byte: usize,
+}
+
+const RAT_STR_SLOTS: usize = 64;
+
+/// The two slots where the string at `ptr` can be.
+#[inline(always)]
+fn rat_str_slots(ptr: usize) -> [usize; 2] {
+    let i = (ptr as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 58;
+    [i as usize, i as usize ^ 1]
+}
+
+std::thread_local! {
+    static RAT_STR_INFO: [std::cell::Cell<RatStrInfo>; RAT_STR_SLOTS] = const {
+        [const {
+            std::cell::Cell::new(RatStrInfo { ptr: 0, len: 0, chars: 0, at_char: 0, at_byte: 0 })
+        }; RAT_STR_SLOTS]
+    };
+}
+
+/// The addresses of the remembered strings. `RatAlloc` clears an address when its memory is
+/// given back, since another string could get the same one.
+static RAT_STR_PTRS: [std::sync::atomic::AtomicUsize; RAT_STR_SLOTS] =
+    [const { std::sync::atomic::AtomicUsize::new(0) }; RAT_STR_SLOTS];
+
+/// The thread that remembers strings: the first one to ask. Others count every time.
+static RAT_STR_OWNER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+struct RatAlloc;
+
+impl RatAlloc {
+    #[inline(always)]
+    fn forget(ptr: *mut u8) {
+        use std::sync::atomic::Ordering::Relaxed;
+        for i in rat_str_slots(ptr as usize) {
+            if RAT_STR_PTRS[i].load(Relaxed) == ptr as usize {
+                RAT_STR_PTRS[i].store(0, Relaxed);
+            }
+        }
+    }
+}
+
+// SAFETY: every call is passed on to the system allocator unchanged.
+unsafe impl std::alloc::GlobalAlloc for RatAlloc {
+    #[inline]
+    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+        std::alloc::GlobalAlloc::alloc(&std::alloc::System, layout)
+    }
+    #[inline]
+    unsafe fn alloc_zeroed(&self, layout: std::alloc::Layout) -> *mut u8 {
+        std::alloc::GlobalAlloc::alloc_zeroed(&std::alloc::System, layout)
+    }
+    #[inline]
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
+        Self::forget(ptr);
+        std::alloc::GlobalAlloc::dealloc(&std::alloc::System, ptr, layout)
+    }
+    #[inline]
+    unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, size: usize) -> *mut u8 {
+        Self::forget(ptr);
+        std::alloc::GlobalAlloc::realloc(&std::alloc::System, ptr, layout, size)
+    }
+}
+
+#[global_allocator]
+static RAT_ALLOC: RatAlloc = RatAlloc;
+
+fn rat_str_info(s: &str) -> RatStrInfo {
+    use std::sync::atomic::Ordering::Relaxed;
+    let (ptr, len) = (s.as_ptr() as usize, s.len());
+    let count = || {
+        let chars = if s.is_ascii() { len } else { s.chars().count() };
+        RatStrInfo { ptr, len, chars, at_char: 0, at_byte: 0 }
+    };
+    // Counting a short string is faster than looking it up.
+    if len < 64 {
+        return count();
+    }
+    RAT_STR_INFO.with(|slots| {
+        let me = slots.as_ptr() as usize;
+        let owner = RAT_STR_OWNER.load(Relaxed);
+        let is_owner = owner == me
+            || (owner == 0 && RAT_STR_OWNER.compare_exchange(0, me, Relaxed, Relaxed).is_ok());
+        if !is_owner {
+            return count();
+        }
+        let [first, second] = rat_str_slots(ptr);
+        for i in [first, second] {
+            let known = slots[i].get();
+            if RAT_STR_PTRS[i].load(Relaxed) == ptr && known.ptr == ptr && known.len == len {
+                return known;
+            }
+        }
+        let info = count();
+        let held = RAT_STR_PTRS[first].load(Relaxed);
+        let i = if held == 0 || held == ptr { first } else { second };
+        slots[i].set(info);
+        RAT_STR_PTRS[i].store(ptr, Relaxed);
+        info
+    })
+}
+
+fn rat_str_len(s: &str) -> i64 {
+    rat_str_info(s).chars as i64
+}
+
+/// The byte where character number `i` starts. `i` can be one past the last character.
+fn rat_str_byte(s: &str, info: &mut RatStrInfo, i: usize) -> usize {
+    if info.chars == info.len {
+        return i;
+    }
+    let bytes = s.as_bytes();
+    let is_start = |b: usize| b >= bytes.len() || (bytes[b] & 0xC0) != 0x80;
+    // Walk from the closest known character: the first, the last looked up, or the end.
+    let known = [(0, 0), (info.at_char, info.at_byte), (info.chars, info.len)];
+    let (mut c, mut b) = known.into_iter().min_by_key(|(c, _)| c.abs_diff(i)).unwrap();
+    while c < i {
+        b += 1;
+        while !is_start(b) {
+            b += 1;
+        }
+        c += 1;
+    }
+    while c > i {
+        b -= 1;
+        while !is_start(b) {
+            b -= 1;
+        }
+        c -= 1;
+    }
+    (info.at_char, info.at_byte) = (c, b);
+    if info.len >= 64 {
+        RAT_STR_INFO.with(|slots| {
+            for slot in rat_str_slots(info.ptr).map(|i| &slots[i]) {
+                let known = slot.get();
+                if known.ptr == info.ptr && known.len == info.len {
+                    slot.set(*info);
+                }
+            }
+        });
+    }
+    b
+}
+
 fn rat_slice_str(s: &str, start: Option<i64>, stop: Option<i64>, step: Option<i64>) -> String {
-    let chars: Vec<char> = s.chars().collect();
-    let idxs = rat_slice_bounds(chars.len() as i64, start, stop, step.unwrap_or(1));
-    idxs.into_iter().map(|i| chars[i]).collect()
+    let mut info = rat_str_info(s);
+    let step = step.unwrap_or(1);
+    let idxs = rat_slice_bounds(info.chars as i64, start, stop, step);
+    let (Some(&first), Some(&last)) = (idxs.first(), idxs.last()) else {
+        return String::new();
+    };
+    if step == 1 {
+        let from = rat_str_byte(s, &mut info, first);
+        let to = rat_str_byte(s, &mut info, last + 1);
+        return s[from..to].to_string();
+    }
+    idxs.into_iter()
+        .filter_map(|i| s[rat_str_byte(s, &mut info, i)..].chars().next())
+        .collect()
 }
 
 fn rat_str_at(s: &str, idx: i64) -> String {
-    let chars: Vec<char> = s.chars().collect();
-    match rat_norm_index(chars.len(), idx) {
-        Some(i) => chars[i].to_string(),
+    let mut info = rat_str_info(s);
+    match rat_norm_index(info.chars, idx) {
+        Some(i) => s[rat_str_byte(s, &mut info, i)..].chars().take(1).collect(),
         None => panic!("string index out of range"),
+    }
+}
+
+/// A parameter that the function changes in place, for the caller to see, and also gives new
+/// values, which are its own.
+struct RatParam<'a, T> {
+    given: &'a mut T,
+    own: Option<T>,
+}
+
+impl<'a, T> RatParam<'a, T> {
+    fn new(given: &'a mut T) -> Self {
+        RatParam { given, own: None }
+    }
+}
+
+impl<T: Default> RatParam<'_, T> {
+    /// Where to put a new value.
+    fn slot(&mut self) -> &mut T {
+        self.own.get_or_insert_with(T::default)
+    }
+}
+
+impl<T> std::ops::Deref for RatParam<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        self.own.as_ref().unwrap_or(self.given)
+    }
+}
+
+impl<T> std::ops::DerefMut for RatParam<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        self.own.as_mut().unwrap_or(self.given)
     }
 }
 
@@ -995,7 +1209,9 @@ fn rat_input(prompt: &str) -> String {
         let _ = std::io::stdout().flush();
     }
     let mut line = String::new();
-    let _ = std::io::stdin().read_line(&mut line);
+    if matches!(std::io::stdin().read_line(&mut line), Ok(0)) {
+        rat_raise("EOFError", "EOF when reading a line".to_string());
+    }
     if line.ends_with('\n') {
         line.pop();
         if line.ends_with('\r') {

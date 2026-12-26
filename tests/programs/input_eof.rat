@@ -1,0 +1,6 @@
+# The tests run without any input.
+try:
+    x = input()
+    print("got", x)
+except EOFError as e:
+    print("eof", e)

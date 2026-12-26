@@ -1,0 +1,106 @@
+# `x` is a `B` here, and can still be stored as the `A` it was declared as.
+class A:
+    k: int
+    def __init__(self, k: int):
+        self.k = k
+
+
+class B(A):
+    def m(self) -> int:
+        return self.k * 2
+
+
+def f1(x: A) -> tuple[A, int]:
+    if isinstance(x, B):
+        return (x, 1)
+    return (x, 2)
+
+
+def f2(x: A) -> int:
+    if isinstance(x, B):
+        y = x
+        a = y.m()
+        y = A(0)
+        return a + y.k
+    return -1
+
+
+def f3(x: A) -> list[A]:
+    if isinstance(x, B):
+        ys = [x]
+        ys.append(A(3))
+        return ys
+    return []
+
+
+def f4(xs: list[A]) -> list[A]:
+    return [x for x in xs if isinstance(x, B)]
+
+
+def f5(xs: list[A]) -> int:
+    bs = []
+    for x in xs:
+        if isinstance(x, B):
+            bs.append(x)
+    t = 0
+    for b in bs:
+        t += b.m()
+    return t
+
+
+def f6(xs: list[A]) -> list[A]:
+    out = []
+    for x in xs:
+        if isinstance(x, B):
+            out.append(x)
+        else:
+            out.append(x)
+    return out
+
+
+def f7(xs: list[A]) -> dict[str, A]:
+    d = {}
+    for x in xs:
+        if isinstance(x, B):
+            d = {"q": x}
+            d["z"] = A(1)
+    return d
+
+
+def f8(xs: list[A]) -> list[tuple[A, int]]:
+    return [(x, x.m()) for x in xs if isinstance(x, B)]
+
+
+def f9(xs: list[A]) -> dict[int, A]:
+    return {x.k: x for x in xs if isinstance(x, B)}
+
+
+def f10(x: A):
+    if isinstance(x, B):
+        y = x
+        y.k = 100
+        print(y.m(), x.k if False else 0)
+        return x
+    return x
+
+
+def f11(x: A) -> list[tuple[A, int]]:
+    out: list[tuple[A, int]] = []
+    if isinstance(x, B):
+        out.append((x, 1))
+        out = out + [(x, 2)]
+        return [(x, 1), (A(4), 2)]
+    return out
+
+
+def f12(x: A, y: A) -> A:
+    if isinstance(x, B) and isinstance(y, B):
+        z = x if x.m() > y.m() else y
+        z = A(1)
+        return z
+    return x
+xs: list[A] = [A(1), B(2), B(3)]
+r = f1(xs[1])
+print(r[0].k, r[1], f1(xs[0])[1], f2(xs[1]), [a.k for a in f3(xs[1])], len(f4(xs)), f5(xs), len(f6(xs)))
+print([v.k for v in f7(xs).values()], [t[1] for t in f8(xs)], [k for k in f9(xs)])
+print(f10(B(1)).k > 0, len(f11(xs[1])), f12(xs[1], xs[2]).k)

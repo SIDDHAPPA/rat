@@ -54,9 +54,37 @@ struct Checker<'a> {
     pending_numbers: Vec<(NodeId, Type, Span)>,
     /// Item types that may stay unknown (the list is always empty).
     pending_defaults: Vec<(NodeId, Type)>,
+    /// Functions where storing a variable forgets what `isinstance` said about it.
+    widened_fns: HashSet<NodeId>,
+    /// Functions with errors of their own, and the errors of the functions checked meanwhile.
+    failed_fns: HashSet<NodeId>,
+    nested_errors: usize,
 }
 
+/// After `isinstance(x, B)`, `ys = [x]` could mean a list of `B` or of the declared type of `x`.
+/// `B` is tried first. Functions where that is an error are checked again with the declared type.
 pub fn infer_program(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
+    let mut widened = HashSet::new();
+    let mut first_errors = None;
+    loop {
+        let (result, failed) = infer_with(program, &widened);
+        let diags = match result {
+            Ok(typed) => return Ok(typed),
+            Err(diags) => first_errors.get_or_insert(diags),
+        };
+        let count = widened.len();
+        widened.extend(failed);
+        if widened.len() == count {
+            return Err(std::mem::take(diags));
+        }
+    }
+}
+
+/// The result, and the functions with errors that use `isinstance`.
+fn infer_with(
+    program: &Program,
+    widened: &HashSet<NodeId>,
+) -> (Result<Typed, Vec<Diagnostic>>, HashSet<NodeId>) {
     let mut checker = Checker {
         program,
         store: TypeStore::new(),
@@ -75,6 +103,7 @@ pub fn infer_program(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
             fn_values: HashMap::new(),
             lambda_captures: HashMap::new(),
             recursive_fns: HashSet::new(),
+            rebound_params: HashMap::new(),
             user_exceptions: Vec::new(),
             dyn_classes: HashSet::new(),
             class_descendants: HashMap::new(),
@@ -114,6 +143,9 @@ pub fn infer_program(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
         cur_saw_return_value: false,
         pending_numbers: Vec::new(),
         pending_defaults: Vec::new(),
+        widened_fns: widened.clone(),
+        failed_fns: HashSet::new(),
+        nested_errors: 0,
     };
 
     checker.collect_imports();
@@ -155,10 +187,12 @@ pub fn infer_program(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
         checker.cur_ret_annotated = true;
         checker.cur_saw_return_value = false;
 
+        let (errors, _) = checker.start_fn_errors();
         for s in top_stmts {
             checker.check_stmt(s);
         }
         checker.finalize_locals(TOPLEVEL_ID);
+        checker.end_fn_errors(TOPLEVEL_ID, (errors, 0));
     }
 
     // Deep-resolve every node type and signature type.
@@ -205,13 +239,46 @@ pub fn infer_program(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
     }
 
     if checker.diags.is_empty() {
-        Ok(checker.typed)
+        (Ok(checker.typed), HashSet::new())
     } else {
-        Err(checker.diags)
+        // Without an `isinstance`, checking again changes nothing.
+        let failed = if checker.typed.narrowed_class.is_empty() {
+            HashSet::new()
+        } else {
+            checker.failed_fns
+        };
+        (Err(checker.diags), failed)
     }
 }
 
 impl<'a> Checker<'a> {
+    fn start_fn_errors(&mut self) -> (usize, usize) {
+        (self.diags.len(), std::mem::take(&mut self.nested_errors))
+    }
+
+    /// Notes whether the function `id` itself had errors since `start_fn_errors`.
+    fn end_fn_errors(&mut self, id: NodeId, (start, nested): (usize, usize)) {
+        let errors = self.diags.len() - start;
+        if errors > self.nested_errors {
+            self.failed_fns.insert(id);
+        }
+        self.nested_errors = nested + errors;
+    }
+
+    /// Checks an expression whose value is stored somewhere, such as in a variable or a list.
+    fn check_stored(&mut self, expr: &Expr, expected: Option<&Type>) -> Type {
+        let ty = self.check_expr(expr, expected, false);
+        let is_open = expected
+            .map(|t| self.store.deep_resolve(t))
+            .is_none_or(|t| matches!(t, Type::Var(_) | Type::Unknown));
+        if is_open && self.widened_fns.contains(&self.cur_fn_id) {
+            if let Some((declared, _)) = self.typed.narrowed_class.remove(&expr.id) {
+                return self.record_type(expr.id, declared);
+            }
+        }
+        ty
+    }
+
     fn collect_imports(&mut self) {
         let mut seen_crates: HashMap<String, (CrateSpec, Span)> = HashMap::new();
         for item in &self.program.items {
@@ -1464,6 +1531,7 @@ impl<'a> Checker<'a> {
         let saved_saw_ret = std::mem::replace(&mut self.cur_saw_return_value, false);
 
         self.fn_state.insert(key.to_string(), VisitState::Visiting);
+        let errors = self.start_fn_errors();
         self.cur_fn_id = fdef.id;
         self.cur_fn_key = Some(key.to_string());
         self.cur_class = sig.class_name.clone();
@@ -1523,6 +1591,7 @@ impl<'a> Checker<'a> {
 
         self.check_special_method(key, fdef.name_span);
         self.finalize_locals(fdef.id);
+        self.end_fn_errors(fdef.id, errors);
         self.fn_state.insert(key.to_string(), VisitState::Done);
 
         // Restore caller context.
@@ -2146,7 +2215,7 @@ impl<'a> Checker<'a> {
                     } else {
                         None
                     };
-                    let got = self.check_expr(e, hint.as_ref(), false);
+                    let got = self.check_stored(e, hint.as_ref());
                     if let Err((a, b)) = self.compat(&self.cur_ret_ty.clone(), &got) {
                         let ad = self.store.deep_resolve(&a).display();
                         let bd = self.store.deep_resolve(&b).display();
@@ -2171,7 +2240,18 @@ impl<'a> Checker<'a> {
             }
             StmtKind::Assign { target, ann, value } => {
                 let ann_ty = ann.as_ref().map(|a| self.resolve_type_ann(a));
-                let val_ty = self.check_expr(value, ann_ty.as_ref(), false);
+                // `y = x` tells the same about `y` as was known about `x`.
+                let mut copied: Vec<(String, Fact)> = Vec::new();
+                if let (ExprKind::Name(to), ExprKind::Name(from), None) =
+                    (&target.kind, &value.kind, ann)
+                {
+                    if self.widened_fns.contains(&self.cur_fn_id) {
+                        let facts = self.cur_narrowed.iter().filter(|(n, _)| n == from);
+                        copied = facts.map(|(_, f)| (to.clone(), f.clone())).collect();
+                        copied.retain(|(_, f)| matches!(f, Fact::IsClass(_)));
+                    }
+                }
+                let val_ty = self.check_stored(value, ann_ty.as_ref());
                 let is_int_lit = matches!(value.kind, ExprKind::Int(_));
 
                 if let Some(at) = ann_ty {
@@ -2180,6 +2260,7 @@ impl<'a> Checker<'a> {
                 } else {
                     self.assign_target(target, val_ty, value.span, is_int_lit);
                 }
+                self.cur_narrowed.extend(copied);
             }
             StmtKind::AugAssign { target, op, value } => {
                 // Check mutating non-Copy for-loop variable.
@@ -2415,6 +2496,7 @@ impl<'a> Checker<'a> {
         target: &ForTarget,
         iter: &Expr,
         cond: Option<&Expr>,
+        expected: Option<&Type>,
     ) -> Type {
         for v in self.bind_for_target(target, iter) {
             self.cur_for_vars.remove(&v);
@@ -2424,9 +2506,25 @@ impl<'a> Checker<'a> {
             let (yes, _) = self.check_condition_facts(c);
             self.cur_narrowed.extend(yes);
         }
-        let ty = self.check_expr(elt, None, false);
+        let ty = self.check_part(elt, expected);
         self.cur_narrowed = saved;
         ty
+    }
+
+    /// Checks a part of a tuple or comprehension. If it fits the `expected` type, that is its
+    /// type there, so that `(B(), 1)` can be a `tuple[A, int]`.
+    fn check_part(&mut self, expr: &Expr, expected: Option<&Type>) -> Type {
+        let got = self.check_stored(expr, expected);
+        let want = expected.map(|t| self.store.deep_resolve(t));
+        match want {
+            Some(want) if !want.has_unresolved_var() && want != Type::Unknown => {
+                match self.compat(&want, &got) {
+                    Ok(_) => want,
+                    Err(_) => got,
+                }
+            }
+            _ => got,
+        }
     }
 
     fn assign_target(&mut self, target: &Expr, val_ty: Type, span: Span, is_int_lit: bool) {
@@ -3105,13 +3203,21 @@ impl<'a> Checker<'a> {
                     let elem = elem_hint.unwrap_or_else(|| self.store.fresh_var());
                     let mut saw_float = false;
                     let mut all_num = true;
-                    let pass_hint = if has_elem_hint && matches!(elem, Type::Fn(_, _)) {
+                    let is_nested = matches!(
+                        elem,
+                        Type::Fn(_, _) | Type::Tuple(_) | Type::List(_) | Type::Dict(_, _)
+                    );
+                    let pass_hint = if has_elem_hint && is_nested {
                         Some(elem.clone())
                     } else {
                         None
                     };
                     for e in elts {
-                        let et = self.check_expr(e, pass_hint.as_ref(), false);
+                        let et = if has_elem_hint {
+                            self.check_expr(e, pass_hint.as_ref(), false)
+                        } else {
+                            self.check_stored(e, None)
+                        };
                         let re = self.store.deep_resolve(&et);
                         if re == Type::Float {
                             saw_float = true;
@@ -3184,11 +3290,16 @@ impl<'a> Checker<'a> {
                 }
             }
             ExprKind::Tuple(elts) => {
-                let ts: Vec<Type> = elts
-                    .iter()
-                    .map(|e| self.check_expr(e, None, false))
-                    .collect();
-                Type::Tuple(ts)
+                let want = match expected.map(|t| self.store.deep_resolve(t)) {
+                    Some(Type::Tuple(ts)) if ts.len() == elts.len() => ts,
+                    Some(Type::Optional(t)) => match *t {
+                        Type::Tuple(ts) if ts.len() == elts.len() => ts,
+                        _ => Vec::new(),
+                    },
+                    _ => Vec::new(),
+                };
+                let parts = elts.iter().enumerate();
+                Type::Tuple(parts.map(|(i, e)| self.check_part(e, want.get(i))).collect())
             }
             ExprKind::Dict(entries) => {
                 let (kh, vh) = match expected.map(|t| self.store.deep_resolve(t)) {
@@ -3216,7 +3327,7 @@ impl<'a> Checker<'a> {
                             k.span,
                         ));
                     }
-                    let vt = self.check_expr(v, Some(&val_ty), false);
+                    let vt = self.check_stored(v, Some(&val_ty));
                     if let Err((a, b)) = self.compat(&val_ty, &vt) {
                         self.diags.push(Diagnostic::new(
                             format!(
@@ -3269,7 +3380,11 @@ impl<'a> Checker<'a> {
                 iter,
                 cond,
             } => {
-                let et = self.check_comprehension(elt, target, iter, cond.as_deref());
+                let want = match expected.map(|t| self.store.deep_resolve(t)) {
+                    Some(Type::Dict(k, v)) => Some(Type::Tuple(vec![*k, *v])),
+                    _ => None,
+                };
+                let et = self.check_comprehension(elt, target, iter, cond.as_deref(), want.as_ref());
                 let Type::Tuple(kv) = self.store.deep_resolve(&et) else {
                     unreachable!("the parser builds a tuple");
                 };
@@ -3290,17 +3405,17 @@ impl<'a> Checker<'a> {
                 iter,
                 cond,
             } => {
-                let et = self.check_comprehension(elt, target, iter, cond.as_deref());
+                let et = self.check_comprehension(elt, target, iter, cond.as_deref(), None);
                 Type::List(Box::new(et))
             }
             ExprKind::IfElse { cond, then, other } => {
                 let (yes, no) = self.check_condition_facts(cond);
                 let saved = self.cur_narrowed.clone();
                 self.cur_narrowed.extend(yes);
-                let t = self.check_expr(then, expected, false);
+                let t = self.check_stored(then, expected);
                 self.cur_narrowed = saved.clone();
                 self.cur_narrowed.extend(no);
-                let o = self.check_expr(other, expected, false);
+                let o = self.check_stored(other, expected);
                 self.cur_narrowed = saved;
                 self.either_type(expected, &t, &o, expr.span)
             }
@@ -3310,7 +3425,7 @@ impl<'a> Checker<'a> {
                 iter,
                 cond,
             } => {
-                let et = self.check_comprehension(elt, target, iter, cond.as_deref());
+                let et = self.check_comprehension(elt, target, iter, cond.as_deref(), None);
                 let re = self.store.deep_resolve(&et);
                 if re != Type::Unknown && !re.is_valid_dict_key() {
                     self.diags.push(Diagnostic::new(
@@ -3329,7 +3444,11 @@ impl<'a> Checker<'a> {
                 iter,
                 cond,
             } => {
-                let et = self.check_comprehension(elt, target, iter, cond.as_deref());
+                let want = match expected.map(|t| self.store.deep_resolve(t)) {
+                    Some(Type::List(t)) => Some(*t),
+                    _ => None,
+                };
+                let et = self.check_comprehension(elt, target, iter, cond.as_deref(), want.as_ref());
                 Type::List(Box::new(et))
             }
             ExprKind::Index { value, index } => {
@@ -6084,7 +6203,7 @@ impl<'a> Checker<'a> {
 
     /// Checks an argument that is stored in or looked up in a container of `want` items.
     fn check_item_arg(&mut self, arg: &CallArg, want: &Type) {
-        let got = self.check_expr(&arg.value, Some(want), false);
+        let got = self.check_stored(&arg.value, Some(want));
         self.check_assign_compat(want, &got, &arg.value, None);
     }
 

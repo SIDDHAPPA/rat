@@ -1,0 +1,58 @@
+# Classes with fields of their own base class or protocol.
+class E:
+    pass
+
+
+class H:
+    e: E
+    n: int
+    def __init__(self, e: E, n: int):
+        self.e = e
+        self.n = n
+
+
+class Q(E):
+    h: H
+    def __init__(self, h: H):
+        self.h = h
+
+
+class R(Q):
+    k: int
+    def __init__(self, h: H, k: int):
+        self.h = h
+        self.k = k
+
+
+def depth(e: E) -> int:
+    if isinstance(e, R):
+        e.k += 1
+        e.h.n += e.k
+        return 100 + depth(e.h.e)
+    if isinstance(e, Q):
+        return 1 + depth(e.h.e)
+    return 0
+
+
+def up(q: Q):
+    q.h.n = 77
+
+
+def edit(e: E):
+    if isinstance(e, Q):
+        up(e)
+        e.h = H(E(), 5)
+        print(e.h.n)
+        up(e)
+        print(e.h.n)
+x = Q(H(R(H(E(), 1), 4), 2))
+print(depth(x))
+r = R(H(x, 1), 9)
+print(depth(r), r.k, r.h.n)
+edit(r)
+edit(x)
+print(r.h.n, x.h.n)
+ls = [Q(H(E(), i)) for i in range(5)]
+for i in range(5):
+    edit(ls[i])
+print(sum([q.h.n for q in ls]))

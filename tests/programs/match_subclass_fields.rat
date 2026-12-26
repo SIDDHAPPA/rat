@@ -1,0 +1,37 @@
+class E:
+    k: int = 0
+
+
+class A(E):
+    l: E
+
+
+class T(E):
+    p: tuple[E, E]
+
+
+def f(e: E, xs: list[E]) -> int:
+    xs.append(e)
+    match e:
+        case A(l=l):
+            return 1 + f(l, xs)
+        case T(p=(a, b)):
+            return f(a, xs) + f(b, xs)
+        case _:
+            return 0
+z: list[E] = []
+q = A(0, A(0, E()))
+print(f(q, z), len(z), q == q, q)
+print(f(T(0, (q, E(3))), z), len(z))
+
+
+def g(xs: list[int], v: tuple[int, list[int]]):
+    xs.append(1)
+    match v:
+        case (n, xs):
+            xs.append(n)
+            print(xs)
+    print(xs)
+r = [0]
+g(r, (5, [6]))
+print(r)
