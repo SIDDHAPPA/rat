@@ -1,0 +1,22 @@
+# Log report: the output is the same as in Python.
+import re
+import json
+from collections import Counter, defaultdict
+LOG = """2024-01-02 10:00:01 INFO server started port=8080
+2024-01-02 10:00:05 ERROR db failed code=500 user=ann
+2024-01-03 11:10:00 WARN slow query ms=1200
+2024-01-03 11:12:00 ERROR timeout code=504 user=bob
+"""
+LINE = re.compile(r"^(?P<date>\d{4}-\d\d-\d\d) (?P<time>[\d:]+) (?P<level>[A-Z]+) (?P<msg>.*)$")
+levels: Counter[str] = Counter()
+by_day: dict[str, list[str]] = defaultdict(list)
+for line in LOG.splitlines():
+    m = LINE.match(line)
+    if not m:
+        continue
+    levels[m.group("level")] += 1
+    by_day[m.group("date")].append(m.group("msg"))
+    fields = dict(re.findall(r"(\w+)=(\w+)", m.group("msg")))
+    if "code" in fields:
+        print(fields["code"], fields.get("user", "?"))
+print(json.dumps({"levels": levels.most_common(), "days": {d: len(v) for d, v in by_day.items()}, "ok": True}, indent=2))

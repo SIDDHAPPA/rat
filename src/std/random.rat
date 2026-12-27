@@ -1,0 +1,119 @@
+# Gives the same numbers as Python for the same seed.
+import math
+
+extern def seed_with(n: int) -> None = "rat_random_seed"
+extern def seed_from_time() -> None = "rat_random_seed_any"
+extern def random() -> float = "rat_random"
+extern def below(n: int) -> int = "rat_random_below"
+extern def next_gauss() -> float = "rat_random_gauss"
+
+
+def seed(a: int | None = None) -> None:
+    if a is None:
+        seed_from_time()
+    else:
+        seed_with(a)
+
+
+def randrange(start: int, stop: int | None = None, step: int = 1) -> int:
+    if stop is None:
+        if start <= 0:
+            raise ValueError("empty range for randrange()")
+        return below(start)
+    if step == 0:
+        raise ValueError("zero step for randrange()")
+    width = stop - start
+    n = (width + step - 1) // step if step > 0 else (width + step + 1) // step
+    if n <= 0:
+        raise ValueError(f"empty range in randrange({start}, {stop})")
+    return start + step * below(n)
+
+
+def randint(a: int, b: int) -> int:
+    if b < a:
+        raise ValueError(f"empty range in randint({a}, {b})")
+    return a + below(b - a + 1)
+
+
+def uniform(a: float, b: float) -> float:
+    return a + (b - a) * random()
+
+
+def gauss(mu: float = 0.0, sigma: float = 1.0) -> float:
+    return mu + next_gauss() * sigma
+
+
+def expovariate(lambd: float = 1.0) -> float:
+    return -math.log(1.0 - random()) / lambd
+
+
+def choice[T](seq: list[T]) -> T:
+    if len(seq) == 0:
+        raise IndexError("Cannot choose from an empty sequence")
+    return seq[below(len(seq))]
+
+
+def shuffle[T](x: list[T]) -> None:
+    for i in range(len(x) - 1, 0, -1):
+        j = below(i + 1)
+        x[i], x[j] = x[j], x[i]
+
+
+def sample[T](population: list[T], k: int) -> list[T]:
+    n = len(population)
+    if k < 0 or k > n:
+        raise ValueError("Sample larger than population or is negative")
+    out: list[T] = []
+    size = 21
+    if k > 5:
+        power = 1
+        while power < k * 3:
+            power *= 4
+        size += power
+    if n <= size:
+        pool = [i for i in range(n)]
+        for i in range(k):
+            j = below(n - i)
+            out.append(population[pool[j]])
+            pool[j] = pool[n - i - 1]
+    else:
+        used: set[int] = set()
+        for i in range(k):
+            j = below(n)
+            while j in used:
+                j = below(n)
+            used.add(j)
+            out.append(population[j])
+    return out
+
+
+def choices[T](population: list[T], weights: list[float] | None = None, k: int = 1) -> list[T]:
+    n = len(population)
+    if n == 0:
+        raise IndexError("list index out of range")
+    out: list[T] = []
+    if weights is None:
+        for _ in range(k):
+            out.append(population[int(random() * n)])
+        return out
+    if len(weights) != n:
+        raise ValueError("The number of weights does not match the population")
+    sums: list[float] = []
+    total = 0.0
+    for w in weights:
+        total += w
+        sums.append(total)
+    if total <= 0.0:
+        raise ValueError("Total of weights must be greater than zero")
+    for _ in range(k):
+        x = random() * total
+        lo = 0
+        hi = n - 1
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if x < sums[mid]:
+                hi = mid
+            else:
+                lo = mid + 1
+        out.append(population[lo])
+    return out

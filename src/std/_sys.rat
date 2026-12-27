@@ -1,0 +1,14 @@
+extern def std_file(which: int) -> File = "rat_sys_file"
+extern def platform_name() -> str = "rat_sys_platform"
+
+maxsize = 9223372036854775807
+byteorder = "little"
+
+
+def setrecursionlimit(limit: int) -> None:
+    if limit < 1:
+        raise ValueError("recursion limit must be greater or equal than 1")
+
+
+def getrecursionlimit() -> int:
+    return 1000

@@ -1,2 +1,2 @@
 import sys
-sys.exit("a")
+sys.exit([1])

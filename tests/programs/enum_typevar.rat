@@ -1,0 +1,20 @@
+# Typevar: the output is the same as in Python.
+from typing import TypeVar, Generic, Optional
+T = TypeVar("T")
+K = TypeVar("K")
+class Stack(Generic[T]):
+    def __init__(self) -> None:
+        self.items: list[T] = []
+    def push(self, x: T) -> None:
+        self.items.append(x)
+    def pop(self) -> T:
+        return self.items.pop()
+    def peek(self) -> Optional[T]:
+        return self.items[-1] if self.items else None
+s: Stack[int] = Stack()
+s.push(1)
+s.push(2)
+print(s.pop(), s.peek())
+def first(xs: list[T], default: T) -> T:
+    return xs[0] if xs else default
+print(first([], 3), first(["a"], "b"))

@@ -1,0 +1,13 @@
+# The compiler writes these calls out, because the result depends on the fields of `obj`.
+
+
+def asdict[T](obj: T) -> dict[str, int]:
+    raise TypeError("asdict() should be called on dataclass instances")
+
+
+def astuple[T](obj: T) -> list[int]:
+    raise TypeError("astuple() should be called on dataclass instances")
+
+
+def replace[T](obj: T) -> T:
+    raise TypeError("replace() should be called on dataclass instances")

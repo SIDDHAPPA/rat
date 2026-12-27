@@ -1,0 +1,66 @@
+# Changing the loop variable changes the items of the list, also through calls.
+class P:
+    v: int
+
+    def add(self) -> None:
+        self.v += 10
+
+
+def bump(p: P) -> None:
+    p.v += 1
+
+
+def grow(xs: list[int]) -> None:
+    xs.append(1)
+
+
+def show(xs: list[int]) -> None:
+    print(xs)
+
+
+def app(xs: list[int], f: Callable[[list[int]], None] = grow) -> None:
+    f(xs)
+
+
+def use[T](x: T, f: Callable[[T], None]) -> None:
+    f(x)
+
+
+f: Callable[[P], None] = bump
+ps = [P(1), P(2)]
+for x in ps:
+    f(x)
+for x in ps:
+    x.v *= 2
+print(ps)
+for x in [P(5), P(6)]:
+    x.add()
+named = {"a": P(1)}
+for x in named.values():
+    x.add()
+print(named)
+
+rows = [[1], [2]]
+for row in rows:
+    app(row, lambda v: print(v))
+    app(row)
+for row in rows:
+    use(row, grow)
+print(rows)
+fs: list[Callable[[list[int]], None]] = [show]
+fs.append(grow)
+for row in rows:
+    for g in fs:
+        g(row)
+for row in rows:
+    row.append(0)
+for row in rows:
+    row.sort()
+for row in rows:
+    del row[0]
+print(rows)
+
+sets = [{1}, {2}]
+for s in sets:
+    s |= {3}
+print(sets)

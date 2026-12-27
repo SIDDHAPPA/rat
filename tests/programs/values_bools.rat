@@ -1,0 +1,17 @@
+# Bools: the output is the same as in Python.
+xs: list[int] = []
+n = 5
+e = not xs
+f = not n
+print(e, f, not "", not 0.0, [not v for v in [0, 1]])
+class B:
+    def __init__(self) -> None:
+        self.v: list[int] = []
+    def __len__(self) -> int:
+        return len(self.v)
+b = B()
+if not b:
+    print("empty")
+while not b:
+    b.v.append(1)
+print(not b, bool(b), 1 if b else 2)

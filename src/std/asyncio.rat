@@ -1,0 +1,13 @@
+# The compiler turns these calls into `await`, `gather` and `sleep_ms`.
+
+
+def run(main: int) -> None:
+    raise TypeError("asyncio.run needs one call of an `async def` function")
+
+
+def gather(tasks: int) -> None:
+    raise TypeError("write `await asyncio.gather(...)`")
+
+
+def sleep(delay: float) -> None:
+    raise TypeError("write `await asyncio.sleep(...)`")

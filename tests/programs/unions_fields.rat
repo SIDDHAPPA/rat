@@ -48,7 +48,7 @@ print(s.show(), s.show())
 xs: list[int | str] = []
 feed(xs)
 print(xs, reads(Dog("abc")), reads(4))
-copy = xs
+copy = list(xs)
 copy.append(1)
 print(xs, copy, xs == copy, xs == ["fed"])
 s.pair = ("p", True)

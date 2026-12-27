@@ -1,0 +1,13 @@
+defaultdict(<class 'list'>, {'a': ['apple', 'avocado'], 'A': ['apple', 'avocado'], 'b': ['bob', 'bed'], 'B': ['bob', 'bed']}) 4 True False
+1 0 4 {'b': 1, 'a': 3, 'n': 2, 'zz': 0} [('a', 3), ('b', 1), ('n', 2), ('zz', 0)]
+b 1
+a 3
+n 2
+zz 0
+b
+a
+n
+zz
+defaultdict(<class 'set'>, {'a': {1}}) None ['a']
+0
+6 2 5

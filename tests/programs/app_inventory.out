@@ -1,0 +1,4 @@
+7.5 Item(sku='a', price=2.5, cat=<Cat.TOY: 'toy'>, qty=1)
+short a: want 2, have 1 1 1
+no 'zz'
+{'toy': 2.5, 'food': 10.0} 2 True toy

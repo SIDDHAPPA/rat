@@ -1,0 +1,9 @@
+# Keep last: the output is the same as in Python.
+last: Exception | None = None
+for i in range(3):
+    try:
+        if i < 2:
+            raise ValueError(f"no {i}")
+    except ValueError as e:
+        last = e
+print(last)

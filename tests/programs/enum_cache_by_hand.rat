@@ -1,0 +1,21 @@
+# Cache by hand: the output is the same as in Python.
+c: dict[int, int] = {}
+def plain(n: int) -> int:
+    return n if n < 2 else fib(n - 1) + fib(n - 2)
+def fib(n: int) -> int:
+    if n not in c:
+        c[n] = plain(n)
+    return c[n]
+print(fib(50))
+def solve(k: int) -> int:
+    c2: dict[tuple[int, int], int] = {}
+    def p2(i: int, j: int) -> int:
+        if i == 0 or j == 0:
+            return k
+        return go(i - 1, j) + go(i, j - 1)
+    def go(i: int, j: int) -> int:
+        if (i, j) not in c2:
+            c2[(i, j)] = p2(i, j)
+        return c2[(i, j)]
+    return go(10, 10)
+print(solve(1))

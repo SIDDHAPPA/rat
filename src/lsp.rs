@@ -1382,7 +1382,7 @@ fn handle_completion(doc: &DocState, uri: &str, line0: usize, col0: usize) -> Js
                                         }
                                     }
                                 }
-                                crate::types::Type::Dict(_, _) | crate::types::Type::HashDict(_, _) => {
+                                crate::types::Type::Dict(_, _) => {
                                     for m in crate::check::builtins::DICT_METHODS {
                                         if m.starts_with(partial) {
                                             items.push(completion_item(m, 2.0, Some("dict")));

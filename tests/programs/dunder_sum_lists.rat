@@ -1,0 +1,2 @@
+# Sum lists: the output is the same as in Python.
+print(sum([[1], [2, 3]], []), sum([["a"], ["b"]], ["z"]), sum(([x] * x for x in range(4)), []), sum([1, 2], 10))

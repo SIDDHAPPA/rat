@@ -1,0 +1,7 @@
+# Func taking exc: the output is the same as in Python.
+def show(e: Exception) -> str:
+    return f"{type(e).__name__}: {e}"
+try:
+    raise ValueError("a")
+except ValueError as e:
+    print(show(e))

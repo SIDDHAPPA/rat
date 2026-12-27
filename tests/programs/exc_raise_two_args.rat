@@ -1,0 +1,5 @@
+# Raise two args: the output is the same as in Python.
+try:
+    raise ValueError("a", 3)
+except ValueError as e:
+    print(e)

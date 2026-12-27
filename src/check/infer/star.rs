@@ -15,7 +15,7 @@ pub(super) fn operand(arg: &Expr) -> Option<&Expr> {
 
 /// Are these the items of a value that isn't a list, and has an end?
 fn can_unpack(ty: &Type) -> bool {
-    matches!(ty, Type::Str | Type::Set(_) | Type::DictKeys(_) | Type::DictValues(_) | Type::Dict(..) | Type::HashDict(..))
+    matches!(ty, Type::Str | Type::Set(_) | Type::DictKeys(_) | Type::DictValues(_) | Type::Dict(..))
 }
 
 fn can_repeat(e: &Expr) -> bool {
@@ -27,11 +27,11 @@ fn can_repeat(e: &Expr) -> bool {
 }
 
 impl<'a> Checker<'a> {
-    fn new_expr(&mut self, kind: ExprKind, span: Span) -> Expr {
+    pub(super) fn new_expr(&mut self, kind: ExprKind, span: Span) -> Expr {
         Expr { id: self.synthetic_id(), kind, span }
     }
 
-    fn copy_expr(&mut self, e: &Expr) -> Expr {
+    pub(super) fn copy_expr(&mut self, e: &Expr) -> Expr {
         crate::inherit::clone_expr_fresh(e, &mut self.next_synthetic)
     }
 
@@ -258,6 +258,7 @@ impl<'a> Checker<'a> {
                 return Type::Tuple(parts.map(|((t, v), ty)| self.unpack_value(t, v, ty.clone())).collect());
             }
         }
+        let ty = self.as_iterable(value, ty);
         let found = self.store.deep_resolve(&ty);
         let is_list = matches!(found, Type::List(_));
         if !is_list && !can_unpack(&found) {

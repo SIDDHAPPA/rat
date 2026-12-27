@@ -1,0 +1,9 @@
+import re
+print(re.sub(r"(\w)(\d)?", r"<\2\1>", "a1 é2b"), re.sub("x*", "-", "abxd"), re.sub("a", "b", "xyz"), re.sub("a", r"\n\\", "bab", count=1))
+print(re.subn(r"(?P<n>\d+)", r"[\g<n>\g<0>\g<1>]", "é 12 ü 3"), re.sub("é", "e", "éaéü"), re.sub("", "-", ""), re.sub("$", "!", "a\n"))
+p = re.compile("[aeiou]", re.I)
+print(p.sub("*", "Education"), p.subn("", "Education"), p.sub(lambda m: m.group().upper(), "Education"))
+try:
+    re.sub("a", r"\2", "a")
+except re.error as e:
+    print("bad", e)

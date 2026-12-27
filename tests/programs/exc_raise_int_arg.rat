@@ -1,0 +1,5 @@
+# Raise int arg: the output is the same as in Python.
+try:
+    raise ValueError(3)
+except ValueError as e:
+    print(e)

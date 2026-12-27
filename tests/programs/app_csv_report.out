@@ -1,0 +1,6 @@
+'name,dept,salary\n"Ann, B",Eng,120\n"Bob ""x""",Ops,80.5\n"Cid\nD",Eng,\n,Eng,True\nZed,Eng,1\n\n'
+['name', 'dept', 'salary']
+{'Eng': ['Ann, B', 'Cid\nD', '', 'Zed'], 'Ops': ['Bob "x"']}
+['name', 'dept', 'salary'] [['Ann, B', 'Eng', '120'], ['Bob "x"', 'Ops', '80.5'], ['Cid\nD', 'Eng', ''], ['', 'Eng', 'True'], ['Zed', 'Eng', '1'], []]
+'a,b\n1,x\n2.5,\n'
+[['a', 'b', 'c;d'], [], ['1', '2', '3']]

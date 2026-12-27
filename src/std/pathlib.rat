@@ -1,0 +1,173 @@
+import os
+import _ospath
+
+extern def glob_in(path: str, pattern: str) -> list[str] = "rat_os_glob"
+extern def matches(name: str, pattern: str) -> bool = "rat_os_match"
+extern def touch_file(path: str) -> None = "rat_os_touch"
+
+
+def cleaned(parts: list[str]) -> str:
+    text = ""
+    for p in parts:
+        if p.startswith("/"):
+            text = p
+        elif text == "":
+            text = p
+        else:
+            text += "/" + p
+    start = "/" if text.startswith("/") else ""
+    names = [p for p in text.split("/") if p and p != "."]
+    out = start + "/".join(names)
+    return out if out else "."
+
+
+class Path:
+    def __init__(self, *parts: str) -> None:
+        self.text = cleaned(list(parts))
+
+    def __str__(self) -> str:
+        return self.text
+
+    def __repr__(self) -> str:
+        return f"PosixPath({self.text!r})"
+
+    def __fspath__(self) -> str:
+        return self.text
+
+    def __eq__(self, other: "Path") -> bool:
+        return self.text == other.text
+
+    def __hash__(self) -> int:
+        return hash(self.text)
+
+    def __lt__(self, other: "Path") -> bool:
+        return self.text.split("/") < other.text.split("/")
+
+    def __truediv__(self, other: str) -> "Path":
+        return Path(self.text, other)
+
+    def joinpath(self, *parts: str) -> "Path":
+        return Path(self.text, *parts)
+
+    @staticmethod
+    def cwd() -> "Path":
+        return Path(_ospath.cwd())
+
+    @staticmethod
+    def home() -> "Path":
+        return Path(_ospath.home())
+
+    @property
+    def name(self) -> str:
+        last = _ospath.basename(self.text)
+        return "" if last == "." else last
+
+    @property
+    def suffix(self) -> str:
+        return _ospath.splitext(self.name)[1]
+
+    @property
+    def stem(self) -> str:
+        return _ospath.splitext(self.name)[0]
+
+    @property
+    def parent(self) -> "Path":
+        return Path(_ospath.dirname(self.text))
+
+    @property
+    def parents(self) -> "list[Path]":
+        out: list[Path] = []
+        p = self.text
+        while p != "." and p != "/":
+            p = cleaned([_ospath.dirname(p)])
+            out.append(Path(p))
+        return out
+
+    @property
+    def parts(self) -> list[str]:
+        names = [p for p in self.text.split("/") if p and p != "."]
+        return ["/"] + names if self.text.startswith("/") else names
+
+    def with_name(self, name: str) -> "Path":
+        return Path(_ospath.dirname(self.text), name)
+
+    def with_suffix(self, suffix: str) -> "Path":
+        if self.name == "":
+            raise ValueError(f"{self!r} has an empty name")
+        return self.with_name(self.stem + suffix)
+
+    def is_absolute(self) -> bool:
+        return self.text.startswith("/")
+
+    def as_posix(self) -> str:
+        return self.text
+
+    def match(self, pattern: str) -> bool:
+        return matches(self.name, pattern)
+
+    def relative_to(self, other: str) -> "Path":
+        base = Path(other).text
+        if base == ".":
+            return Path(self.text)
+        if self.text == base:
+            return Path(".")
+        start = base if base.endswith("/") else base + "/"
+        if not self.text.startswith(start):
+            raise ValueError(f"{self.text!r} is not in the subpath of {base!r}")
+        return Path(self.text[len(start):])
+
+    def resolve(self) -> "Path":
+        return Path(_ospath.realpath(self.text))
+
+    def absolute(self) -> "Path":
+        return Path(_ospath.cwd(), self.text)
+
+    def expanduser(self) -> "Path":
+        return Path(_ospath.expanduser(self.text))
+
+    def exists(self) -> bool:
+        return _ospath.exists(self.text)
+
+    def is_file(self) -> bool:
+        return _ospath.isfile(self.text)
+
+    def is_dir(self) -> bool:
+        return _ospath.isdir(self.text)
+
+    def read_text(self, encoding: str = "utf-8") -> str:
+        text = os.read_text(self.text)
+        return text.replace("\r\n", "\n").replace("\r", "\n") if "\r" in text else text
+
+    def write_text(self, data: str, encoding: str = "utf-8") -> int:
+        os.write_text(self.text, data)
+        return len(data)
+
+    def open(self, mode: str = "r", encoding: str = "utf-8") -> File:
+        return open(self.text, mode)
+
+    def touch(self) -> None:
+        touch_file(self.text)
+
+    def mkdir(self, mode: int = 511, parents: bool = False, exist_ok: bool = False) -> None:
+        os.make_dir(self.text, parents, exist_ok)
+
+    def rmdir(self) -> None:
+        os.rmdir(self.text)
+
+    def unlink(self, missing_ok: bool = False) -> None:
+        if missing_ok and not _ospath.exists(self.text):
+            return
+        os.delete(self.text)
+
+    def rename(self, target: str) -> "Path":
+        os.rename(self.text, target)
+        return Path(target)
+
+    def iterdir(self) -> "list[Path]":
+        return [Path(self.text, n) for n in os.listdir(self.text)]
+
+    def glob(self, pattern: str) -> "list[Path]":
+        return [Path(p) for p in glob_in(self.text, pattern)]
+
+    def rglob(self, pattern: str) -> "list[Path]":
+        return [Path(p) for p in glob_in(self.text, "**/" + pattern)]

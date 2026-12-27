@@ -1,0 +1,16 @@
+# Branches and tuples: the output is the same as in Python.
+class C:
+    def __init__(self, a: int, b: str | None = None) -> None:
+        if a > 2:
+            self.kind = "big"
+        elif a > 1:
+            self.kind = "mid"
+        else:
+            self.kind = "small"
+        self.lo, self.hi = 0, a * 1.5
+        self.b = b
+        self.m = max(a, 3)
+        self.words = "a b c".split()
+        self.other = self.m + 1
+c = C(2)
+print(c.kind, c.lo, c.hi, c.b, c.m, c.words, c.other)

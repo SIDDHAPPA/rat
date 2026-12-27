@@ -1,0 +1,11 @@
+# Generic queue: the output is the same as in Python.
+class Q[T]:
+    def __init__(self, items: list[T]) -> None:
+        self.items: list[T] = items
+        self.start = 0
+    def popleft(self) -> T:
+        x = self.items[self.start]
+        self.start += 1
+        return x
+q = Q([1, 2])
+print(q.popleft(), q.popleft())

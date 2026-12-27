@@ -1,0 +1,6 @@
+class A(ABC):
+    @abstractmethod
+    def f(self) -> int: ...
+
+
+A()

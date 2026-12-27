@@ -1,0 +1,8 @@
+# Param: the output is the same as in Python.
+from collections import defaultdict, Counter
+def group(xs: list[str]) -> dict[int, list[str]]:
+    out: dict[int, list[str]] = defaultdict(list)
+    for x in xs:
+        out[len(x)].append(x)
+    return out
+print(dict(group(["a", "bb", "c"])))

@@ -15,7 +15,7 @@ class Box[T]:
         if self.size == 3:
             raise ValueError("three")
         self.val = val
-        if len(extra) > 4 and self.next is not None:
+        if len(self.extra) > 5 and self.next is not None:
             self.next.val = val
             raise ValueError("long")
 

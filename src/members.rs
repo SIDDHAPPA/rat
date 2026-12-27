@@ -7,7 +7,6 @@
 //! object, as in `dog.count`, gets such a method too.
 
 use crate::ast::*;
-use crate::check::BUILTIN_EXCEPTIONS;
 use crate::constants::local_names;
 use crate::diagnostics::{Diagnostic, Span};
 use std::collections::{HashMap, HashSet};
@@ -313,7 +312,7 @@ impl Resolver {
             match self.classes.get(class).map(|c| c.base.as_deref()) {
                 Some(Some(base)) => class = base,
                 Some(None) => return true,
-                None => return !BUILTIN_EXCEPTIONS.contains(&class) && class != "Protocol",
+                None => return class != "Protocol",
             }
         }
         false

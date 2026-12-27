@@ -1,2 +1,2 @@
-a slice with a step can't be changed in Rat yet
-2:6
+list elements must have the same type: expected `int`, got `str`
+2:12

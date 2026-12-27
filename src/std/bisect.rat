@@ -1,0 +1,40 @@
+def bisect_left[T](a: list[T], x: T, lo: int = 0, hi: int | None = None) -> int:
+    if lo < 0:
+        raise ValueError("lo must be non-negative")
+    end = len(a) if hi is None else hi
+    while lo < end:
+        mid = (lo + end) // 2
+        if a[mid] < x:
+            lo = mid + 1
+        else:
+            end = mid
+    return lo
+
+
+def bisect_right[T](a: list[T], x: T, lo: int = 0, hi: int | None = None) -> int:
+    if lo < 0:
+        raise ValueError("lo must be non-negative")
+    end = len(a) if hi is None else hi
+    while lo < end:
+        mid = (lo + end) // 2
+        if x < a[mid]:
+            end = mid
+        else:
+            lo = mid + 1
+    return lo
+
+
+def bisect[T](a: list[T], x: T, lo: int = 0, hi: int | None = None) -> int:
+    return bisect_right(a, x, lo, hi)
+
+
+def insort[T](a: list[T], x: T) -> None:
+    a.insert(bisect_right(a, x), x)
+
+
+def insort_right[T](a: list[T], x: T) -> None:
+    a.insert(bisect_right(a, x), x)
+
+
+def insort_left[T](a: list[T], x: T) -> None:
+    a.insert(bisect_left(a, x), x)

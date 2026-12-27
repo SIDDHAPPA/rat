@@ -1,0 +1,21 @@
+{'b': 3, 'a': 2} 3
+[[1.5, 2.25], []]
+{'i': 1, 'f': 1.5, 's': 'xé\n😀', 'l': ['p', 'q'], 'n': None, 't': True}
+i 2
+l 2
+t bool
+bad Expecting value: line 1 column 1 (char 0)
+bad Illegal trailing comma before end of array: line 1 column 3 (char 2)
+bad Expecting ':' delimiter: line 1 column 6 (char 5)
+bad Expecting property name enclosed in double quotes: line 1 column 2 (char 1)
+bad Expecting ',' delimiter: line 1 column 4 (char 3)
+bad Extra data: line 1 column 5 (char 4)
+bad Unterminated string starting at: line 1 column 1 (char 0)
+bad Expecting value: line 3 column 2 (char 9)
+bad Invalid \escape: line 1 column 2 (char 1)
+bad Expecting value: line 1 column 1 (char 0)
+bad Illegal trailing comma before end of object: line 1 column 8 (char 7)
+bad Expecting value: line 1 column 1 (char 0)
+bad Expecting ',' delimiter: line 1 column 3 (char 2)
+bad Invalid control character at: line 1 column 2 (char 1)
+value error Expecting value: line 1 column 2 (char 1)

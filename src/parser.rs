@@ -5,7 +5,10 @@ use crate::members::{CLASS, GET, PUT, STATIC};
 use crate::nest::{flatten, InnerClass, Inside};
 use std::collections::HashMap;
 
+mod percent;
 mod walrus;
+
+use crate::decorators::Decorator;
 
 struct Parser {
     tokens: Vec<Token>,
@@ -17,6 +20,12 @@ struct Parser {
     block_depth: usize,
     /// Statements that belong right after the one just returned.
     more_stmts: Vec<Stmt>,
+    /// The names of `T = TypeVar("T")`.
+    type_vars: Vec<String>,
+    /// The type parameters of the functions that we are in.
+    open_type_vars: Vec<String>,
+    /// The types that names stand for: `Grid = list[list[int]]`.
+    type_aliases: std::collections::HashMap<String, TypeAnn>,
     /// The `name` of each `*name` in the tuples of the current statement.
     starred: Vec<(NodeId, Span)>,
     /// How many functions we are inside of.
@@ -80,10 +89,23 @@ pub const SHOW_STR: &str = "__rat_str";
 pub const SET_SLICE: &str = "__rat_set_slice";
 /// `(xs, n)`: the list `xs`, if it has `n` items or more.
 pub const AT_LEAST: &str = "__rat_at_least";
+/// `format(x, spec)`.
+pub const FORMAT: &str = "__rat_format";
+/// `(add, items, start)`: `sum` of lists or objects.
+pub const FOLD: &str = "__rat_fold";
+/// `json.dumps` and `json.loads`.
+pub const JSON_DUMPS: &str = "__rat_json_dumps";
+pub const JSON_LOADS: &str = "__rat_json_loads";
+/// The columns of a list of rows: `zip(*rows)`.
+pub const COLUMNS: &str = "__rat_columns";
 /// `(xs, n)`: the list `xs`, if it has just `n` items.
 pub const EXACTLY: &str = "__rat_exactly";
 /// The items of a list as a tuple of a certain length, for `a, b = xs`.
 pub const UNPACK: &str = "__rat_unpack";
+/// With the name of its class, this makes an exception without raising it: `err = ValueError("no")`.
+pub const EXCEPTION: &str = "__rat_exception_";
+/// The name of the class of a value: `type(x).__name__`.
+pub const TYPE_NAME: &str = "__rat_type_name";
 /// Makes one dict from two.
 pub const MERGE: &str = "__rat_merge";
 /// The dict of `f(**values)`, which can't have the names of the parameters of `f`.
@@ -106,6 +128,9 @@ impl Parser {
             depth: 0,
             block_depth: 0,
             more_stmts: Vec::new(),
+            type_vars: Vec::new(),
+            open_type_vars: Vec::new(),
+            type_aliases: Default::default(),
             starred: Vec::new(),
             fn_depth: 0,
             has_yield: false,
@@ -228,22 +253,34 @@ impl Parser {
                     self.peek().span,
                 ));
             }
-            if matches!(self.peek_kind(), TokenKind::At) {
-                self.skip_dataclass()?;
+            let decorators = self.parse_decorators()?;
+            if self.skip_type_var() || self.skip_type_alias()? {
                 continue;
             }
             let item = match self.peek_kind() {
-                TokenKind::Def | TokenKind::Async => TopItem::Func(self.parse_def()?),
+                TokenKind::Def | TokenKind::Async => {
+                    let f = self.parse_def()?;
+                    let all = crate::decorators::function(f, decorators, &mut self.next_id)?;
+                    items.extend(all.before.into_iter().map(TopItem::Stmt));
+                    items.extend(all.functions.into_iter().map(TopItem::Func));
+                    items.extend(all.after.into_iter().map(TopItem::Stmt));
+                    self.skip_newlines();
+                    continue;
+                }
                 TokenKind::Extern => TopItem::ExternFunc(self.parse_extern_def()?),
                 TokenKind::Class => {
-                    items.push(self.parse_class_or_enum()?);
+                    let mut class = self.parse_class_or_enum()?;
+                    if let TopItem::Class(c) = &mut class {
+                        self.decorate_class(c, decorators)?;
+                    }
+                    items.push(class);
                     items.extend(self.class_vars.drain(..).map(TopItem::Stmt));
                     self.skip_newlines();
                     continue;
                 }
                 TokenKind::Import | TokenKind::From => {
-                    let import = self.parse_import()?;
-                    if is_known_import(&import) {
+                    let mut import = self.parse_import()?;
+                    if is_known_import(&mut import) {
                         self.skip_newlines();
                         continue;
                     }
@@ -277,17 +314,101 @@ impl Parser {
         })
     }
 
-    /// Skips `@dataclass`: every class is one in Rat.
-    fn skip_dataclass(&mut self) -> Result<(), Diagnostic> {
-        let at = self.advance().span;
-        let (name, span) = self.expect_ident("the name of a decorator")?;
-        let is_line = matches!(self.peek_kind(), TokenKind::Newline);
-        self.skip_newlines();
-        if name != "dataclass" || !is_line || !matches!(self.peek_kind(), TokenKind::Class) {
-            return Err(Diagnostic::new("this decorator isn't supported in Rat yet", at.merge(span))
-                .with_help("only `@dataclass` in front of a class is, without arguments"));
+    /// The lines with `@name` or `@name(...)` in front of a function or class.
+    fn parse_decorators(&mut self) -> Result<Vec<Decorator>, Diagnostic> {
+        let mut found = Vec::new();
+        while matches!(self.peek_kind(), TokenKind::At) {
+            let at = self.advance().span;
+            let expr = self.parse_postfix()?;
+            let span = at.merge(expr.span);
+            if !matches!(self.peek_kind(), TokenKind::Newline) {
+                return Err(Diagnostic::new("expected a new line after the decorator", self.peek().span));
+            }
+            self.skip_newlines();
+            found.push(Decorator::new(expr, span)?);
+        }
+        let is_next = matches!(self.peek_kind(), TokenKind::Def | TokenKind::Async | TokenKind::Class);
+        if !found.is_empty() && !is_next {
+            return Err(Diagnostic::new("expected `def` or `class` after the decorator", self.peek().span));
+        }
+        Ok(found)
+    }
+
+    fn decorate_class(&mut self, c: &mut ClassDef, decorators: Vec<Decorator>) -> Result<(), Diagnostic> {
+        for d in decorators {
+            if d.name != "dataclass" {
+                return Err(Diagnostic::new("this decorator isn't supported in Rat yet", d.span)
+                    .with_help("a class can only have `@dataclass`"));
+            }
+            c.is_dataclass = true;
+            crate::decorators::dataclass(c, &d, &mut self.next_id)?;
         }
         Ok(())
+    }
+
+    /// Remembers `Grid = list[list[int]]` and the like, and skips it.
+    fn skip_type_alias(&mut self) -> Result<bool, Diagnostic> {
+        const GENERIC: [&str; 14] = [
+            "list", "dict", "set", "tuple", "hashdict", "List", "Dict", "Set", "Tuple", "Callable", "Optional", "Union",
+            "Iterable", "Iterator",
+        ];
+        const PLAIN: [&str; 4] = ["int", "float", "str", "bool"];
+        let ident = |c: &Self, i: usize| match c.peek_at(i) {
+            Some(TokenKind::Ident(n)) => n.clone(),
+            _ => String::new(),
+        };
+        // `type Grid = ...` and `Grid: TypeAlias = ...`
+        let has_word = ident(self, 0) == "type" && !ident(self, 1).is_empty() && self.peek_at(2) == Some(&TokenKind::Eq);
+        let has_ann = self.peek_at(1) == Some(&TokenKind::Colon) && ident(self, 2) == "TypeAlias";
+        let name = ident(self, has_word as usize);
+        let start = if has_ann { 3 } else { 1 + has_word as usize };
+        if name.is_empty() || self.peek_at(start) != Some(&TokenKind::Eq) {
+            return Ok(false);
+        }
+        let is_type_name = name.starts_with(|c: char| c.is_uppercase());
+        let first = ident(self, start + 1);
+        let is_new_type = first == "NewType" && self.peek_at(start + 2) == Some(&TokenKind::LParen);
+        let is_plain = match self.peek_at(start + 2) {
+            Some(TokenKind::Newline | TokenKind::Eof) | None => PLAIN.contains(&first.as_str()) && is_type_name,
+            Some(TokenKind::LBracket) => GENERIC.contains(&first.as_str()),
+            Some(TokenKind::Pipe) => is_type_name && (PLAIN.contains(&first.as_str()) || self.peek_at(start + 3) == Some(&TokenKind::None)),
+            _ => false,
+        };
+        if !(has_word || has_ann || is_new_type || is_plain) {
+            return Ok(false);
+        }
+        (0..=start).for_each(|_| drop(self.advance()));
+        if is_new_type {
+            // `UserId = NewType("UserId", int)`
+            (0..4).for_each(|_| drop(self.advance()));
+        }
+        let ann = self.parse_type_ann()?;
+        if is_new_type {
+            self.expect(&TokenKind::RParen, "`)`")?;
+        }
+        self.expect_stmt_end()?;
+        self.type_aliases.insert(name, ann);
+        Ok(true)
+    }
+
+    /// Remembers `T = TypeVar("T")` and skips it: a function or class that uses `T` is generic.
+    fn skip_type_var(&mut self) -> bool {
+        let is_one = match (self.peek_kind(), self.peek_at(1), self.peek_at(2), self.peek_at(3)) {
+            (TokenKind::Ident(_), Some(TokenKind::Eq), Some(TokenKind::Ident(f)), Some(TokenKind::LParen)) => f == "TypeVar",
+            _ => false,
+        };
+        if !is_one {
+            return false;
+        }
+        if let TokenKind::Ident(name) = self.peek_kind() {
+            let name = name.clone();
+            self.type_vars.push(name);
+        }
+        while !matches!(self.peek_kind(), TokenKind::Newline | TokenKind::Eof) {
+            self.advance();
+        }
+        self.skip_newlines();
+        true
     }
 
     fn parse_import(&mut self) -> Result<ImportStmt, Diagnostic> {
@@ -303,7 +424,12 @@ impl Parser {
                 } else {
                     None
                 };
-                self.expect_stmt_end()?;
+                if matches!(self.peek_kind(), TokenKind::Comma) {
+                    // `import os, sys` goes on as `import sys`.
+                    self.tokens[self.pos].kind = TokenKind::Import;
+                } else {
+                    self.expect_stmt_end()?;
+                }
                 Ok(ImportStmt::Import {
                     module,
                     alias,
@@ -599,7 +725,7 @@ impl Parser {
         };
         let def_tok = self.expect(&TokenKind::Def, "`def`")?;
         let (name, name_span) = self.expect_ident("function name")?;
-        let type_params = self.parse_type_params()?;
+        let mut type_params = self.parse_type_params()?;
         self.expect(&TokenKind::LParen, "`(`")?;
         let mut params: Vec<Param> = Vec::new();
         while !matches!(self.peek_kind(), TokenKind::RParen) {
@@ -627,7 +753,12 @@ impl Parser {
                 }
                 break;
             }
-            let star = matches!(self.peek_kind(), TokenKind::Star).then(|| self.advance().span);
+            let star = matches!(self.peek_kind(), TokenKind::Star | TokenKind::Slash).then(|| self.advance().span);
+            if star.is_some() && matches!(self.peek_kind(), TokenKind::Comma) {
+                // `*,`: calls name the parameters after it. Here they may.
+                self.advance();
+                continue;
+            }
             let (p_name, p_span) = self.expect_ident("parameter name")?;
             let mut end_span = p_span;
             let mut ann = if matches!(self.peek_kind(), TokenKind::Colon) {
@@ -695,6 +826,18 @@ impl Parser {
         } else {
             None
         };
+        let open = self.open_type_vars.len();
+        let used = params.iter().filter_map(|p| p.ann.as_ref()).chain(&ret_ann);
+        let mut names = Vec::new();
+        used.for_each(|t| type_names(t, &mut names));
+        for n in names {
+            let is_known = type_params.iter().chain(&self.class_type_params).any(|p| p.name == n)
+                || self.open_type_vars.contains(&n);
+            if !is_known && self.type_vars.contains(&n) {
+                type_params.push(TypeParam { name: n, bound: None, span: name_span });
+            }
+        }
+        self.open_type_vars.extend(type_params.iter().map(|p| p.name.clone()));
         self.expect(&TokenKind::Colon, "`:`")?;
         self.fn_depth += 1;
         let outer_has_yield = std::mem::take(&mut self.has_yield);
@@ -703,6 +846,7 @@ impl Parser {
         let body = self.parse_suite()?;
         let inside = self.inner[before.0..].iter().flat_map(|(_, f)| &f.body).cloned().collect::<Vec<_>>();
         self.check_comp_names(comp_names, body.iter().chain(&inside))?;
+        self.open_type_vars.truncate(open);
         let is_generator = std::mem::replace(&mut self.has_yield, outer_has_yield);
         self.fn_depth -= 1;
         if is_async && is_generator {
@@ -819,34 +963,36 @@ impl Parser {
         })
     }
 
-    /// A method with `@property`, `@area.setter`, `@staticmethod` or `@classmethod`.
+    /// A method with `@property`, `@area.setter`, `@staticmethod`, `@classmethod` or
+    /// `@abstractmethod`.
     fn parse_decorated(&mut self) -> Result<FnDef, Diagnostic> {
-        let at = self.advance().span;
-        let (name, mut span) = self.expect_ident("the name of a decorator")?;
-        let mut setter = false;
-        if matches!(self.peek_kind(), TokenKind::Dot) {
-            self.advance();
-            let (what, end) = self.expect_ident("`setter`")?;
-            span = span.merge(end);
-            setter = what == "setter";
+        let mut prefix = "";
+        let mut name = String::new();
+        let mut is_abstract = false;
+        for d in self.parse_decorators()? {
+            let new = match d.name.as_str() {
+                _ if d.is_setter => PUT,
+                "property" | "cached_property" => GET,
+                "staticmethod" => STATIC,
+                "classmethod" => CLASS,
+                "abstractmethod" => {
+                    is_abstract = true;
+                    continue;
+                }
+                "override" | "final" => continue,
+                _ => {
+                    return Err(Diagnostic::new("this decorator isn't supported in Rat yet", d.span).with_help(
+                        "methods can have `@property`, `@name.setter`, `@staticmethod`, `@classmethod` or `@abstractmethod`",
+                    ));
+                }
+            };
+            if !prefix.is_empty() {
+                return Err(Diagnostic::new("these decorators don't go together", d.span));
+            }
+            prefix = new;
+            name = d.name;
         }
-        let prefix = match name.as_str() {
-            _ if setter => PUT,
-            "property" => GET,
-            "staticmethod" => STATIC,
-            "classmethod" => CLASS,
-            _ => "",
-        };
-        if prefix.is_empty() || !matches!(self.peek_kind(), TokenKind::Newline) {
-            return Err(Diagnostic::new("this decorator isn't supported in Rat yet", at.merge(span)).with_help(
-                "methods can have `@property`, `@name.setter`, `@staticmethod` or `@classmethod`",
-            ));
-        }
-        self.skip_newlines();
-        if matches!(self.peek_kind(), TokenKind::At) {
-            return Err(Diagnostic::new("a method can only have one decorator", self.peek().span));
-        }
-        if !matches!(self.peek_kind(), TokenKind::Def) {
+        if matches!(self.peek_kind(), TokenKind::Class) {
             return Err(Diagnostic::new("expected `def` after the decorator", self.peek().span));
         }
         let mut f = self.parse_def()?;
@@ -868,6 +1014,9 @@ impl Parser {
             return Err(Diagnostic::new(problem, f.name_span));
         }
         f.name = format!("{}{}", prefix, f.name);
+        if is_abstract {
+            crate::decorators::make_abstract(&mut f, &mut self.next_id);
+        }
         Ok(f)
     }
 
@@ -876,7 +1025,7 @@ impl Parser {
         cls_tok: Token,
         name: String,
         name_span: Span,
-        type_params: Vec<TypeParam>,
+        mut type_params: Vec<TypeParam>,
     ) -> Result<TopItem, Diagnostic> {
         let base = if matches!(self.peek_kind(), TokenKind::LParen) {
             self.advance();
@@ -884,27 +1033,58 @@ impl Parser {
                 self.advance();
                 None
             } else {
-                let (mut bname, mut bspan) = self.expect_ident("base class name")?;
-                while matches!(self.peek_kind(), TokenKind::Dot) {
-                    self.advance();
-                    let (seg, sspan) = self.expect_ident("base class name")?;
-                    bname.push('.');
-                    bname.push_str(&seg);
-                    bspan = bspan.merge(sspan);
-                }
-                if matches!(self.peek_kind(), TokenKind::Comma) {
-                    return Err(Diagnostic::new(
-                        "multiple inheritance isn't supported in Rat yet",
-                        self.peek().span,
-                    ));
+                let mut found: Option<(String, Span)> = None;
+                while !matches!(self.peek_kind(), TokenKind::RParen) {
+                    let (mut bname, mut bspan) = self.expect_ident("base class name")?;
+                    if bname == "metaclass" && matches!(self.peek_kind(), TokenKind::Eq) {
+                        self.advance();
+                        self.expect_ident("the metaclass")?;
+                        bname = "ABC".to_string();
+                    }
+                    while matches!(self.peek_kind(), TokenKind::Dot) {
+                        self.advance();
+                        let (seg, sspan) = self.expect_ident("base class name")?;
+                        bname.push('.');
+                        bname.push_str(&seg);
+                        bspan = bspan.merge(sspan);
+                    }
+                    match bname.as_str() {
+                        // Any class can have abstract methods.
+                        "ABC" | "abc.ABC" | "object" => {}
+                        "Generic" if matches!(self.peek_kind(), TokenKind::LBracket) => {
+                            self.advance();
+                            while let TokenKind::Ident(n) = self.peek_kind() {
+                                type_params.push(TypeParam { name: n.clone(), bound: None, span: self.peek().span });
+                                self.advance();
+                                if matches!(self.peek_kind(), TokenKind::Comma) {
+                                    self.advance();
+                                }
+                            }
+                            self.expect(&TokenKind::RBracket, "`]`")?;
+                            self.class_type_params = type_params.clone();
+                        }
+                        // The members of `class Color(str, Enum)` only differ from others as text.
+                        "Enum" | "enum.Enum" if matches!(&found, Some((b, _)) if b == "str" || b == "int") => {
+                            found = Some((bname, bspan));
+                        }
+                        _ if found.is_some() => {
+                            return Err(Diagnostic::new("multiple inheritance isn't supported in Rat yet", bspan));
+                        }
+                        _ => found = Some((bname, bspan)),
+                    }
+                    if matches!(self.peek_kind(), TokenKind::Comma) {
+                        self.advance();
+                    } else {
+                        break;
+                    }
                 }
                 self.expect(&TokenKind::RParen, "`)`")?;
-                Some((bname, bspan))
+                found
             }
         } else {
             None
         };
-        if base.as_ref().map(|(b, _)| b.as_str()) == Some("Enum") {
+        if matches!(base.as_ref().map(|(b, _)| b.as_str()), Some("Enum" | "enum.Enum")) {
             return Ok(TopItem::Enum(self.parse_enum_body(
                 cls_tok.span,
                 name,
@@ -1048,6 +1228,9 @@ impl Parser {
             name,
             type_params,
             base,
+            exc_base: None,
+            is_dataclass: false,
+            is_frozen: false,
             fields,
             methods,
             span: cls_tok.span.merge(end_span),
@@ -1101,12 +1284,14 @@ impl Parser {
                     }
                     let (vname, vspan) = self.expect_ident("enum variant name")?;
                     let mut v_end = vspan;
+                    let mut value = None;
                     let mut fields = Vec::new();
                     if matches!(self.peek_kind(), TokenKind::Eq) {
-                        // Python-style unit variant tag (`Red = 1`) — parse and ignore value.
+                        // Python-style unit variant tag (`Red = 1`).
                         self.advance();
-                        let val = self.parse_expr()?;
+                        let val = self.parse_expr_or_tuple()?;
                         v_end = val.span;
+                        value = Some(val);
                     } else if matches!(self.peek_kind(), TokenKind::LParen) {
                         self.advance();
                         let mut pos_idx = 0usize;
@@ -1137,6 +1322,7 @@ impl Parser {
                     end_span = v_end;
                     variants.push(EnumVariantDef {
                         name: vname,
+                        value,
                         name_span: vspan,
                         fields,
                         span: vspan.merge(v_end),
@@ -1253,6 +1439,8 @@ impl Parser {
                         kind: TypeAnnKind::Generic(name, args),
                         span: span.merge(rb.span),
                     })
+                } else if let Some(ann) = self.type_aliases.get(&name) {
+                    Ok(TypeAnn { kind: ann.kind.clone(), span })
                 } else {
                     Ok(TypeAnn {
                         kind: TypeAnnKind::Named(name),
@@ -1270,6 +1458,7 @@ impl Parser {
                 }
                 let mut inner = Parser::new(tokens, self.next_id, self.file);
                 inner.depth = self.depth;
+                inner.type_aliases = self.type_aliases.clone();
                 let ann = inner.parse_type_ann().map_err(|_| bad())?;
                 if !matches!(inner.peek_kind(), TokenKind::Newline | TokenKind::Eof) {
                     return Err(bad());
@@ -1357,17 +1546,47 @@ impl Parser {
             TokenKind::With => self.parse_with(),
             TokenKind::Def | TokenKind::Async => {
                 let f = self.parse_def()?;
-                let (id, span) = (self.fresh_id(), f.span);
-                match self.fn_depth {
-                    // In an `if` or a loop outside of functions, it can only use global variables.
-                    0 => self.moved_out.push(f),
-                    _ => self.inner.push((id, f)),
+                Ok(self.add_inner(f))
+            }
+            TokenKind::At => {
+                let decorators = self.parse_decorators()?;
+                if matches!(self.peek_kind(), TokenKind::Class) {
+                    let pass = self.parse_inner_class()?;
+                    if let Some(InnerClass { item: TopItem::Class(c), .. }) = self.inner_classes.last_mut() {
+                        let mut c = c.clone();
+                        self.decorate_class(&mut c, decorators)?;
+                        if let Some(last) = self.inner_classes.last_mut() {
+                            last.item = TopItem::Class(c);
+                        }
+                    }
+                    return Ok(pass);
                 }
-                Ok(Stmt { id, kind: StmtKind::Pass, span })
+                let f = self.parse_def()?;
+                let all = crate::decorators::function(f, decorators, &mut self.next_id)?;
+                let mut stmts = all.before;
+                for f in all.functions {
+                    let pass = self.add_inner(f);
+                    stmts.push(pass);
+                }
+                stmts.extend(all.after);
+                let first = stmts.remove(0);
+                self.more_stmts = stmts;
+                Ok(first)
             }
             TokenKind::Class => self.parse_inner_class(),
             _ => self.parse_simple_stmt(),
         }
+    }
+
+    /// Takes a function out of a block, which gets a `pass` for it.
+    fn add_inner(&mut self, f: FnDef) -> Stmt {
+        let (id, span) = (self.fresh_id(), f.span);
+        match self.fn_depth {
+            // In an `if` or a loop outside of functions, it can only use global variables.
+            0 => self.moved_out.push(f),
+            _ => self.inner.push((id, f)),
+        }
+        Stmt { id, kind: StmtKind::Pass, span }
     }
 
     fn parse_with(&mut self) -> Result<Stmt, Diagnostic> {
@@ -2030,6 +2249,12 @@ impl Parser {
             let has_slice = matches!(&target.kind, ExprKind::Tuple(items)
                 if items.iter().any(|e| matches!(e.kind, ExprKind::Slice { .. })));
             if !has_slice {
+                if let (ExprKind::Tuple(targets), ExprKind::Tuple(values)) = (&target.kind, &value.kind) {
+                    if changes_its_values(targets, values) {
+                        let (targets, values) = (targets.clone(), values.clone());
+                        return self.assign_in_order(targets, values, out);
+                    }
+                }
                 out.push(self.plain_assign(target, value));
                 return Ok(());
             }
@@ -2069,25 +2294,70 @@ impl Parser {
         Ok(())
     }
 
+    /// `cur.next, prev, cur = prev, cur, cur.next`: here `prev` has to get the changed `cur`. So
+    /// the fields and items are set first, and then the variables.
+    fn assign_in_order(&mut self, targets: Vec<Expr>, values: Vec<Expr>, out: &mut Vec<Stmt>) -> Result<(), Diagnostic> {
+        let mut names: Vec<&str> = Vec::new();
+        for t in &targets {
+            let mut uses_new = false;
+            match &t.kind {
+                ExprKind::Name(n) => names.push(n),
+                _ => t.walk(&mut |e| uses_new |= matches!(&e.kind, ExprKind::Name(n) if names.contains(&n.as_str()))),
+            }
+            if uses_new {
+                return Err(Diagnostic::new("this changes a value that is also assigned here", t.span)
+                    .with_help("use one statement for each assignment"));
+            }
+        }
+        let mut kept = Vec::new();
+        for value in values {
+            let is_plain = matches!(value.kind, ExprKind::Name(_) | ExprKind::None | ExprKind::Int(_) | ExprKind::Str(_)
+                | ExprKind::Bool(_) | ExprKind::Float(_));
+            kept.push(if is_plain {
+                value
+            } else {
+                let temp = self.hidden_var(value.span);
+                let read = self.again(&temp);
+                out.push(self.plain_assign(temp, value));
+                read
+            });
+        }
+        let (names, places): (Vec<_>, Vec<_>) =
+            targets.into_iter().zip(kept).partition(|(t, _)| matches!(t.kind, ExprKind::Name(_)));
+        for (target, value) in places {
+            out.push(self.plain_assign(target, value));
+        }
+        if names.len() < 2 {
+            out.extend(names.into_iter().map(|(t, v)| self.plain_assign(t, v)));
+            return Ok(());
+        }
+        let (targets, values): (Vec<Expr>, Vec<Expr>) = names.into_iter().unzip();
+        let span = |es: &[Expr]| es[0].span.merge(es[es.len() - 1].span);
+        let target = Expr { id: self.fresh_id(), span: span(&targets), kind: ExprKind::Tuple(targets) };
+        let value = Expr { id: self.fresh_id(), span: span(&values), kind: ExprKind::Tuple(values) };
+        out.push(self.plain_assign(target, value));
+        Ok(())
+    }
+
     /// `xs[a:b] = value`
     fn set_slice(&mut self, target: Expr, value: Expr) -> Result<Stmt, Diagnostic> {
         let span = target.span.merge(value.span);
         let ExprKind::Slice { value: list, start, stop, step } = target.kind else {
             unreachable!("only called for slices");
         };
-        if let Some(step) = step {
-            return Err(Diagnostic::new("a slice with a step can't be changed in Rat yet", step.span)
-                .with_help("change the items one by one in a loop"));
-        }
         let mut end = |e: Option<Box<Expr>>, default: i64| match e {
             Some(e) => *e,
             None => Expr { id: self.fresh_id(), kind: ExprKind::Int(default), span: target.span },
         };
-        let (start, stop) = (end(start, 0), end(stop, i64::MAX));
-        let args = [value, start, stop].map(|value| CallArg { name: None, span: value.span, value });
+        let mut args = match step {
+            None => vec![value, end(start, 0), end(stop, i64::MAX)],
+            // Which end is the default depends on the step.
+            Some(step) => vec![value, end(start, i64::MIN), end(stop, i64::MIN), *step],
+        };
+        let args: Vec<CallArg> = args.drain(..).map(|value| CallArg { name: None, span: value.span, value }).collect();
         let method = ExprKind::Attr { value: list, name: SET_SLICE.to_string() };
         let callee = Box::new(Expr { id: self.fresh_id(), kind: method, span: target.span });
-        let call = Expr { id: self.fresh_id(), kind: ExprKind::Call { callee, args: args.into() }, span };
+        let call = Expr { id: self.fresh_id(), kind: ExprKind::Call { callee, args }, span };
         Ok(Stmt { id: self.fresh_id(), kind: StmtKind::Expr(call), span })
     }
 
@@ -2802,6 +3072,10 @@ impl Parser {
                 }
             }
         }
+        if matches!(self.peek_kind(), TokenKind::Eq) && !params.is_empty() {
+            return Err(Diagnostic::new("a `lambda` parameter can't have a default value in Rat yet", self.peek().span)
+                .with_help("use `functools.partial`, or a `def` with the default value"));
+        }
         self.expect(&TokenKind::Colon, "`:`")?;
         check_unique(params.iter().map(|p| (&p.name, p.span)), "parameter", "this lambda")?;
         let body = self.parse_expr()?;
@@ -2913,6 +3187,25 @@ impl Parser {
                                     let kind = ExprKind::Call { callee, args };
                                     expr = Expr { id: self.fresh_id(), kind, span };
                                 }
+                                if let Some(spec) = format_spec.as_ref().filter(|s| s.contains('{')) {
+                                    // `{x:{width}}`: the spec is an f-string itself.
+                                    let at = spec_span.unwrap_or(expr.span);
+                                    let text = format!("f{:?}", spec);
+                                    let is_plain = !spec.contains(['"', '\\', '\n']);
+                                    let spec = match is_plain {
+                                        true => self.parse_fstring_expr(&text, at.start.saturating_sub(2), at.line, at.col.saturating_sub(2))?,
+                                        false => {
+                                            let help = "work it out before, and store it in a variable";
+                                            return Err(Diagnostic::new("this format spec is too complex", at).with_help(help));
+                                        }
+                                    };
+                                    let span = expr.span;
+                                    let callee = Box::new(Expr { id: self.fresh_id(), kind: ExprKind::Name(FORMAT.to_string()), span });
+                                    let args = [expr, spec].map(|value| CallArg { name: None, span: value.span, value });
+                                    expr = Expr { id: self.fresh_id(), kind: ExprKind::Call { callee, args: args.to_vec() }, span };
+                                    parts.push(FStringPart::Expr { expr: Box::new(expr), format_spec: None, spec_span: None });
+                                    continue;
+                                }
                                 let expr = Box::new(expr);
                                 parts.push(FStringPart::Expr { expr, format_spec, spec_span });
                             }
@@ -3002,16 +3295,15 @@ impl Parser {
             };
             if let Some(op) = cmp {
                 let rhs = self.parse_bitor()?;
-                if matches!(op, CmpOp::Is | CmpOp::IsNot) && !matches!(rhs.kind, ExprKind::None) {
-                    return Err(Diagnostic::new(
-                        "`is` only works with `None` in Rat; use `==`",
-                        rhs.span,
-                    ));
-                }
                 ops.push((op, rhs));
             } else {
                 break;
             }
+        }
+        let is_same = |(op, rhs): &(CmpOp, Expr)| matches!(op, CmpOp::Is | CmpOp::IsNot) && !matches!(rhs.kind, ExprKind::None);
+        if let Some((_, rhs)) = ops.iter().find(|o| is_same(o)).filter(|_| ops.len() > 1) {
+            return Err(Diagnostic::new("`is` can't be part of a chain of comparisons", rhs.span)
+                .with_help("join two comparisons with `and`"));
         }
         if ops.is_empty() {
             Ok(left)
@@ -3061,6 +3353,7 @@ impl Parser {
                 (TokenKind::Slash, BinOp::Div),
                 (TokenKind::SlashSlash, BinOp::FloorDiv),
                 (TokenKind::Percent, BinOp::Mod),
+                (TokenKind::At, BinOp::MatMul),
             ],
             Self::parse_unary,
         )
@@ -3084,6 +3377,11 @@ impl Parser {
                 self.advance();
                 let right = sub(self)?;
                 let span = left.span.merge(right.span);
+                if let (BinOp::Mod, ExprKind::Str(text)) = (op, &left.kind) {
+                    let text = text.clone();
+                    left = self.percent(&text, right, span)?;
+                    continue;
+                }
                 left = Expr {
                     id: self.fresh_id(),
                     kind: ExprKind::Binary {
@@ -3305,8 +3603,9 @@ impl Parser {
                     }
                     let rp = self.expect(&TokenKind::RParen, "`)`")?;
                     let span = expr.span.merge(rp.span);
-                    let is_next = matches!(&expr.kind, ExprKind::Name(n) if n == "next");
-                    if let Some(first) = args.first().filter(|_| is_next || args.len() == 1) {
+                    let is_next = matches!(&expr.kind, ExprKind::Name(n) if n == "next" || n == "sum");
+                    let has_one = args.len() == 1 || args.iter().skip(1).all(|a| a.name.is_some());
+                    if let Some(first) = args.first().filter(|_| is_next || has_one) {
                         self.loose_generators.retain(|(id, _)| *id != first.value.id);
                     }
                     expr = Expr {
@@ -3322,6 +3621,15 @@ impl Parser {
                     self.advance();
                     let (name, n_span) = self.expect_ident("attribute or method name")?;
                     let span = expr.span.merge(n_span);
+                    if name == "__name__" {
+                        match typed_value(expr) {
+                            Ok(value) => {
+                                expr = self.hidden_call(TYPE_NAME, vec![value], span);
+                                continue;
+                            }
+                            Err(e) => expr = *e,
+                        }
+                    }
                     expr = Expr {
                         id: self.fresh_id(),
                         kind: ExprKind::Attr {
@@ -3371,13 +3679,28 @@ impl Parser {
                             span,
                         };
                     } else {
+                        let mut index = start.unwrap();
+                        if matches!(self.peek_kind(), TokenKind::Comma) {
+                            // `m[1, 2]` is `m[(1, 2)]`.
+                            let first = index.span;
+                            let mut items = vec![index];
+                            while matches!(self.peek_kind(), TokenKind::Comma) {
+                                self.advance();
+                                if matches!(self.peek_kind(), TokenKind::RBracket) {
+                                    break;
+                                }
+                                items.push(self.parse_expr()?);
+                            }
+                            let span = items.last().map_or(first, |e| first.merge(e.span));
+                            index = Expr { id: self.fresh_id(), kind: ExprKind::Tuple(items), span };
+                        }
                         let rb = self.expect(&TokenKind::RBracket, "`]`")?;
                         let span = expr.span.merge(rb.span);
                         expr = Expr {
                             id: self.fresh_id(),
                             kind: ExprKind::Index {
                                 value: Box::new(expr),
-                                index: Box::new(start.unwrap()),
+                                index: Box::new(index),
                             },
                             span,
                         };
@@ -3440,6 +3763,11 @@ impl Parser {
             TokenKind::Ident(name) => {
                 self.check_ident_allowed(&name, tok.span)?;
                 self.advance();
+                // `UserId(5)` for `UserId = int`
+                let name = match self.type_aliases.get(&name).map(|a| &a.kind) {
+                    Some(TypeAnnKind::Named(n)) => n.clone(),
+                    _ => name,
+                };
                 Ok(Expr {
                     id: self.fresh_id(),
                     kind: ExprKind::Name(name),
@@ -3662,19 +3990,40 @@ fn is_deeper_than(e: &Expr, limit: usize) -> bool {
     false
 }
 
-/// Reports the second use of a name that must be unique.
-/// `from dataclasses import dataclass` and the like, for what Rat has without an import.
-fn is_known_import(import: &ImportStmt) -> bool {
-    let ImportStmt::FromImport { module, names, .. } = import else { return false };
-    let known = match module.as_str() {
-        "dataclasses" => "dataclass",
-        "enum" => "Enum",
-        "__future__" => "annotations",
-        _ => return false,
-    };
-    names.iter().all(|(n, alias)| n == known && alias.is_none())
+/// `from dataclasses import dataclass` and the like, for what Rat has without an import. Other
+/// names stay in the import.
+fn is_known_import(import: &mut ImportStmt) -> bool {
+    match import {
+        ImportStmt::Import { module, alias: None, .. } => {
+            matches!(module.as_str(), "enum" | "abc" | "__future__")
+        }
+        ImportStmt::Import { .. } => false,
+        ImportStmt::FromImport { module, names, .. } => {
+            let known: &[&str] = match module.as_str() {
+                "dataclasses" => &["dataclass", "field"],
+                "enum" => &["Enum", "auto"],
+                "abc" => &["ABC", "ABCMeta", "abstractmethod"],
+                "functools" => &["cache", "lru_cache", "wraps", "cached_property"],
+                "__future__" => &["annotations"],
+                _ => return false,
+            };
+            names.retain(|(n, alias)| !known.contains(&n.as_str()) || alias.is_some());
+            names.is_empty()
+        }
+    }
 }
 
+fn type_names(t: &TypeAnn, out: &mut Vec<String>) {
+    match &t.kind {
+        TypeAnnKind::Named(n) => out.push(n.clone()),
+        TypeAnnKind::Generic(_, args) | TypeAnnKind::Union(args) | TypeAnnKind::ParamList(args) => {
+            args.iter().for_each(|a| type_names(a, out));
+        }
+        TypeAnnKind::None => {}
+    }
+}
+
+/// Reports the second use of a name that must be unique.
 fn check_unique<'a>(
     names: impl IntoIterator<Item = (&'a String, Span)>,
     what: &str,
@@ -3694,6 +4043,46 @@ fn check_unique<'a>(
 
 pub fn parse_with(tokens: Vec<Token>, file: u32, start_id: u32) -> Result<Program, Diagnostic> {
     Parser::new(tokens, start_id, file).parse_program()
+}
+
+/// `x` in `type(x)` and `x.__class__`.
+fn typed_value(e: Expr) -> Result<Expr, Box<Expr>> {
+    match e.kind {
+        ExprKind::Attr { value, name } if name == "__class__" => Ok(*value),
+        ExprKind::Call { callee, mut args }
+            if args.len() == 1 && args[0].name.is_none() && matches!(&callee.kind, ExprKind::Name(n) if n == "type") =>
+        {
+            Ok(args.remove(0).value)
+        }
+        _ => Err(Box::new(e)),
+    }
+}
+
+/// Is one of `values` changed when a field or item in `targets` is set?
+fn changes_its_values(targets: &[Expr], values: &[Expr]) -> bool {
+    fn is_same(a: &Expr, b: &Expr) -> bool {
+        match (&a.kind, &b.kind) {
+            (ExprKind::Name(a), ExprKind::Name(b)) => a == b,
+            (ExprKind::Int(a), ExprKind::Int(b)) => a == b,
+            (ExprKind::Str(a), ExprKind::Str(b)) => a == b,
+            (ExprKind::Attr { value: a, name: x }, ExprKind::Attr { value: b, name: y }) => x == y && is_same(a, b),
+            (ExprKind::Index { value: a, index: x }, ExprKind::Index { value: b, index: y }) => {
+                is_same(a, b) && is_same(x, y)
+            }
+            _ => false,
+        }
+    }
+    targets.len() == values.len()
+        && targets.iter().any(|t| {
+            let mut place = t;
+            while let ExprKind::Attr { value, .. } | ExprKind::Index { value, .. } = &place.kind {
+                place = value;
+                if values.iter().any(|v| is_same(v, place)) {
+                    return true;
+                }
+            }
+            false
+        })
 }
 
 #[cfg(test)]

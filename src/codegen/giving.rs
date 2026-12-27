@@ -507,7 +507,7 @@ impl<'a> Finder<'_, 'a> {
             match ty {
                 Type::Int | Type::Float | Type::Bool | Type::Str | Type::None => true,
                 Type::List(t) | Type::Set(t) | Type::Optional(t) => is_plain(t),
-                Type::Dict(k, v) | Type::HashDict(k, v) => is_plain(k) && is_plain(v),
+                Type::Dict(k, v) => is_plain(k) && is_plain(v),
                 Type::Tuple(ts) | Type::Union(ts) => ts.iter().all(is_plain),
                 _ => false,
             }
@@ -767,7 +767,6 @@ impl<'a> Finder<'_, 'a> {
             Type::Optional(_)
             | Type::List(_)
             | Type::Dict(_, _)
-            | Type::HashDict(_, _)
             | Type::Set(_)
             | Type::Str => true,
             Type::Class(c) | Type::GenericClass(c, _) => {
@@ -1239,7 +1238,7 @@ impl<'a> Finder<'_, 'a> {
 
     fn is_mutating(&self, receiver: &Expr, method: &str) -> bool {
         let ty = self.cg.node_type(receiver);
-        let is_dict = matches!(ty, Type::Dict(_, _) | Type::HashDict(_, _));
+        let is_dict = matches!(ty, Type::Dict(_, _));
         is_mutating_builtin_method(matches!(ty, Type::List(_)), is_dict, method)
     }
 

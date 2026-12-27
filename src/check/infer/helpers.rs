@@ -18,7 +18,7 @@ pub(super) fn is_condition_type(ty: &Type) -> bool {
             | Type::Str
             | Type::List(_)
             | Type::Set(_)
-            | Type::Dict(_, _) | Type::HashDict(_, _)
+            | Type::Dict(_, _)
             | Type::Optional(_)
             | Type::None
             | Type::Unknown
@@ -426,6 +426,7 @@ pub(super) fn bin_op_str(op: BinOp) -> &'static str {
         BinOp::FloorDiv => "//",
         BinOp::Mod => "%",
         BinOp::Pow => "**",
+        BinOp::MatMul => "@",
     }
 }
 
@@ -434,23 +435,6 @@ pub(super) fn returns_value(stmts: &[Stmt]) -> bool {
     stmts.iter().any(|s| {
         matches!(s.kind, StmtKind::Return(Some(_))) || s.blocks().into_iter().any(returns_value)
     })
-}
-
-/// `hashdict[k, v]` or `dict[k, v]`.
-pub(super) fn dict_type(hashed: bool, k: Type, v: Type) -> Type {
-    if hashed {
-        Type::HashDict(Box::new(k), Box::new(v))
-    } else {
-        Type::Dict(Box::new(k), Box::new(v))
-    }
-}
-
-/// Should a dict written where `want` is expected be a `hashdict`?
-pub(super) fn wants_hashdict(want: Option<&Type>) -> bool {
-    match want {
-        Some(Type::Optional(t)) => matches!(**t, Type::HashDict(_, _)),
-        t => matches!(t, Some(Type::HashDict(_, _))),
-    }
 }
 
 /// The argument `key=...`, if there is one.

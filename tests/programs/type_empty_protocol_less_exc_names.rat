@@ -1,0 +1,14 @@
+# Empty protocol-less exc names: the output is the same as in Python.
+class E(Exception):
+    pass
+class F(E):
+    def __init__(self, n: int) -> None:
+        super().__init__(f"n{n}")
+        self.n = n
+for i in range(3):
+    try:
+        if i == 0: raise E("a")
+        if i == 1: raise F(2)
+        raise ZeroDivisionError("z")
+    except Exception as e:
+        print(type(e).__name__, e, isinstance(e, E), isinstance(e, ArithmeticError))

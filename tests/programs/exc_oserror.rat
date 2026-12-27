@@ -1,0 +1,13 @@
+# Oserror: the output is the same as in Python.
+try:
+    open("/nonexistent/x")
+except IOError as e:
+    print("io")
+try:
+    open("/nonexistent/x")
+except (ValueError, EnvironmentError) as e:
+    print("env")
+try:
+    raise TimeoutError("slow")
+except OSError as e:
+    print(repr(e))

@@ -812,7 +812,7 @@ fn try_mark_owned_subexprs(
                     if let ExprKind::Attr { value: recv, .. } = &callee.kind {
                         let is_list = matches!(typed.node_types.get(&recv.id), Some(Type::List(_)));
                         let is_dict =
-                            matches!(typed.node_types.get(&recv.id), Some(Type::Dict(_, _) | Type::HashDict(_, _)));
+                            matches!(typed.node_types.get(&recv.id), Some(Type::Dict(_, _)));
                         if (is_list && matches!(method.as_str(), "append" | "insert" | "extend"))
                             || (is_dict && method == "pop")
                         {
@@ -898,7 +898,7 @@ fn collect_mutated_in_expr(expr: &Expr, typed: &Typed, out: &mut HashSet<String>
                     if let ExprKind::Attr { value: recv, .. } = &callee.kind {
                         let is_list = matches!(typed.node_types.get(&recv.id), Some(Type::List(_)));
                         let is_dict =
-                            matches!(typed.node_types.get(&recv.id), Some(Type::Dict(_, _) | Type::HashDict(_, _)));
+                            matches!(typed.node_types.get(&recv.id), Some(Type::Dict(_, _)));
                         if crate::check::builtins::is_mutating_builtin_method(
                             is_list, is_dict, method,
                         ) {

@@ -1,0 +1,4 @@
+# Builtin as arg: the output is the same as in Python.
+def ap(f: Callable[[str], int], s: str) -> int:
+    return f(s)
+print(ap(len, "abc"), ap(int, "4"))

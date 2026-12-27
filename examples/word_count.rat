@@ -1,10 +1,10 @@
-# Counts words with a fast `hashdict`, and sorts them by a key.
+# Counts words with a `dict`, and sorts them by a key.
 TEXT = "the cat and the dog and the bird"
 TOP = 2
 
 
-def count(text: str) -> hashdict[str, int]:
-    counts: hashdict[str, int] = {}
+def count(text: str) -> dict[str, int]:
+    counts: dict[str, int] = {}
     for word in text.split():
         counts[word] = counts.get(word, 0) + 1
     return counts

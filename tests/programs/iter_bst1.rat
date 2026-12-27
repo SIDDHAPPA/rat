@@ -1,0 +1,64 @@
+# Bst1: the output is the same as in Python.
+from typing import Optional
+class Node:
+    def __init__(self, key: int) -> None:
+        self.key = key
+        self.left: Optional["Node"] = None
+        self.right: Optional["Node"] = None
+class BST:
+    def __init__(self) -> None:
+        self.root: Optional[Node] = None
+        self.size = 0
+    def insert(self, key: int) -> None:
+        self.root = self._insert(self.root, key)
+    def _insert(self, node: Optional[Node], key: int) -> Node:
+        if node is None:
+            self.size += 1
+            return Node(key)
+        if key < node.key:
+            node.left = self._insert(node.left, key)
+        elif key > node.key:
+            node.right = self._insert(node.right, key)
+        return node
+    def delete(self, key: int) -> None:
+        self.root = self._delete(self.root, key)
+    def _delete(self, node: Optional[Node], key: int) -> Optional[Node]:
+        if node is None:
+            raise KeyError(key)
+        if key < node.key:
+            node.left = self._delete(node.left, key)
+        elif key > node.key:
+            node.right = self._delete(node.right, key)
+        else:
+            self.size -= 1
+            if node.left is None:
+                return node.right
+            if node.right is None:
+                return node.left
+            m = node.right
+            while m.left:
+                m = m.left
+            node.key = m.key
+            self.size += 1
+            node.right = self._delete(node.right, m.key)
+        return node
+    def walk(self, node: Optional[Node], out: list[int]) -> None:
+        if node:
+            self.walk(node.left, out)
+            out.append(node.key)
+            self.walk(node.right, out)
+t = BST()
+for k in [5, 2, 8, 1, 9, 2, 3, 7]:
+    t.insert(k)
+xs: list[int] = []
+t.walk(t.root, xs)
+print(xs, t.size)
+try:
+    t.delete(100)
+except KeyError as e:
+    print("no", e)
+t.delete(5)
+t.delete(1)
+ys: list[int] = []
+t.walk(t.root, ys)
+print(ys, t.size)

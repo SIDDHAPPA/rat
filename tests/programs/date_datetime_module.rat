@@ -1,0 +1,5 @@
+# Datetime module: the output is the same as in Python.
+import datetime
+start = datetime.date(2024, 1, 29)
+days = [start + datetime.timedelta(days=i) for i in range(4)]
+print([d.isoformat() for d in days], [d.strftime("%a") for d in days])

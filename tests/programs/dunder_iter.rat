@@ -1,0 +1,12 @@
+# Iter: the output is the same as in Python.
+from typing import Iterator
+class Grid:
+    def __init__(self) -> None:
+        self.cells: list[int] = [1, 2, 3]
+    def __iter__(self) -> Iterator[int]:
+        for c in self.cells:
+            yield c
+g = Grid()
+for x in g:
+    print(x)
+print(list(g), sum(g))

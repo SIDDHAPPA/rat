@@ -1,0 +1,28 @@
+# Own hash: the output is the same as in Python.
+class P:
+    def __init__(self, x: int, y: float) -> None:
+        self.x = x
+        self.y = y
+        self.note = ["n"]
+    def __eq__(self, o: object) -> bool:
+        return isinstance(o, P) and self.x == o.x and self.y == o.y
+    def __hash__(self) -> int:
+        return hash((self.x, self.y))
+s = {P(1, 2), P(1, 2.0), P(2, 1)}
+print(len(s), P(1, 2) in s, P(3, 3) in s)
+d = {P(1, 2.5): "a"}
+d[P(1, 2.5)] = "b"
+print(d[P(1, 2.5)], len(d), hash(P(1, 1)) == hash(P(1, 1)), hash("a") == hash("a"), hash((1, "a")) != hash((2, "a")), hash(1) == hash(1.0), hash(True) == hash(1))
+class Mod:
+    def __init__(self, x: int) -> None:
+        self.x = x
+    def __eq__(self, o: object) -> bool:
+        if not isinstance(o, Mod):
+            return NotImplemented
+        return self.x == o.x
+    def __hash__(self) -> int:
+        return self.x % 3
+m: dict[Mod, int] = {}
+for i in range(50):
+    m[Mod(i % 20)] = i
+print(len(m), m[Mod(7)], sorted(k.x for k in m), len({Mod(i % 9) for i in range(100)}), len(set([Mod(1), Mod(4)]) - {Mod(4)}))

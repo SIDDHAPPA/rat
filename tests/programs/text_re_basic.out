@@ -1,0 +1,18 @@
+555-1234 555 1234 4 12 (4, 7) 1234 <re.Match object; span=(4, 12), match='555-1234'>
+['a', 'bc', 'd_1'] ['a', 'c'] [('a', '1'), ('b', '22')]
+a b c world hello bar foo bba
+['a', 'b', 'c', 'd'] ['a', ',', 'b', ',', 'c'] ['a', 'b,c']
+True True True
+2024 05 {'y': '2024', 'm': '05'}
+['2024-05', '2023-11'] [('2024', '05'), ('2023', '11')] a D b (?P<y>\d{4})-(?P<m>\d\d)
+a2 b44 a\.b\*c
+Hello Big World ('heLLo', 2)
+bad
+bad
+bad
+bad
+bad
+bad
+bad
+abc
+['a', 'a'] ['a\nb'] -a-b--d-

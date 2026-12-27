@@ -1,0 +1,4 @@
+# From random: the output is the same as in Python.
+from random import randint, seed as sd
+sd(7)
+print([randint(1, 6) for _ in range(10)])

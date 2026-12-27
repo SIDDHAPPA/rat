@@ -1,0 +1,12 @@
+# Copy: the output is the same as in Python.
+import copy
+from copy import deepcopy
+a = [[1], [2]]
+b = copy.deepcopy(a)
+b[0].append(9)
+c = deepcopy(b)
+c.append([7])
+print(a, b, c)
+d = copy.copy(a)
+d.append([4])
+print(a, d)

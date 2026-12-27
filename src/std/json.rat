@@ -1,0 +1,18 @@
+class JSONDecodeError(ValueError):
+    pass
+
+
+def dumps[T](obj: T) -> str:
+    raise TypeError("call json.dumps with the value to write")
+
+
+def loads[T](s: str) -> T:
+    raise TypeError("call json.loads with the text to read")
+
+
+def dump[T](obj: T, fp: File) -> None:
+    raise TypeError("call json.dump with the value to write")
+
+
+def load[T](fp: File) -> T:
+    raise TypeError("call json.load with the file to read")

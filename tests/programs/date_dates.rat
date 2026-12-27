@@ -1,0 +1,32 @@
+# Dates: the output is the same as in Python.
+from datetime import date, datetime, timedelta
+d = date(2024, 2, 28)
+print(d, repr(d), d + timedelta(days=2), d - timedelta(days=60), date(2024, 3, 1) - d, (date(2024, 3, 1) - d).days, d.weekday(), d.isoweekday(), d.strftime("%d/%m/%Y %A %a %B %b %j %y %%"))
+print(d < date(2024, 3, 1), d == date(2024, 2, 28), max(d, date(2025, 1, 1)), d.replace(day=1), date.fromisoformat("2023-12-25"), d.toordinal(), date.fromordinal(738000))
+seen = {d: "x"}
+print(seen, seen[date(2024, 2, 28)], f"{d:%Y%m%d} {d}", sorted([date(2024, 5, 1), d]))
+t = datetime(2024, 1, 31, 23, 59, 58, 5)
+print(t, repr(t), t + timedelta(seconds=3), t - timedelta(hours=30), t - datetime(2024, 1, 1), t.date(), t.isoformat(), t.strftime("%Y-%m-%d %H:%M:%S.%f %I:%M %p"))
+print(datetime.strptime("2024-03-05 07:08:09", "%Y-%m-%d %H:%M:%S"), datetime.strptime("5 Mar 2024 1:05 PM", "%d %b %Y %I:%M %p"), datetime.fromisoformat("2024-01-02T03:04:05.120000"), datetime.fromisoformat("2024-01-02"), t.replace(hour=0, minute=0))
+x = timedelta(days=1, hours=2, minutes=3, seconds=4.5)
+print(x, repr(x), x.total_seconds(), x * 2, 2 * x, x / 2, x // 4, x / timedelta(hours=1), -x, abs(-x), x > timedelta(1), timedelta(weeks=1), x.seconds, x + x, x - x, bool(x - x), timedelta(milliseconds=1500), sum([x, x], timedelta()))
+for bad in ["2024-02-30", "20240101", "x"]:
+    try:
+        print(date.fromisoformat(bad))
+    except ValueError as e:
+        print("bad", e)
+for bad in ["2024-01-01", "01/02/2024 x", "13/13/2024"]:
+    try:
+        print(datetime.strptime(bad, "%d/%m/%Y"))
+    except ValueError as e:
+        print(e)
+try:
+    date(2023, 2, 29)
+except ValueError as e:
+    print(e)
+a = datetime.now()
+b = datetime.now()
+print(b >= a, (b - a) < timedelta(seconds=5), date.today() == a.date(), abs(datetime.fromtimestamp(a.timestamp()) - a) < timedelta(milliseconds=1))
+print(datetime.fromtimestamp(0), datetime.fromtimestamp(1700000000.5), datetime(2024, 7, 1).timestamp(), datetime(1960, 1, 1).timestamp())
+import datetime as dt
+print(dt.date(2020, 1, 1) + dt.timedelta(days=366), dt.datetime(2020, 1, 1).year)

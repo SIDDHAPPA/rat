@@ -1,0 +1,2 @@
+this changes `g[0]`, but not the value read before it, which has its own copy
+2:1

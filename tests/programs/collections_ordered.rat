@@ -1,0 +1,6 @@
+# Ordered: the output is the same as in Python.
+from collections import OrderedDict
+o: OrderedDict[str, int] = OrderedDict()
+o["b"] = 1
+o["a"] = 2
+print(list(o.items()))

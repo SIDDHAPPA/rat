@@ -26,19 +26,46 @@ pub fn apply_operators(program: &mut Program, typed: &Typed) {
                 c.methods.iter_mut().for_each(func);
             }
             TopItem::Enum(e) => e.methods.iter_mut().for_each(func),
-            TopItem::Stmt(s) => stmt(s, typed),
             _ => {}
+        }
+    }
+    if !typed.stmts_before.is_empty() {
+        let items = std::mem::take(&mut program.items);
+        program.items = items
+            .into_iter()
+            .flat_map(|item| {
+                let before = match &item {
+                    TopItem::Stmt(s) => typed.stmts_before.get(&s.id).cloned().unwrap_or_default(),
+                    _ => Vec::new(),
+                };
+                before.into_iter().map(TopItem::Stmt).chain([item])
+            })
+            .collect();
+    }
+    for item in &mut program.items {
+        if let TopItem::Stmt(s) = item {
+            stmt(s, typed);
         }
     }
 }
 
-fn block(stmts: &mut [Stmt], typed: &Typed) {
+fn block(stmts: &mut Vec<Stmt>, typed: &Typed) {
+    if stmts.iter().any(|s| typed.stmts_before.contains_key(&s.id)) {
+        let all = std::mem::take(stmts).into_iter();
+        *stmts = all
+            .flat_map(|s| typed.stmts_before.get(&s.id).cloned().unwrap_or_default().into_iter().chain([s]))
+            .collect();
+    }
     stmts.iter_mut().for_each(|s| stmt(s, typed));
 }
 
 fn stmt(s: &mut Stmt, typed: &Typed) {
-    if let Some(new) = typed.operator_stmts.get(&s.id) {
+    while let Some(new) = typed.operator_stmts.get(&s.id) {
+        let is_last = new.id == s.id;
         *s = new.clone();
+        if is_last {
+            break;
+        }
     }
     match &mut s.kind {
         StmtKind::Assign { target, value, .. } | StmtKind::AugAssign { target, value, .. } => {
@@ -98,9 +125,13 @@ fn stmt(s: &mut Stmt, typed: &Typed) {
 }
 
 fn expr(e: &mut Expr, typed: &Typed) {
-    // The call has the id of the operator that it replaces.
-    if let Some(call) = typed.operator_calls.get(&e.id) {
-        *e = call.clone();
+    // The new one can have the id of the one that it replaces, or be replaced itself.
+    while let Some(new) = typed.operator_calls.get(&e.id) {
+        let is_last = new.id == e.id;
+        *e = new.clone();
+        if is_last {
+            break;
+        }
     }
     e.children_mut().into_iter().for_each(|c| expr(c, typed));
 }

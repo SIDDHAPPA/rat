@@ -1,0 +1,7 @@
+# Math in def: the output is the same as in Python.
+import math
+def dist(a: tuple[float, float], b: tuple[float, float]) -> float:
+    return math.hypot(a[0] - b[0], a[1] - b[1])
+print(dist((0.0, 0.0), (3.0, 4.0)))
+xs = [math.log2(x) for x in [1.0, 2.0]]
+print(xs)

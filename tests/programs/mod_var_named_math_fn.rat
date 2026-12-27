@@ -1,0 +1,6 @@
+# Var named math fn: the output is the same as in Python.
+import math
+def f(gcd: int) -> int:
+    return gcd + math.gcd(4, 6)
+count = 3
+print(f(1), count)

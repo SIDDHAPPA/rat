@@ -1,0 +1,29 @@
+# Stored and passed: the output is the same as in Python.
+class E(Exception):
+    def __init__(self, n: int) -> None:
+        super().__init__(f"E{n}")
+        self.n = n
+def show(e: Exception) -> str:
+    return f"<{e}>"
+errs: list[E] = []
+alls: list[Exception] = []
+for i in range(3):
+    try:
+        if i == 2:
+            raise ValueError("v")
+        raise E(i)
+    except E as e:
+        errs.append(e)
+        alls.append(e)
+        print(show(e))
+    except ValueError as e:
+        alls.append(e)
+        print(show(e))
+print([e.n for e in errs], [str(e) for e in alls], alls)
+last: E | None = None
+try:
+    raise errs[1]
+except E as e:
+    last = e
+if last is not None:
+    print(last.n)

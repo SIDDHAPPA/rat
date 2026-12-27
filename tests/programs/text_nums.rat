@@ -1,0 +1,5 @@
+# Nums: the output is the same as in Python.
+print((5).bit_length(), (0).bit_length(), (-8).bit_length(), (7).bit_count(), (2.0).is_integer(), (2.5).is_integer())
+n = 1023
+x = 3.0
+print(n.bit_length(), x.is_integer())

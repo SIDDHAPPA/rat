@@ -200,11 +200,7 @@ fn check_stmt(
         }
         StmtKind::Raise(e, cause) => {
             for e in e.iter().chain(cause) {
-                if let ExprKind::Call { args, .. } = &e.kind {
-                    for a in args {
-                        check_expr(&a.value, &flow.assigned, maybe, diags);
-                    }
-                }
+                check_expr(e, &flow.assigned, maybe, diags);
             }
             flow.reachable = false;
             flow

@@ -1,0 +1,8 @@
+# Swap param: the output is the same as in Python.
+def shuf[T](xs: list[T]) -> None:
+    for i in range(len(xs) // 2):
+        j = len(xs) - 1 - i
+        xs[i], xs[j] = xs[j], xs[i]
+a = [1, 2, 3]
+shuf(a)
+print(a)

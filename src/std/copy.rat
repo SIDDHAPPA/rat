@@ -1,0 +1,7 @@
+# Every value that Rat copies is independent of the original.
+def copy[T](x: T) -> T:
+    return x
+
+
+def deepcopy[T](x: T) -> T:
+    return x

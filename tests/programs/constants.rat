@@ -74,8 +74,8 @@ def grow(xs: list[int]) -> list[int]:
 
 
 def copies() -> int:
-    # A new variable is a copy, so the constant stays the same.
-    mine = SQUARES
+    # The constant stays the same.
+    mine = SQUARES.copy()
     mine.append(99)
     mine = grow(mine)
     return len(mine) - len(SQUARES)

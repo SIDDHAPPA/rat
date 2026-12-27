@@ -1,4 +1,6 @@
 # `x` is a `B` here, and can still be stored as the `A` it was declared as.
+import copy
+
 class A:
     k: int
     def __init__(self, k: int):
@@ -77,7 +79,7 @@ def f9(xs: list[A]) -> dict[int, A]:
 
 def f10(x: A):
     if isinstance(x, B):
-        y = x
+        y = copy.deepcopy(x)
         y.k = 100
         print(y.m(), x.k if False else 0)
         return x

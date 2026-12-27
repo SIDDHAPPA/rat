@@ -1,0 +1,144 @@
+import sys
+import _ospath
+from datetime import datetime
+
+DEBUG = 10
+INFO = 20
+WARNING = 30
+WARN = 30
+ERROR = 40
+CRITICAL = 50
+FATAL = 50
+
+root_level = 30
+root_format = "%(levelname)s:%(name)s:%(message)s"
+root_datefmt = ""
+root_file = ""
+
+
+def getLevelName(level: int) -> str:
+    names = {10: "DEBUG", 20: "INFO", 30: "WARNING", 40: "ERROR", 50: "CRITICAL"}
+    return names[level] if level in names else f"Level {level}"
+
+
+def basicConfig(level: int = 30, format: str = "%(levelname)s:%(name)s:%(message)s", datefmt: str = "", filename: str = "", force: bool = False) -> None:
+    global root_level, root_format, root_datefmt, root_file
+    root_level = level
+    root_format = format
+    root_datefmt = datefmt
+    root_file = filename
+
+
+def emit(name: str, level: int, msg: str) -> None:
+    line = root_format.replace("%(name)s", name).replace("%(levelname)s", getLevelName(level))
+    line = line.replace("%(levelname)-8s", getLevelName(level).ljust(8)).replace("%(levelno)d", str(level))
+    if "%(asctime)s" in line:
+        now = datetime.now()
+        shown = now.strftime(root_datefmt) if root_datefmt else now.strftime("%Y-%m-%d %H:%M:%S,") + f"{now.microsecond // 1000:03d}"
+        line = line.replace("%(asctime)s", shown)
+    line = line.replace("%(message)s", msg) + "\n"
+    if root_file:
+        with open(root_file, "a") as f:
+            f.write(line)
+    else:
+        sys.stderr.write(line)
+
+
+def filled(msg: str, args: list[str | int | float | bool | None]) -> str:
+    """Puts the arguments in for `%s`, `%d` and the like."""
+    if not args:
+        return msg
+    out = ""
+    at = 0
+    i = 0
+    while i < len(msg):
+        if msg[i] != "%" or i + 1 == len(msg):
+            out += msg[i]
+            i += 1
+            continue
+        i += 1
+        if msg[i] == "%":
+            out += "%"
+            i += 1
+            continue
+        start = i
+        while i < len(msg) and msg[i] in "+-# .0123456789":
+            i += 1
+        spec, kind = msg[start:i], msg[i:i + 1]
+        i += 1
+        if at >= len(args):
+            raise TypeError("not enough arguments for format string")
+        arg = str(args[at])
+        at += 1
+        if spec == "":
+            out += f"{float(arg):.6f}" if kind == "f" else arg
+        elif kind == "f" or kind == "e" or kind == "g":
+            out += format(float(arg), spec.replace("-", "<") + kind)
+        elif kind == "d":
+            out += format(int(arg), spec.replace("-", "<"))
+        else:
+            out += format(arg, spec[1:] if spec[0] == "-" else ">" + spec)
+    return out
+
+
+class Logger:
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self.level = 0
+
+    def setLevel(self, level: int) -> None:
+        self.level = level
+
+    def isEnabledFor(self, level: int) -> bool:
+        return level >= (self.level if self.level else root_level)
+
+    def log(self, level: int, msg: str, *args: str | int | float | bool | None) -> None:
+        if self.isEnabledFor(level):
+            emit(self.name, level, filled(msg, list(args)))
+
+    def debug(self, msg: str, *args: str | int | float | bool | None) -> None:
+        self.log(10, msg, *args)
+
+    def info(self, msg: str, *args: str | int | float | bool | None) -> None:
+        self.log(20, msg, *args)
+
+    def warning(self, msg: str, *args: str | int | float | bool | None) -> None:
+        self.log(30, msg, *args)
+
+    def error(self, msg: str, *args: str | int | float | bool | None) -> None:
+        self.log(40, msg, *args)
+
+    def exception(self, msg: str, *args: str | int | float | bool | None) -> None:
+        self.log(40, msg, *args)
+
+    def critical(self, msg: str, *args: str | int | float | bool | None) -> None:
+        self.log(50, msg, *args)
+
+
+def getLogger(name: str = "root") -> Logger:
+    return Logger(name)
+
+
+def log(level: int, msg: str, *args: str | int | float | bool | None) -> None:
+    if level >= root_level:
+        emit("root", level, filled(msg, list(args)))
+
+
+def debug(msg: str, *args: str | int | float | bool | None) -> None:
+    log(10, msg, *args)
+
+
+def info(msg: str, *args: str | int | float | bool | None) -> None:
+    log(20, msg, *args)
+
+
+def warning(msg: str, *args: str | int | float | bool | None) -> None:
+    log(30, msg, *args)
+
+
+def error(msg: str, *args: str | int | float | bool | None) -> None:
+    log(40, msg, *args)
+
+
+def critical(msg: str, *args: str | int | float | bool | None) -> None:
+    log(50, msg, *args)

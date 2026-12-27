@@ -1,0 +1,8 @@
+# List of errors: the output is the same as in Python.
+errs: list[Exception] = []
+for x in ["1", "z"]:
+    try:
+        int(x)
+    except ValueError as e:
+        errs.append(e)
+print(len(errs), errs[0])

@@ -1,0 +1,71 @@
+def wrap(text: str, width: int = 70, initial_indent: str = "", subsequent_indent: str = "") -> list[str]:
+    if width <= 0:
+        raise ValueError(f"invalid width {width} (must be > 0)")
+    words: list[str] = []
+    for word in text.split():
+        # A word can break after a hyphen between letters.
+        start = 0
+        for i in range(1, len(word) - 1):
+            if word[i] == "-" and word[i - 1].isalpha() and word[i + 1].isalpha() and i - start >= 2:
+                words.append(word[start:i + 1])
+                start = i + 1
+        words.append(word[start:] + " ")
+    lines: list[str] = []
+    line = ""
+    count = 0
+    for w in words:
+        word = w
+        while True:
+            indent = subsequent_indent if lines else initial_indent
+            room = width - len(indent)
+            if len(line) + len(word.rstrip(" ")) <= room:
+                line += word
+                count += 1
+                break
+            if count:
+                lines.append(indent + line.rstrip(" "))
+                line = ""
+                count = 0
+                continue
+            # A word that is too long for any line.
+            room = max(room, 1)
+            lines.append(indent + word[:room])
+            word = word[room:]
+    if count and line.strip(" "):
+        lines.append((subsequent_indent if lines else initial_indent) + line.rstrip(" "))
+    return lines
+
+
+def fill(text: str, width: int = 70, initial_indent: str = "", subsequent_indent: str = "") -> str:
+    return "\n".join(wrap(text, width, initial_indent, subsequent_indent))
+
+
+def shorten(text: str, width: int, placeholder: str = " [...]") -> str:
+    words = text.split()
+    whole = " ".join(words)
+    if len(whole) <= width:
+        return whole
+    if len(placeholder.lstrip()) > width:
+        raise ValueError("placeholder too large for max width")
+    while words:
+        words.pop()
+        out = " ".join(words) + placeholder
+        if len(out) <= width and words:
+            return out
+    return placeholder.lstrip()
+
+
+def dedent(text: str) -> str:
+    lines = [("" if line.strip() == "" else line) for line in text.split("\n")]
+    used = [line for line in lines if line]
+    if not used:
+        return "\n".join(lines)
+    low, high = min(used), max(used)
+    size = 0
+    while size < len(low) and size < len(high) and low[size] == high[size] and low[size] in " \t":
+        size += 1
+    return "\n".join(line[size:] for line in lines)
+
+
+def indent(text: str, prefix: str) -> str:
+    return "".join((prefix + line if line.strip() else line) for line in text.splitlines(True))

@@ -1,0 +1,22 @@
+# Abstract: the output is the same as in Python.
+from abc import ABC, abstractmethod
+class Shape(ABC):
+    @property
+    @abstractmethod
+    def area(self) -> float: ...
+    @abstractmethod
+    def name(self) -> str:
+        """doc"""
+    def show(self) -> str:
+        return f"{self.name()} {self.area:.1f}"
+class Sq(Shape):
+    def __init__(self, s: float) -> None:
+        self.s = s
+    @property
+    def area(self) -> float:
+        return self.s ** 2
+    def name(self) -> str:
+        return "sq"
+shapes: list[Shape] = [Sq(2.0), Sq(3)]
+for s in shapes:
+    print(s.show())

@@ -1,0 +1,15 @@
+# Keys: the output is the same as in Python.
+d = {"a": 3, "b": 1, "c": 2}
+print(max(d, key=d.get), min(d, key=d.get), sorted(d, key=d.get), sorted(d, key=d.get, reverse=True))
+class R:
+    def __init__(self) -> None:
+        self.w = {"x": 2, "y": 1}
+    def weight(self, s: str) -> int:
+        return self.w[s]
+    def order(self, xs: list[str]) -> list[str]:
+        return sorted(xs, key=self.weight)
+r = R()
+print(r.order(["x", "y"]), sorted(["x", "y"], key=r.weight))
+from collections import Counter, defaultdict
+c = Counter("abbccc")
+print(max(c, key=c.get), sorted(c, key=c.get))

@@ -1,0 +1,94 @@
+def itemgetter(item: int) -> int:
+    raise TypeError("call operator.itemgetter with the items to get")
+
+
+def attrgetter(attr: str) -> int:
+    raise TypeError("write the name of the attribute as plain text: operator.attrgetter(\"name\")")
+
+
+def add(a: int, b: int) -> int:
+    raise TypeError("operator.add needs two values")
+
+
+def sub(a: int, b: int) -> int:
+    raise TypeError("operator.sub needs two values")
+
+
+def mul(a: int, b: int) -> int:
+    raise TypeError("operator.mul needs two values")
+
+
+def truediv(a: int, b: int) -> int:
+    raise TypeError("operator.truediv needs two values")
+
+
+def floordiv(a: int, b: int) -> int:
+    raise TypeError("operator.floordiv needs two values")
+
+
+def mod(a: int, b: int) -> int:
+    raise TypeError("operator.mod needs two values")
+
+
+def pow(a: int, b: int) -> int:
+    raise TypeError("operator.pow needs two values")
+
+
+def and_(a: int, b: int) -> int:
+    raise TypeError("operator.and_ needs two values")
+
+
+def or_(a: int, b: int) -> int:
+    raise TypeError("operator.or_ needs two values")
+
+
+def xor(a: int, b: int) -> int:
+    raise TypeError("operator.xor needs two values")
+
+
+def lt(a: int, b: int) -> int:
+    raise TypeError("operator.lt needs two values")
+
+
+def le(a: int, b: int) -> int:
+    raise TypeError("operator.le needs two values")
+
+
+def gt(a: int, b: int) -> int:
+    raise TypeError("operator.gt needs two values")
+
+
+def ge(a: int, b: int) -> int:
+    raise TypeError("operator.ge needs two values")
+
+
+def eq(a: int, b: int) -> int:
+    raise TypeError("operator.eq needs two values")
+
+
+def ne(a: int, b: int) -> int:
+    raise TypeError("operator.ne needs two values")
+
+
+def contains(a: int, b: int) -> int:
+    raise TypeError("operator.contains needs two values")
+
+
+def getitem(a: int, b: int) -> int:
+    raise TypeError("operator.getitem needs two values")
+
+
+def concat(a: int, b: int) -> int:
+    raise TypeError("operator.concat needs two values")
+
+
+def neg(a: int) -> int:
+    raise TypeError("operator.neg needs a value")
+
+
+def not_(a: int) -> int:
+    raise TypeError("operator.not_ needs a value")
+
+
+def truth(a: int) -> int:
+    raise TypeError("operator.truth needs a value")

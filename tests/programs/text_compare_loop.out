@@ -1,0 +1,9 @@
+False False True 2
+True ['a']
+abcabc True True False True True True False
+1 h
+2 é
+3 y
+True True False True False
+['a', 'é'] [(0, 'a'), (1, 'b')] True True
+r True True True

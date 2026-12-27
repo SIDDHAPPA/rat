@@ -32,6 +32,8 @@ pub const BUILTIN_NAMES: &[&str] = &[
     "oct",
     "hex",
     "pow",
+    "hash",
+    "format",
     "isinstance",
     "spawn",
     "gather",
@@ -74,9 +76,11 @@ pub const STR_METHODS: &[&str] = &[
     "format",
 ];
 
-pub const DICT_METHODS: &[&str] = &["get", "keys", "values", "items", "pop", "clear", "copy", "update"];
+pub const DICT_METHODS: &[&str] = &[
+    "get", "keys", "values", "items", "pop", "clear", "copy", "update", "setdefault", "popitem", "move_to_end",
+];
 
-pub const DICT_MUTATING_METHODS: &[&str] = &["pop", "clear", "update"];
+pub const DICT_MUTATING_METHODS: &[&str] = &["pop", "clear", "update", "setdefault", "popitem", "move_to_end"];
 
 pub const SET_METHODS: &[&str] = &[
     "add",
@@ -90,15 +94,30 @@ pub const SET_METHODS: &[&str] = &[
     "difference",
     "issubset",
     "issuperset",
+    "isdisjoint",
+    "symmetric_difference",
+    "update",
+    "intersection_update",
+    "difference_update",
+    "symmetric_difference_update",
 ];
 
-pub const SET_MUTATING_METHODS: &[&str] = &["add", "remove", "discard", "pop", "clear"];
+/// Methods whose arguments can be anything that can be looped over.
+pub const SET_WITH_ITEMS: &[&str] = &[
+    "union", "intersection", "difference", "issubset", "issuperset", "isdisjoint", "symmetric_difference", "update",
+    "intersection_update", "difference_update", "symmetric_difference_update",
+];
+
+pub const SET_MUTATING_METHODS: &[&str] = &[
+    "add", "remove", "discard", "pop", "clear", "update", "intersection_update", "difference_update",
+    "symmetric_difference_update",
+];
 
 pub const MATH_FUNCTIONS: &[&str] = &["sqrt", "floor", "ceil", "sin", "cos", "tan", "log", "exp", "pow"];
 
-pub const MATH_CONSTANTS: &[&str] = &["pi", "e", "inf"];
+pub const MATH_CONSTANTS: &[&str] = &["pi", "e", "inf", "tau", "nan"];
 
-pub const FILE_METHODS: &[&str] = &["read", "readlines", "readline", "write", "close"];
+pub const FILE_METHODS: &[&str] = &["read", "readlines", "readline", "write", "writelines", "flush", "close"];
 
 pub const OS_FUNCTIONS: &[&str] = &[
     "getenv",

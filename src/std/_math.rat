@@ -1,0 +1,194 @@
+# The functions of `math` that aren't built in.
+import math
+
+extern def math1(name: str, x: float) -> float = "rat_math1"
+extern def atan2(y: float, x: float) -> float = "f64::atan2"
+extern def copysign(x: float, y: float) -> float = "f64::copysign"
+extern def remainder_of(x: float, y: float) -> float = "std::ops::Rem::rem"
+extern def is_nan(x: float) -> bool = "f64::is_nan"
+extern def is_inf(x: float) -> bool = "f64::is_infinite"
+extern def is_fin(x: float) -> bool = "f64::is_finite"
+extern def fsum(seq: list[float]) -> float = "rat_fsum"
+extern def hypot(x: float, y: float) -> float = "f64::hypot"
+
+
+def isnan(x: float) -> bool:
+    return is_nan(x)
+
+
+def isinf(x: float) -> bool:
+    return is_inf(x)
+
+
+def isfinite(x: float) -> bool:
+    return is_fin(x)
+
+
+def trunc(x: float) -> int:
+    return int(x)
+
+
+def fabs(x: float) -> float:
+    return abs(x)
+
+
+def degrees(x: float) -> float:
+    return x * (180.0 / math.pi)
+
+
+def radians(x: float) -> float:
+    return x * (math.pi / 180.0)
+
+
+def fmod(x: float, y: float) -> float:
+    if y == 0.0 or is_inf(x):
+        raise ValueError("math domain error")
+    return remainder_of(x, y)
+
+
+def log2(x: float) -> float:
+    if x <= 0.0:
+        raise ValueError(f"expected a positive input, got {x}")
+    return math1("log2", x)
+
+
+def log10(x: float) -> float:
+    if x <= 0.0:
+        raise ValueError(f"expected a positive input, got {x}")
+    return math1("log10", x)
+
+
+def log1p(x: float) -> float:
+    if x <= -1.0:
+        raise ValueError(f"expected argument value > -1, got {x}")
+    return math1("log1p", x)
+
+
+def expm1(x: float) -> float:
+    return math1("expm1", x)
+
+
+def asin(x: float) -> float:
+    if x < -1.0 or x > 1.0:
+        raise ValueError(f"expected a number in range from -1 up to 1, got {x}")
+    return math1("asin", x)
+
+
+def acos(x: float) -> float:
+    if x < -1.0 or x > 1.0:
+        raise ValueError(f"expected a number in range from -1 up to 1, got {x}")
+    return math1("acos", x)
+
+
+def atan(x: float) -> float:
+    return math1("atan", x)
+
+
+def sinh(x: float) -> float:
+    return math1("sinh", x)
+
+
+def cosh(x: float) -> float:
+    return math1("cosh", x)
+
+
+def tanh(x: float) -> float:
+    return math1("tanh", x)
+
+
+def cbrt(x: float) -> float:
+    return math1("cbrt", x)
+
+
+def isclose(a: float, b: float, rel_tol: float = 1e-09, abs_tol: float = 0.0) -> bool:
+    if rel_tol < 0.0 or abs_tol < 0.0:
+        raise ValueError("tolerances must be non-negative")
+    if a == b:
+        return True
+    if is_inf(a) or is_inf(b):
+        return False
+    diff = abs(b - a)
+    return diff <= abs(rel_tol * b) or diff <= abs(rel_tol * a) or diff <= abs_tol
+
+
+def gcd(*integers: int) -> int:
+    out = 0
+    for n in integers:
+        a = out
+        b = abs(n)
+        while b > 0:
+            a, b = b, a % b
+        out = a
+    return out
+
+
+def lcm(*integers: int) -> int:
+    out = 1
+    for n in integers:
+        if n == 0:
+            return 0
+        out = out // gcd(out, n) * abs(n)
+    return out
+
+
+def factorial(n: int) -> int:
+    if n < 0:
+        raise ValueError("factorial() not defined for negative values")
+    out = 1
+    for i in range(2, n + 1):
+        out *= i
+    return out
+
+
+def comb(n: int, k: int) -> int:
+    if n < 0:
+        raise ValueError("n must be a non-negative integer")
+    if k < 0:
+        raise ValueError("k must be a non-negative integer")
+    if k > n:
+        return 0
+    k = min(k, n - k)
+    out = 1
+    for i in range(1, k + 1):
+        # Divides first, so that nothing gets larger than the result.
+        top = n - k + i
+        common = gcd(out, i)
+        out = out // common * (top // (i // common))
+    return out
+
+
+def perm(n: int, k: int | None = None) -> int:
+    count = n if k is None else k
+    if n < 0:
+        raise ValueError("n must be a non-negative integer")
+    if count < 0:
+        raise ValueError("k must be a non-negative integer")
+    if count > n:
+        return 0
+    out = 1
+    for i in range(count):
+        out *= n - i
+    return out
+
+
+def isqrt(n: int) -> int:
+    if n < 0:
+        raise ValueError("isqrt() argument must be nonnegative")
+    x = int(math.sqrt(n))
+    while x > 0 and x > n // x:
+        x -= 1
+    while x + 1 <= n // (x + 1):
+        x += 1
+    return x
+
+
+def prod(iterable: list[int], start: int = 1) -> int:
+    for x in iterable:
+        start *= x
+    return start
+
+
+def prod_float(iterable: list[float], start: float = 1.0) -> float:
+    for x in iterable:
+        start *= x
+    return start

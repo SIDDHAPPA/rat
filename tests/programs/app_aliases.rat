@@ -1,0 +1,23 @@
+# Aliases: the output is the same as in Python.
+from typing import Optional, Union, NewType, Callable, List
+from enum import Enum
+Grid = List[List[int]]
+UserId = NewType("UserId", int)
+Name = str
+MaybeInt = Optional[int]
+Num = Union[int, float]
+class Color(Enum):
+    RED = 1
+    BLUE = 2
+def f(g: Grid, u: UserId, n: Name, m: MaybeInt = None) -> Num:
+    if m is not None and True:
+        return m
+    return sum(sum(r) for r in g) + u
+print(f([[1, 2], [3]], UserId(5), "x"), f([], UserId(1), Name(3), 9))
+c = Color.RED
+o: Optional[Color] = None
+print(c is Color.RED, c is not Color.BLUE, o is Color.RED, o is not Color.RED, (1 < 2) is True)
+if o is Color.RED:
+    print("no")
+elif c is Color.RED and not c is Color.BLUE:
+    print("yes")

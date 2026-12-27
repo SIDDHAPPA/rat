@@ -5,6 +5,31 @@ use super::*;
 impl<'a> Checker<'a> {
     /// The type of the items a comprehension makes.
     /// The type of a value that is `a` or `b`, such as `x if ok else y`.
+    /// The class above the objects `values`, if they aren't all of one class.
+    fn common_type<'e>(&self, values: impl IntoIterator<Item = &'e Expr>) -> Option<Type> {
+        let mut types: Vec<Type> = Vec::new();
+        for v in values {
+            let ty = self.store.deep_resolve(self.typed.node_types.get(&v.id)?);
+            if !types.contains(&ty) {
+                types.push(ty);
+            }
+        }
+        if types.len() < 2 {
+            return None;
+        }
+        let mut base = match &types[0] {
+            Type::Class(c) => Some(c.clone()),
+            _ => None,
+        };
+        while let Some(c) = base {
+            if types.iter().all(|t| matches!(t, Type::Class(t) if self.typed.is_subtype(t, &c))) {
+                return Some(Type::Class(c));
+            }
+            base = self.typed.class_bases.get(&c).cloned().flatten();
+        }
+        types.iter().all(|t| self.typed.is_raisable(t)).then_some(Type::Exception)
+    }
+
     pub(super) fn either_type(&mut self, expected: Option<&Type>, a: &Type, b: &Type, span: Span) -> Type {
         let (ra, rb) = (self.store.deep_resolve(a), self.store.deep_resolve(b));
         if ra == Type::Unknown || rb == Type::Unknown {
@@ -76,6 +101,7 @@ impl<'a> Checker<'a> {
         expected: Option<&Type>,
     ) -> Type {
         let items = self.check_expr(iter, None, false);
+        let items = self.as_iterable(iter, items);
         let items = self.unpack_items(iter, items, target);
         self.bind_for_target(target, &items, iter.span);
         let (ty, lost) = self.with_facts(Facts::new(), |c| {
@@ -129,6 +155,16 @@ impl<'a> Checker<'a> {
             return t.clone();
         }
         // `[1]` as a `list[float] | None` is a list of floats.
+        let mut mixed = None;
+        if self.mixes && matches!(expr.kind, ExprKind::Dict(_) | ExprKind::List(_)) {
+            let is_open = |t: &Type| matches!(self.store.deep_resolve(t), Type::Var(_) | Type::Unknown);
+            if expected.is_none_or(is_open) {
+                let errors = self.diags.len();
+                mixed = self.json_type(&[expr]);
+                self.diags.truncate(errors);
+            }
+        }
+        let expected = mixed.as_ref().or(expected);
         let inner = match (expected.map(|t| self.store.deep_resolve(t)), &expr.kind) {
             (
                 Some(Type::Optional(t)),
@@ -154,7 +190,18 @@ impl<'a> Checker<'a> {
                 ExprKind::Lambda { .. } => matches!(m, Type::Fn(_, _)),
                 _ => false,
             };
-            t.members()?.iter().find(is_kind).cloned()
+            let fitting: Vec<Type> = t.members()?.iter().filter(is_kind).cloned().collect();
+            if fitting.len() > 1 {
+                // `{"a": {}}` as a `dict[str, int] | dict[str, dict[str, int]]`
+                let errors = self.diags.len();
+                let alone = self.check_expr(expr, None, false);
+                let alone = self.store.deep_resolve(&alone);
+                self.diags.truncate(errors);
+                if fitting.contains(&alone) {
+                    return Some(alone);
+                }
+            }
+            fitting.into_iter().next()
         });
         let expected = member.as_ref().or(expected);
         let ty = match &expr.kind {
@@ -169,8 +216,19 @@ impl<'a> Checker<'a> {
             ExprKind::Str(_) => Type::Str,
             ExprKind::Bool(_) => Type::Bool,
             ExprKind::None => Type::None,
+            ExprKind::Name(_) | ExprKind::Attr { .. } if self.needs_lambda(expr) => self.as_lambda(expr, expected),
+            ExprKind::Name(_) if self.enum_name(expr).is_some() => match self.enum_members(expr) {
+                Some(ty) => ty,
+                None => {
+                    self.diags.push(Diagnostic::new("an enum with fields can't be used as a value", expr.span));
+                    Type::Unknown
+                }
+            },
             ExprKind::Name(name) => self.check_name(name, expr.id, expr.span),
             ExprKind::FString(parts) => {
+                if let Some(ty) = self.check_formats(expr, parts) {
+                    return ty;
+                }
                 for p in parts {
                     if let FStringPart::Expr {
                         expr: sub,
@@ -207,6 +265,9 @@ impl<'a> Checker<'a> {
                 }
             }
             ExprKind::Lambda { params, body } => {
+                if let Some(by_reference) = self.is_direct.take() {
+                    self.typed.direct_lambdas.insert(expr.id, by_reference);
+                }
                 let (hint_ps, hint_ret) = match expected.map(|h| self.store.deep_resolve(h)) {
                     Some(Type::Fn(ps, r)) if ps.len() == params.len() => (Some(ps), Some(*r)),
                     _ => (None, None),
@@ -266,7 +327,7 @@ impl<'a> Checker<'a> {
                 let mut free_sorted: Vec<String> = free.into_iter().collect();
                 free_sorted.sort();
                 for fname in free_sorted {
-                    if fname == "self" && self.cur_class.is_some() {
+                    if fname == "self" && self.cur_class.is_some() && !self.typed.direct_lambdas.contains_key(&expr.id) {
                         self.diags.push(Diagnostic::new(
                             "cannot capture `self` inside `lambda`; bind needed fields to local variables first",
                             expr.span,
@@ -299,32 +360,9 @@ impl<'a> Checker<'a> {
                 match op {
                     UnaryOp::Not => {
                         if !in_cond && ri != Type::Bool && ri != Type::Unknown {
-                            // `not x` returning bool works in conditions and on bools;
-                            // allow truthiness in `not` as a bool expr if in condition, else hint.
-                            if matches!(
-                                ri,
-                                Type::Int
-                                    | Type::Float
-                                    | Type::Str
-                                    | Type::List(_)
-                                    | Type::Dict(_, _) | Type::HashDict(_, _)
-                            ) {
-                                self.diags.push(
-                                    Diagnostic::new(
-                                        format!(
-                                            "`not` on `{}` is only allowed inside conditions (`if`/`while`)",
-                                            ri.display()
-                                        ),
-                                        expr.span,
-                                    )
-                                    .with_help("write an explicit check like `x == 0` or `len(xs) == 0`"),
-                                );
-                            } else {
-                                self.diags.push(Diagnostic::new(
-                                    format!("can't apply `not` to `{}`", ri.display()),
-                                    expr.span,
-                                ));
-                            }
+                            let object = self.copy_expr(inner);
+                            let value = self.hidden_call("bool", vec![object]);
+                            self.put_instead(inner.id, value);
                         }
                         Type::Bool
                     }
@@ -353,9 +391,22 @@ impl<'a> Checker<'a> {
                 }
             }
             ExprKind::Binary { op, left, right } => {
+                if !in_cond && matches!(op, BinOp::And | BinOp::Or) {
+                    if let Some(ty) = self.check_either(expr, *op, (left, right), expected) {
+                        return self.record_type(expr.id, ty);
+                    }
+                }
                 self.check_binary(expr.id, *op, left, right, expr.span, in_cond)
             }
             ExprKind::Compare { left, ops } => {
+                if let [(op, right)] = ops.as_slice() {
+                    if let Some(ty) = self.check_same(expr, left, *op, right) {
+                        return self.record_type(expr.id, ty);
+                    }
+                    if let Some(ty) = self.check_contains(expr, left, *op, right) {
+                        return self.record_type(expr.id, ty);
+                    }
+                }
                 let is_none_check = matches!(ops.first(), Some((CmpOp::Is | CmpOp::IsNot, _)));
                 let mut prev: &Expr = left;
                 let mut prev_ty = if is_none_check {
@@ -382,7 +433,7 @@ impl<'a> Checker<'a> {
                     if !matches!(op, CmpOp::Is | CmpOp::IsNot) {
                         // `x: int | str = 1` can still be compared with a `str`.
                         let item = match &rr {
-                            Type::List(t) | Type::Set(t) | Type::Dict(t, _) | Type::HashDict(t, _)
+                            Type::List(t) | Type::Set(t) | Type::Dict(t, _)
                                 if matches!(op, CmpOp::In | CmpOp::NotIn) => (**t).clone(),
                             t => t.clone(),
                         };
@@ -421,7 +472,7 @@ impl<'a> Checker<'a> {
                                     ));
                                 }
                             }
-                            Type::Dict(k, _) | Type::HashDict(k, _) => {
+                            Type::Dict(k, _) => {
                                 if !self.can_be_in(&lp, k) && lp != Type::Unknown {
                                     self.diags.push(Diagnostic::new(
                                         format!(
@@ -518,7 +569,7 @@ impl<'a> Checker<'a> {
                     let mut all_num = true;
                     let is_nested = matches!(
                         elem,
-                        Type::Fn(_, _) | Type::Tuple(_) | Type::List(_) | Type::Dict(_, _) | Type::HashDict(_, _) | Type::Union(_)
+                        Type::Fn(_, _) | Type::Tuple(_) | Type::List(_) | Type::Dict(_, _) | Type::Union(_)
                     );
                     let is_union = matches!(elem, Type::Union(_));
                     let pass_hint = if has_elem_hint && is_nested {
@@ -538,6 +589,13 @@ impl<'a> Checker<'a> {
                         }
                         if !re.is_numeric() && re != Type::Unknown {
                             all_num = false;
+                        }
+                    }
+                    let mut has_elem_hint = has_elem_hint;
+                    let mut elem = elem;
+                    if !has_elem_hint {
+                        if let Some(t) = self.common_type(elts) {
+                            (elem, has_elem_hint) = (t, true);
                         }
                     }
                     if all_num && saw_float && !is_union {
@@ -620,21 +678,29 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Dict(entries) => {
                 let want = expected.map(|t| self.store.deep_resolve(t));
-                let hashed = wants_hashdict(want.as_ref());
                 let (kh, vh) = match want {
-                    Some(Type::Dict(k, v) | Type::HashDict(k, v)) => (Some(*k), Some(*v)),
+                    Some(Type::Dict(k, v)) => (Some(*k), Some(*v)),
                     _ => (None, None),
                 };
                 let key_ty = kh.unwrap_or_else(|| self.store.fresh_var());
-                let val_ty = vh.unwrap_or_else(|| self.store.fresh_var());
+                let common = if vh.is_none() && entries.len() > 1 {
+                    let errors = self.diags.len();
+                    for (_, v) in entries {
+                        if matches!(v.kind, ExprKind::Call { .. } | ExprKind::Name(_)) {
+                            self.check_stored(v, None);
+                        }
+                    }
+                    self.diags.truncate(errors);
+                    self.common_type(entries.iter().map(|(_, v)| v))
+                } else {
+                    None
+                };
+                let val_ty = vh.or(common).unwrap_or_else(|| self.store.fresh_var());
                 for (k, v) in entries {
                     let kt = self.check_expr(k, Some(&key_ty), false);
                     let rkt = self.store.deep_resolve(&kt);
-                    if rkt != Type::Unknown && !rkt.is_valid_dict_key() {
-                        self.diags.push(Diagnostic::new(
-                            format!("dict key must be `int`, `str`, or `bool`, not `{}`", rkt.display()),
-                            k.span,
-                        ));
+                    if rkt != Type::Unknown && !self.is_key(&rkt) {
+                        self.push_bad_key("dict key", &rkt, k.span);
                     }
                     if let Err((a, b)) = self.store.unify(&key_ty, &kt) {
                         self.diags.push(Diagnostic::new(
@@ -658,7 +724,7 @@ impl<'a> Checker<'a> {
                         ));
                     }
                 }
-                dict_type(hashed, self.store.resolve(&key_ty), self.store.resolve(&val_ty))
+                Type::Dict(Box::new(self.store.resolve(&key_ty)), Box::new(self.store.resolve(&val_ty)))
             }
             ExprKind::Set(elts) => {
                 let elem_hint = match expected.map(|t| self.store.deep_resolve(t)) {
@@ -669,14 +735,8 @@ impl<'a> Checker<'a> {
                 for e in elts {
                     let et = self.check_expr(e, None, false);
                     let re = self.store.deep_resolve(&et);
-                    if re != Type::Unknown && !re.is_valid_dict_key() {
-                        self.diags.push(Diagnostic::new(
-                            format!(
-                                "set item must be `int`, `str`, `bool`, or a tuple of keys, not `{}`",
-                                re.display()
-                            ),
-                            e.span,
-                        ));
+                    if re != Type::Unknown && !self.is_key(&re) {
+                        self.push_bad_key("set item", &re, e.span);
                     } else if let Err((a, b)) = self.store.unify(&elem, &re) {
                         self.diags.push(Diagnostic::new(
                             format!(
@@ -697,16 +757,15 @@ impl<'a> Checker<'a> {
                 cond,
             } => {
                 let want = expected.map(|t| self.store.deep_resolve(t));
-                let hashed = wants_hashdict(want.as_ref());
                 let want = match want {
-                    Some(Type::Dict(k, v) | Type::HashDict(k, v)) => Some(Type::Tuple(vec![*k, *v])),
+                    Some(Type::Dict(k, v)) => Some(Type::Tuple(vec![*k, *v])),
                     _ => None,
                 };
                 let et = self.check_comprehension(elt, target, iter, cond.as_deref(), want.as_ref());
                 let Type::Tuple(kv) = self.store.deep_resolve(&et) else {
                     unreachable!("the parser builds a tuple");
                 };
-                if kv[0] != Type::Unknown && !kv[0].is_valid_dict_key() {
+                if kv[0] != Type::Unknown && !self.is_key(&kv[0]) {
                     self.diags.push(Diagnostic::new(
                         format!(
                             "dict key must be `int`, `str`, `bool`, or a tuple of keys, not `{}`",
@@ -715,7 +774,7 @@ impl<'a> Checker<'a> {
                         elt.innermost().children()[0].span,
                     ));
                 }
-                dict_type(hashed, kv[0].clone(), kv[1].clone())
+                Type::Dict(Box::new(kv[0].clone()), Box::new(kv[1].clone()))
             }
             ExprKind::Generator {
                 elt,
@@ -743,14 +802,8 @@ impl<'a> Checker<'a> {
             } => {
                 let et = self.check_comprehension(elt, target, iter, cond.as_deref(), None);
                 let re = self.store.deep_resolve(&et);
-                if re != Type::Unknown && !re.is_valid_dict_key() {
-                    self.diags.push(Diagnostic::new(
-                        format!(
-                            "set item must be `int`, `str`, `bool`, or a tuple of keys, not `{}`",
-                            re.display()
-                        ),
-                        elt.span,
-                    ));
+                if re != Type::Unknown && !self.is_key(&re) {
+                    self.push_bad_key("set item", &re, elt.span);
                 }
                 Type::Set(Box::new(re))
             }
@@ -768,8 +821,17 @@ impl<'a> Checker<'a> {
                 Type::List(Box::new(et))
             }
             ExprKind::Index { value, index } => {
+                if let Some(e) = self.enum_name(value) {
+                    let by_name = crate::enums::by_name(e);
+                    if let Some(ty) = self.check_enum_function(expr.id, Some(by_name), index) {
+                        return self.record_type(expr.id, ty);
+                    }
+                }
                 let vt = self.check_expr(value, None, false);
                 let rv = self.store.deep_resolve(&vt);
+                if let Some(ty) = self.check_subscript(expr, value, index, &rv) {
+                    return self.record_type(expr.id, ty);
+                }
                 match rv {
                     Type::List(elem) => {
                         let it = self.check_expr(index, Some(&Type::Int), false);
@@ -781,7 +843,7 @@ impl<'a> Checker<'a> {
                         self.check_assign_compat(&Type::Int, &it, index, None);
                         Type::Str
                     }
-                    Type::Dict(k, v) | Type::HashDict(k, v) => {
+                    Type::Dict(k, v) => {
                         let mut stmts = String::new();
                         let _ = &mut stmts;
                         let kt = self.check_expr(index, Some(&k), false);
@@ -947,6 +1009,12 @@ impl<'a> Checker<'a> {
                     let ty = self.check_property(expr, (value, &rv), &getter);
                     return self.record_type(expr.id, ty);
                 }
+                if let Type::Enum(e, _) = &rv {
+                    let reader = crate::enums::reader(e, name);
+                    if let Some(ty) = self.check_enum_function(expr.id, reader, value) {
+                        return self.record_type(expr.id, ty);
+                    }
+                }
                 match rv {
                     Type::Class(cn) => {
                         if let Some(ci) = self.typed.classes.get(&cn) {
@@ -1021,6 +1089,11 @@ impl<'a> Checker<'a> {
                         );
                         if let Some(help) = union_help(value, &other) {
                             d = d.with_help(help);
+                        } else if other == Type::Exception {
+                            d = d.with_help(match name.as_str() {
+                                "args" => "`str(e)` gives the message, and a class of your own can have fields",
+                                _ => "catch it by its class to use its fields: `except NotFound as e:`",
+                            });
                         }
                         self.diags.push(d);
                         Type::Unknown
@@ -1028,7 +1101,7 @@ impl<'a> Checker<'a> {
                 }
             }
             ExprKind::Call { callee, args } => {
-                self.wanted_result = expected.map(|t| self.store.deep_resolve(t).not_none().clone());
+                self.wanted_result = expected.map(|t| self.store.deep_resolve(t));
                 self.check_call(expr.id, callee, args, expr.span)
             }
         };

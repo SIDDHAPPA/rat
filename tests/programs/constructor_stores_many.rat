@@ -1,4 +1,6 @@
 # Stored parameters are read again after `__init__` moved them into fields.
+import copy
+
 class P:
     a: list[int]
     b: P | None
@@ -17,7 +19,7 @@ class P:
         for x in a:
             self.n += x
         self.n += sum([x * 2 for x in a if x in a])
-        other = a
+        other = a.copy()
         other.append(k)
         self.n += len(other) + total(a) + size(b) + size(d)
         for key in c:
@@ -27,7 +29,7 @@ class P:
                 raise ValueError("no b")
             return
         self.t += str(b.n) + str(b.a)
-        z = b
+        z = copy.deepcopy(b)
         z.n = 7
         if d is not None and d.n > 0 and k == 3:
             raise ValueError(f"d {d.n} {b.n} {z.n}")

@@ -1,0 +1,22 @@
+# Tuple order: the output is the same as in Python.
+class N:
+    def __init__(self, v: int, next: "N | None" = None):
+        self.v = v
+        self.next = next
+        self.prev: "N | None" = None
+def a(h: "N | None") -> "N | None":
+    p = None
+    while h:
+        p, h.next, h = h, p, h.next
+    return p
+def b(h: "N | None") -> "N | None":
+    p = None
+    while h is not None:
+        nxt, h.next = h.next, p
+        p, h = h, nxt
+    return p
+def s(h: "N | None") -> str:
+    return "" if h is None else str(h.v) + s(h.next)
+def mk() -> "N | None":
+    return N(1, N(2, N(3)))
+print(s(a(mk())), s(b(mk())))

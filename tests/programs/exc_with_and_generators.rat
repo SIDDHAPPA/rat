@@ -1,0 +1,21 @@
+# With and generators: the output is the same as in Python.
+class Stop(Exception):
+    count: int
+    def __init__(self, count: int):
+        self.count = count
+        super().__init__("stop at " + str(count))
+class R:
+    def __enter__(self) -> "R":
+        return self
+    def __exit__(self, *args: object) -> None:
+        print("exit")
+def gen(n: int):
+    for i in range(n):
+        if i == 2:
+            raise Stop(i)
+        yield i
+try:
+    for x in gen(5):
+        print(x)
+except Stop as s:
+    print(s, s.count)

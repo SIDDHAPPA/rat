@@ -1,0 +1,13 @@
+extern def time() -> float = "rat_time"
+extern def time_ns() -> int = "rat_time_ns"
+extern def perf_counter() -> float = "rat_perf_counter"
+extern def perf_counter_ns() -> int = "rat_perf_counter_ns"
+extern def monotonic() -> float = "rat_perf_counter"
+extern def monotonic_ns() -> int = "rat_perf_counter_ns"
+extern def pause(secs: float) -> None = "rat_sleep"
+
+
+def sleep(secs: float) -> None:
+    if secs < 0:
+        raise ValueError("sleep length must be non-negative")
+    pause(secs)

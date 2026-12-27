@@ -1,0 +1,26 @@
+# Same name twice and nested: the output is the same as in Python.
+class E(Exception):
+    def __init__(self, n: int) -> None:
+        super().__init__("e")
+        self.n = n
+def f(k: int) -> int:
+    try:
+        try:
+            if k == 0:
+                raise E(4)
+            raise KeyError("k")
+        except KeyError as e:
+            print("inner", e)
+            raise E(5) from e
+        except E as e:
+            try:
+                raise ValueError("deep")
+            except ValueError as e2:
+                print(e2, e.n)
+            raise
+    except E as e:
+        return e.n
+    except Exception as e:
+        print(e)
+        return 0
+print(f(0), f(1))

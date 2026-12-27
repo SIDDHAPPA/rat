@@ -1,0 +1,9 @@
+# String time: the output is the same as in Python.
+import string
+import time
+from string import digits, ascii_letters
+t = time.time()
+s = time.perf_counter()
+time.sleep(0.01)
+print(time.perf_counter() - s >= 0.01, t > 1.7e9, time.time_ns() > 10**18)
+print(string.ascii_lowercase, string.punctuation, "a" in ascii_letters, digits)

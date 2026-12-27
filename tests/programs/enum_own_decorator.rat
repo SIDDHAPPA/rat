@@ -1,0 +1,21 @@
+# Own decorator: the output is the same as in Python.
+from typing import Callable
+from functools import wraps
+def logged(f: Callable[[int], int]) -> Callable[[int], int]:
+    @wraps(f)
+    def inner(x: int) -> int:
+        print("call", x)
+        return f(x)
+    return inner
+def times(n: int) -> Callable[[Callable[[int], int]], Callable[[int], int]]:
+    def deco(f: Callable[[int], int]) -> Callable[[int], int]:
+        return lambda x: f(x) * n
+    return deco
+@logged
+def double(x: int) -> int:
+    return x * 2
+@times(3)
+@logged
+def inc(x: int) -> int:
+    return x + 1
+print(double(4), inc(1))

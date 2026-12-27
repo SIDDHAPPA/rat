@@ -1,0 +1,33 @@
+# Fields and message: the output is the same as in Python.
+class HttpError(Exception):
+    def __init__(self, code: int, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+class NotFound(HttpError):
+    def __init__(self, path: str) -> None:
+        super().__init__(404, f"no such page: {path}")
+        self.path = path
+def get(p: str) -> str:
+    if p == "/":
+        return "home"
+    if p == "/x":
+        raise HttpError(500, "broken")
+    raise NotFound(p)
+for p in ["/", "/x", "/y"]:
+    try:
+        print(get(p))
+    except NotFound as e:
+        print("NF", e.path, e.code, e, repr(e))
+    except HttpError as e:
+        print("HE", e.code, e.message, str(e), repr(e))
+try:
+    get("/q")
+except HttpError as e:
+    print(e.code, isinstance(e, NotFound), e)
+    if isinstance(e, NotFound):
+        print(e.path)
+try:
+    get("/q")
+except Exception as e:
+    print(e, repr(e))

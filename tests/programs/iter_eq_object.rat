@@ -1,0 +1,14 @@
+# Eq object: the output is the same as in Python.
+class P:
+    def __init__(self, x: int) -> None:
+        self.x = x
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, P):
+            return NotImplemented
+        return self.x == other.x
+class Q:
+    def __init__(self, x: int) -> None:
+        self.x = x
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, Q) and self.x == other.x
+print(P(1) == P(1), P(1) == P(2), Q(1) == Q(1), Q(1) != Q(1), P(3) in [P(3)])

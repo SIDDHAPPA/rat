@@ -1,0 +1,14 @@
+# Str method: the output is the same as in Python.
+class E(Exception):
+    def __init__(self, name: str) -> None:
+        self.name = name
+    def __str__(self) -> str:
+        return f"bad {self.name}"
+try:
+    raise E("n")
+except E as e:
+    print(e, repr(e), f"{e!r} {e}")
+try:
+    raise E("n")
+except Exception as e:
+    print(e, [str(e)])

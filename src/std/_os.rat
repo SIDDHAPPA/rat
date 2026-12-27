@@ -1,0 +1,45 @@
+extern def make_dir(path: str, parents: bool, exist_ok: bool) -> None = "rat_os_make_dir"
+extern def rmdir(path: str) -> None = "rat_os_rmdir"
+extern def rename(src: str, dst: str) -> None = "rat_os_rename"
+extern def getcwd() -> str = "rat_os_getcwd"
+extern def chdir(path: str) -> None = "rat_os_chdir"
+extern def getpid() -> int = "rat_os_getpid"
+extern def env() -> dict[str, str] = "rat_os_env"
+extern def count_cpus() -> int = "rat_os_cpu_count"
+extern def entries(path: str) -> tuple[list[str], list[str]] = "rat_os_entries"
+extern def delete(path: str) -> None = "rat_os_unlink"
+
+sep = "/"
+linesep = "\n"
+name = "posix"
+
+
+def unlink(path: str) -> None:
+    delete(path)
+
+
+def replace(src: str, dst: str) -> None:
+    rename(src, dst)
+
+
+def mkdir(path: str, mode: int = 511) -> None:
+    make_dir(path, False, False)
+
+
+def makedirs(name: str, mode: int = 511, exist_ok: bool = False) -> None:
+    make_dir(name, True, exist_ok)
+
+
+def cpu_count() -> int:
+    return count_cpus()
+
+
+def walk(top: str) -> Iterator[tuple[str, list[str], list[str]]]:
+    todo = [top]
+    while todo:
+        path = todo.pop()
+        dirs, files = entries(path)
+        yield (path, dirs, files)
+        start = path if path.endswith("/") else path + "/"
+        for d in reversed(dirs):
+            todo.append(start + d)

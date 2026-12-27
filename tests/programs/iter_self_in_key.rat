@@ -1,0 +1,35 @@
+# Self in key: the output is the same as in Python.
+class G:
+    def __init__(self) -> None:
+        self.rank = {"a": 3, "b": 1, "c": 2}
+        self.names = ["a", "b", "c"]
+        self.k = 2
+    def best(self) -> str:
+        return min(self.names, key=lambda n: self.rank[n])
+    def order(self) -> None:
+        self.names.sort(key=lambda n: self.rank[n])
+    def big(self) -> list[str]:
+        return list(filter(lambda n: self.rank[n] >= self.k, self.names))
+    def scaled(self) -> list[int]:
+        return list(map(lambda n: self.score(n) * self.k, self.names))
+    def score(self, n: str) -> int:
+        return self.rank[n] * 10
+    def top(self) -> list[tuple[str, int]]:
+        return sorted(self.rank.items(), key=lambda kv: (-kv[1] % self.k, self.score(kv[0])))
+g = G()
+print(g.best(), g.big(), g.scaled(), g.top())
+g.order()
+print(g.names)
+class A:
+    def __init__(self, w: int) -> None:
+        self.w = w
+    def f(self, x: int) -> int:
+        return x * self.w
+    def go(self, xs: list[int]) -> list[int]:
+        return sorted(xs, key=lambda x: self.f(x))
+class B(A):
+    def f(self, x: int) -> int:
+        return -x * self.w
+zs: list[A] = [A(1), B(1)]
+for z in zs:
+    print(z.go([2, 1, 3]))

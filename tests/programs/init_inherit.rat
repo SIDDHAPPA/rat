@@ -1,0 +1,17 @@
+# Inherit: the output is the same as in Python.
+class A:
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self.tags = [name]
+    def show(self) -> str:
+        return self.name
+class B(A):
+    def __init__(self, name: str, n: int) -> None:
+        super().__init__(name)
+        self.n = n
+        self.name = name.upper()
+    def show(self) -> str:
+        return f"{super().show()}{self.n}{self.tags}"
+xs: list[A] = [A("a"), B("b", 2)]
+for x in xs:
+    print(x.show())

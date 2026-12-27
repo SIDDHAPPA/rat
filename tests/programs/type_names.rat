@@ -1,0 +1,13 @@
+# Names: the output is the same as in Python.
+class A:
+    def __init__(self) -> None:
+        self.x = 1
+    def me(self) -> str:
+        return self.__class__.__name__
+class B(A):
+    pass
+xs: list[A] = [A(), B()]
+print([type(x).__name__ for x in xs], [x.me() for x in xs])
+def f(v: int | str | None) -> str:
+    return type(v).__name__
+print(f(1), f("a"), f(None), type([1]).__name__, type({1: 2}).__name__, type((1, 2)).__name__, type(2.5).__name__, type(True).__name__)

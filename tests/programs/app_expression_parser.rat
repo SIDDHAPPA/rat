@@ -1,0 +1,109 @@
+# Expression parser: the output is the same as in Python.
+from abc import ABC, abstractmethod
+from enum import Enum, auto
+class Kind(Enum):
+    NUM = auto()
+    OP = auto()
+    LP = auto()
+    RP = auto()
+    END = auto()
+class Token:
+    def __init__(self, kind: Kind, text: str) -> None:
+        self.kind, self.text = kind, text
+    def __repr__(self) -> str:
+        return f"{self.kind.name}:{self.text}"
+class ParseError(Exception):
+    def __init__(self, msg: str, pos: int) -> None:
+        super().__init__(f"{msg} at {pos}")
+        self.pos = pos
+def tokenize(s: str) -> list[Token]:
+    out: list[Token] = []
+    i = 0
+    while i < len(s):
+        c = s[i]
+        if c.isspace():
+            i += 1
+        elif c.isdigit():
+            j = i
+            while j < len(s) and (s[j].isdigit() or s[j] == "."):
+                j += 1
+            out.append(Token(Kind.NUM, s[i:j]))
+            i = j
+        elif c in "+-*/":
+            out.append(Token(Kind.OP, c))
+            i += 1
+        elif c == "(":
+            out.append(Token(Kind.LP, c))
+            i += 1
+        elif c == ")":
+            out.append(Token(Kind.RP, c))
+            i += 1
+        else:
+            raise ParseError(f"bad char {c!r}", i)
+    out.append(Token(Kind.END, ""))
+    return out
+class Node(ABC):
+    @abstractmethod
+    def eval(self) -> float: ...
+class Num(Node):
+    def __init__(self, v: float) -> None:
+        self.v = v
+    def eval(self) -> float:
+        return self.v
+class Bin(Node):
+    def __init__(self, op: str, l: "Node", r: "Node") -> None:
+        self.op, self.l, self.r = op, l, r
+    def eval(self) -> float:
+        a, b = self.l.eval(), self.r.eval()
+        match self.op:
+            case "+":
+                return a + b
+            case "-":
+                return a - b
+            case "*":
+                return a * b
+            case _:
+                return a / b
+class Parser:
+    def __init__(self, s: str) -> None:
+        self.toks = tokenize(s)
+        self.i = 0
+    @property
+    def cur(self) -> Token:
+        return self.toks[self.i]
+    def eat(self) -> Token:
+        t = self.cur
+        self.i += 1
+        return t
+    def expr(self) -> Node:
+        n = self.term()
+        while self.cur.text in ("+", "-") and self.cur.kind == Kind.OP:
+            op = self.eat().text
+            n = Bin(op, n, self.term())
+        return n
+    def term(self) -> Node:
+        n = self.atom()
+        while self.cur.kind == Kind.OP and self.cur.text in "*/":
+            op = self.eat().text
+            n = Bin(op, n, self.atom())
+        return n
+    def atom(self) -> Node:
+        t = self.eat()
+        if t.kind is Kind.NUM:
+            return Num(float(t.text))
+        if t.kind is Kind.LP:
+            n = self.expr()
+            if self.cur.kind != Kind.RP:
+                raise ParseError("expected )", self.i)
+            self.eat()
+            return n
+        if t.text == "-":
+            return Bin("-", Num(0.0), self.atom())
+        raise ParseError(f"unexpected {t}", self.i)
+for s in ["1 + 2 * 3", "(1+2)*3 - 4/2", "-(2.5)*2", "1/0", "(1", "2 $ 3", "*"]:
+    try:
+        print(s, "=", Parser(s).expr().eval())
+    except ParseError as e:
+        print("error:", e, e.pos)
+    except ZeroDivisionError as e:
+        print("math:", e)

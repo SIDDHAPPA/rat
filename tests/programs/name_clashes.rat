@@ -1,4 +1,6 @@
 # Names that also mean something in Rust or in Rat's runtime.
+import copy
+
 def rat_raise(x: int) -> int:
     return x
 
@@ -25,7 +27,7 @@ class BaseDyn(Base):
 rat_print = 3
 Some = 4
 h = HashMap(5)
-g = h
+g = copy.deepcopy(h)
 g.clone += 1
 print(rat_raise(1), u_rat_raise(1), rat_print, Some, h, g.eq())
 b: Base = BaseDyn(1, 2)

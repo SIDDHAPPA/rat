@@ -1,0 +1,71 @@
+# Graph algos: the output is the same as in Python.
+import heapq
+from collections import defaultdict, deque
+from typing import Dict, List, Tuple, Set
+class Graph:
+    def __init__(self) -> None:
+        self.adj: Dict[str, List[Tuple[str, int]]] = defaultdict(list)
+    def add(self, a: str, b: str, w: int) -> None:
+        self.adj[a].append((b, w))
+        self.adj[b].append((a, w))
+    def dijkstra(self, src: str) -> Dict[str, float]:
+        dist = {n: float("inf") for n in self.adj}
+        dist[src] = 0
+        pq = [(0.0, src)]
+        while pq:
+            d, u = heapq.heappop(pq)
+            if d > dist[u]:
+                continue
+            for v, w in self.adj[u]:
+                nd = d + w
+                if nd < dist[v]:
+                    dist[v] = nd
+                    heapq.heappush(pq, (nd, v))
+        return dist
+    def bfs(self, src: str) -> List[str]:
+        seen: Set[str] = {src}
+        q = deque([src])
+        out = []
+        while q:
+            u = q.popleft()
+            out.append(u)
+            for v, _ in sorted(self.adj[u]):
+                if v not in seen:
+                    seen.add(v)
+                    q.append(v)
+        return out
+    def dfs(self, u: str, seen: Set[str] | None = None) -> List[str]:
+        if seen is None:
+            seen = set()
+        seen.add(u)
+        out = [u]
+        for v, _ in self.adj[u]:
+            if v not in seen:
+                out += self.dfs(v, seen)
+        return out
+g = Graph()
+for a, b, w in [("a", "b", 4), ("a", "c", 1), ("c", "b", 2), ("b", "d", 5), ("d", "e", 3)]:
+    g.add(a, b, w)
+print({k: int(v) for k, v in g.dijkstra("a").items()}, g.bfs("a"), g.dfs("a"))
+def topo(deps: dict[str, list[str]]) -> list[str]:
+    indeg = {k: 0 for k in deps}
+    for k, vs in deps.items():
+        for v in vs:
+            indeg[v] = indeg.get(v, 0) + 1
+    q = deque(sorted(k for k, d in indeg.items() if d == 0))
+    order = []
+    while q:
+        u = q.popleft()
+        order.append(u)
+        for v in deps.get(u, []):
+            indeg[v] -= 1
+            if indeg[v] == 0:
+                q.append(v)
+    if len(order) != len(indeg):
+        raise ValueError("cycle")
+    return order
+print(topo({"shirt": ["tie"], "tie": ["jacket"], "pants": ["shoes", "jacket"], "jacket": []}))
+try:
+    topo({"a": ["b"], "b": ["a"]})
+except ValueError as e:
+    print(e)

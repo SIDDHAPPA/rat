@@ -1,0 +1,17 @@
+def reduce[T](function: Callable[[T, T], T], iterable: list[T]) -> T:
+    if len(iterable) == 0:
+        raise TypeError("reduce() of empty iterable with no initial value")
+    out = iterable[0]
+    for i in range(1, len(iterable)):
+        out = function(out, iterable[i])
+    return out
+
+
+def reduce_from[A, T](function: Callable[[A, T], A], iterable: list[T], initial: A) -> A:
+    for x in iterable:
+        initial = function(initial, x)
+    return initial
+
+
+def partial(func: int) -> int:
+    raise TypeError("functools.partial needs a function of the program, and arguments without calls")

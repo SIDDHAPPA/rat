@@ -1,0 +1,6 @@
+# Enum basics: the output is the same as in Python.
+from enum import Enum
+class C(Enum):
+    RED = 1
+    GREEN = 2
+print(C.RED, C.RED.name, C.GREEN == C.GREEN)

@@ -1,0 +1,8 @@
+# Zip many: the output is the same as in Python.
+a, b, c = [1, 2, 3], ["x", "y", "z"], [1.5, 2.5]
+for i, s, f in zip(a, b, c):
+    print(i, s, f)
+print(list(zip(a, b, c)), [x + z for x, y, z in zip(a, a, range(9))], list(zip(a, b, c, a)))
+print({k: (v, w) for k, v, w in zip(b, a, c)})
+for n, (x, y, z) in enumerate(zip(a, b, c)):
+    print(n, x, y, z)

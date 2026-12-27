@@ -1,0 +1,10 @@
+# Dataclass exc: the output is the same as in Python.
+from dataclasses import dataclass
+@dataclass
+class E(Exception):
+    code: int
+    text: str = "t"
+try:
+    raise E(5)
+except E as e:
+    print(e.code, e.text, repr(e))

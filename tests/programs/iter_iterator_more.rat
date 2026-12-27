@@ -1,0 +1,49 @@
+# Iterator more: the output is the same as in Python.
+class Count:
+    def __init__(self, n: int) -> None:
+        self.n = n
+        self.i = 0
+    def __iter__(self) -> "Count":
+        return self
+    def __next__(self) -> int:
+        if self.i >= self.n:
+            raise StopIteration
+        self.i += 1
+        return self.i
+c = Count(6)
+print(next(c))
+for x in c:
+    if x == 2:
+        continue
+    if x == 4:
+        break
+    print("x", x)
+print(list(c), list(c))
+print(sum(Count(4)), [y * 2 for y in Count(3)], sorted(Count(3), reverse=True))
+class Bag:
+    def __init__(self) -> None:
+        self.n = 3
+    def __iter__(self) -> Count:
+        return Count(self.n)
+b = Bag()
+for i in b:
+    for j in b:
+        if j == i:
+            print(i, j)
+print(list(b), max(b))
+class Pairs:
+    def __init__(self) -> None:
+        self.k = 0
+    def __iter__(self) -> "Pairs":
+        self.k = 0
+        return self
+    def __next__(self) -> tuple[int, str]:
+        self.k += 1
+        if self.k > 2:
+            raise StopIteration()
+        return self.k, "p" * self.k
+p = Pairs()
+for a, s in p:
+    print(a, s)
+for a, s in p:
+    print(a, s)

@@ -1,0 +1,7 @@
+# Matmul: the output is the same as in Python.
+class M:
+    def __init__(self, rows: list[list[int]]) -> None:
+        self.rows = rows
+    def __matmul__(self, o: "M") -> "M":
+        return M([[sum(r[k] * o.rows[k][j] for k in range(2)) for j in range(2)] for r in self.rows])
+print((M([[1, 2], [3, 4]]) @ M([[0, 1], [1, 0]])).rows)

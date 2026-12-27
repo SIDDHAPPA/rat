@@ -1,0 +1,42 @@
+# Linked list: the output is the same as in Python.
+from typing import Optional, Iterator
+class Node:
+    def __init__(self, v: int, next: Optional["Node"] = None) -> None:
+        self.v = v
+        self.next = next
+class LL:
+    def __init__(self) -> None:
+        self.head: Optional[Node] = None
+        self.n = 0
+    def push(self, v: int) -> None:
+        self.head = Node(v, self.head)
+        self.n += 1
+    def pop(self) -> int:
+        if self.head is None:
+            raise IndexError("empty")
+        v = self.head.v
+        self.head = self.head.next
+        self.n -= 1
+        return v
+    def reverse(self) -> None:
+        prev = None
+        cur = self.head
+        while cur:
+            nxt = cur.next
+            cur.next = prev
+            prev = cur
+            cur = nxt
+        self.head = prev
+    def __iter__(self) -> Iterator[int]:
+        cur = self.head
+        while cur is not None:
+            yield cur.v
+            cur = cur.next
+    def __len__(self) -> int:
+        return self.n
+l = LL()
+for i in range(5):
+    l.push(i)
+print(list(l), len(l), l.pop())
+l.reverse()
+print(list(l), sum(l), 3 in l)

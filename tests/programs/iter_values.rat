@@ -1,0 +1,25 @@
+# Values: the output is the same as in Python.
+from typing import Callable
+import math
+from math import sqrt
+ops: dict[str, Callable[[float], float]] = {"sqrt": math.sqrt, "sin": math.sin, "neg": lambda x: -x, "s2": sqrt}
+print(ops["sqrt"](16.0), ops["neg"](2.0), ops["s2"](9.0))
+print(list(map(str.upper, ["a", "b"])), sorted(["b", "A"], key=str.lower), max(["a", "bbb"], key=len))
+def ap(f: Callable[[str], int], s: str) -> int:
+    return f(s)
+print(ap(len, "abc"), ap(int, "12"), ap(ord, "a"))
+def first[T](xs: list[T]) -> T:
+    return xs[0]
+def use(f: Callable[[list[int]], int]) -> int:
+    return f([4, 5])
+print(use(first), use(sum), use(max), use(len))
+class P:
+    def __init__(self, x: int) -> None:
+        self.x = x
+def make(f: Callable[[int], P]) -> int:
+    return f(3).x
+print(make(P))
+print(list(map(P, [1, 2]))[1].x)
+def compose(f: Callable[[int], int], g: Callable[[int], int]) -> Callable[[int], int]:
+    return lambda x: g(f(x))
+print(compose(abs, lambda x: x + 1)(-4))

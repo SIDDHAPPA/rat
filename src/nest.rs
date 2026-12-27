@@ -36,7 +36,7 @@ pub fn is_inner(function: &str) -> bool {
 /// Turns the names made here back into what the user wrote.
 pub fn original_names(text: &str) -> String {
     let mut out = text.to_string();
-    for prefix in [INNER, SHARED] {
+    for prefix in [INNER, SHARED, crate::decorators::PLAIN] {
         while let Some(i) = out.find(prefix) {
             let rest = out[i + prefix.len()..].trim_start_matches(|c: char| c.is_ascii_digit());
             out = format!("{}{}", &out[..i], rest.strip_prefix('_').unwrap_or(rest));

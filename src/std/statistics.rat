@@ -1,0 +1,91 @@
+import math
+
+extern def exact_mean(xs: list[float]) -> float = "rat_stat_mean"
+extern def exact_variance(xs: list[float], by: float) -> float = "rat_stat_variance"
+
+
+class StatisticsError(ValueError):
+    pass
+
+
+def mean(data: list[float]) -> float:
+    if len(data) == 0:
+        raise StatisticsError("mean requires at least one data point")
+    return exact_mean(data)
+
+
+def fmean(data: list[float]) -> float:
+    if len(data) == 0:
+        raise StatisticsError("fmean requires at least one data point")
+    return exact_mean(data)
+
+
+def geometric_mean(data: list[float]) -> float:
+    if len(data) == 0:
+        raise StatisticsError("Must have a non-empty dataset")
+    for x in data:
+        if x <= 0:
+            raise StatisticsError("geometric mean requires a non-empty dataset containing positive numbers")
+    return math.exp(exact_mean([math.log(x) for x in data]))
+
+
+def median(data: list[float]) -> float:
+    n = len(data)
+    if n == 0:
+        raise StatisticsError("no median for empty data")
+    xs = sorted(data)
+    if n % 2 == 1:
+        return xs[n // 2]
+    return (xs[n // 2 - 1] + xs[n // 2]) / 2
+
+
+def median_low[T](data: list[T]) -> T:
+    n = len(data)
+    if n == 0:
+        raise StatisticsError("no median for empty data")
+    return sorted(data)[(n - 1) // 2]
+
+
+def median_high[T](data: list[T]) -> T:
+    n = len(data)
+    if n == 0:
+        raise StatisticsError("no median for empty data")
+    return sorted(data)[n // 2]
+
+
+def multimode[T: Hashable](data: list[T]) -> list[T]:
+    counts: dict[T, int] = {}
+    for x in data:
+        counts[x] = counts.get(x, 0) + 1
+    most = max(counts.values()) if len(counts) > 0 else 0
+    return [x for x, n in counts.items() if n == most]
+
+
+def mode[T: Hashable](data: list[T]) -> T:
+    if len(data) == 0:
+        raise StatisticsError("no mode for empty data")
+    return multimode(data)[0]
+
+
+def variance(data: list[float]) -> float:
+    if len(data) < 2:
+        raise StatisticsError("variance requires at least two data points")
+    return exact_variance(data, float(len(data) - 1))
+
+
+def pvariance(data: list[float]) -> float:
+    if len(data) == 0:
+        raise StatisticsError("pvariance requires at least one data point")
+    return exact_variance(data, float(len(data)))
+
+
+def stdev(data: list[float]) -> float:
+    if len(data) < 2:
+        raise StatisticsError("stdev requires at least two data points")
+    return math.sqrt(exact_variance(data, float(len(data) - 1)))
+
+
+def pstdev(data: list[float]) -> float:
+    if len(data) == 0:
+        raise StatisticsError("pstdev requires at least one data point")
+    return math.sqrt(exact_variance(data, float(len(data))))

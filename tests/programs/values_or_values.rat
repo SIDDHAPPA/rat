@@ -1,0 +1,24 @@
+# Or values: the output is the same as in Python.
+from typing import Optional
+name = ""
+shown = name or "anon"
+print(shown)
+def f(x: Optional[int], ys: Optional[list[int]] = None) -> int:
+    ys = ys or [1, 2]
+    y = x or 7
+    return y + len(ys)
+print(f(None), f(0), f(3, [1]))
+def g() -> str:
+    print("g")
+    return "v"
+z = g() or "w"
+print(z)
+k = 3 and 4
+print(k, 0 or 5, [] or [1], "a" and "b")
+print(len(name or "xyz"))
+class C:
+    def __init__(self, items: Optional[list[int]] = None) -> None:
+        self.items = items or []
+c = C()
+c.items.append(1)
+print(c.items, C([4]).items)

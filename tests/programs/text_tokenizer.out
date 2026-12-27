@@ -1,0 +1,4 @@
+[Tok(kind='num', text='12'), Tok(kind='op', text='+'), Tok(kind='num', text='3.5'), Tok(kind='op', text='*'), Tok(kind='op', text='('), Tok(kind='num', text='4'), Tok(kind='op', text='-'), Tok(kind='num', text='1'), Tok(kind='op', text=')')]
+a@b.co True
+bad False
+x.y+z@q-r.com.au True

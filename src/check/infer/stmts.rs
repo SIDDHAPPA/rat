@@ -1,5 +1,6 @@
 //! Checking statements and assignments.
 
+use crate::check::calls::only_returns_self;
 use super::*;
 use crate::parser::is_loop_else;
 
@@ -37,6 +38,9 @@ impl<'a> Checker<'a> {
         }
         if re == Type::Float && rg == Type::Int {
             return Ok(Type::Float);
+        }
+        if re == Type::Exception && self.typed.is_raisable(&rg) {
+            return Ok(re);
         }
         if let Type::Class(sup) = &re {
             if let Type::Class(sub) = &rg {
@@ -124,6 +128,11 @@ impl<'a> Checker<'a> {
                     span,
                 );
                 if a == Type::None && b != Type::None {
+                    let spans = if is_global(name) { &self.global_spans } else { &self.cur_local_spans };
+                    if let Some(first) = spans.get(name).filter(|_| re == Type::None) {
+                        let key = place_key(*first);
+                        self.found_none_first.entry(key).or_insert(rn.not_none().clone());
+                    }
                     d = d.with_help(format!("declare it as `{}: {} | None = None`", name, bd));
                 }
                 self.diags.push(d);
@@ -139,7 +148,11 @@ impl<'a> Checker<'a> {
             }
             self.note_member(name, &re, &new_ty);
         } else {
-            self.add_variable(name.to_string(), new_ty, span);
+            let ty = match (&new_ty, self.none_first.get(&place_key(span))) {
+                (Type::None, Some(t)) => Type::Optional(Box::new(t.clone())),
+                _ => new_ty,
+            };
+            self.add_variable(name.to_string(), ty, span);
         }
     }
 
@@ -169,6 +182,8 @@ impl<'a> Checker<'a> {
         expr: &Expr,
         help: Option<String>,
     ) {
+        let inner = self.as_dict(expr, expected, got);
+        let got = inner.as_ref().unwrap_or(got);
         if let Err((a, b)) = self.compat(expected, got) {
             let ad = self.store.deep_resolve(&a).display();
             let bd = self.store.deep_resolve(&b).display();
@@ -196,65 +211,43 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Checks the `X` of `raise X`: an exception class, with or without a message.
+    /// The type of `e` in `except types as e`: a class if they all have it as a base.
+    fn caught_type(&self, types: &[(String, Span)]) -> Type {
+        let mut class = types.first().map(|(t, _)| t.clone()).filter(|t| self.typed.classes.contains_key(t));
+        while let Some(c) = class {
+            if types.iter().all(|(t, _)| self.typed.is_subtype(t, &c)) {
+                return Type::Class(c);
+            }
+            class = self.typed.class_bases.get(&c).cloned().flatten();
+        }
+        Type::Exception
+    }
+
+    /// Checks the `X` of `raise X`: an exception class, or an exception.
     fn check_raised(&mut self, e: &Expr) {
-        match &e.kind {
-            ExprKind::Name(n) if self.is_exception_class(n) => {}
-            ExprKind::Call { callee, args } => {
-                if let ExprKind::Name(n) = &callee.kind {
-                    if self.is_exception_class(n) {
-                        if args.len() > 1 {
-                            self.diags.push(Diagnostic::new(
-                                format!("`{}` takes at most 1 message argument", n),
-                                e.span,
-                            ));
-                        }
-                        if let Some(a) = args.first() {
-                            if let Some(kw) = &a.name {
-                                self.push_no_keyword(n, kw, a.span);
-                            }
-                            let mt = self.check_expr(&a.value, Some(&Type::Str), false);
-                            let rmt = self.store.deep_resolve(&mt);
-                            if rmt != Type::Str && rmt != Type::Unknown {
-                                self.diags.push(Diagnostic::new(
-                                    "exception message must be a `str`",
-                                    a.span,
-                                ));
-                            }
-                        }
-                    } else {
-                        self.diags.push(Diagnostic::new(
-                            "can only raise exception classes",
-                            e.span,
-                        ));
-                    }
-                } else {
-                    self.diags.push(Diagnostic::new(
-                        "can only raise exception classes",
-                        e.span,
-                    ));
-                }
+        if matches!(&e.kind, ExprKind::Name(n) if self.typed.is_plain_exception(n)) {
+            return;
+        }
+        let ty = self.check_expr(e, None, false);
+        let ty = self.store.deep_resolve(&ty);
+        if ty != Type::Unknown && !self.typed.is_raisable(&ty) {
+            let mut d = Diagnostic::new("can only raise exceptions", e.span);
+            if ty.not_none() != &ty && self.typed.is_raisable(ty.not_none()) {
+                d = d.with_help_from(self.none_help(e));
             }
-            _ => {
-                self.diags.push(Diagnostic::new(
-                    "can only raise exception classes",
-                    e.span,
-                ));
-            }
+            self.diags.push(d);
         }
     }
 
     /// Checks the `X` of `raise ... from X`.
     fn check_cause(&mut self, cause: &Expr) {
-        let is_class = |e: &Expr| matches!(&e.kind, ExprKind::Name(n) if self.is_exception_class(n));
         match &cause.kind {
             ExprKind::None => {}
-            ExprKind::Call { callee, .. } if is_class(callee) => self.check_raised(cause),
-            _ if is_class(cause) => {}
+            ExprKind::Name(n) if self.typed.is_plain_exception(n) => {}
             _ => {
                 let ty = self.check_expr(cause, None, false);
                 let ty = self.store.deep_resolve(&ty);
-                if !matches!(ty, Type::Exception | Type::Unknown) {
+                if ty != Type::Unknown && !self.typed.is_raisable(&ty) {
                     self.diags.push(
                         Diagnostic::new("the cause after `from` must be an exception or `None`", cause.span)
                             .with_help("use the name after `as`: `except ValueError as e:`"),
@@ -265,6 +258,9 @@ impl<'a> Checker<'a> {
     }
 
     pub(super) fn check_stmt(&mut self, stmt: &Stmt) {
+        if self.store_keys(stmt) {
+            return;
+        }
         match &stmt.kind {
             StmtKind::Pass | StmtKind::Global(_) | StmtKind::Nonlocal(_) => {}
             StmtKind::Break => {
@@ -308,6 +304,9 @@ impl<'a> Checker<'a> {
                 self.cur_narrowed.extend(yes);
             }
             StmtKind::Delete(targets) => {
+                if self.check_subscript_delete(stmt, targets) {
+                    return;
+                }
                 for t in targets {
                     match &t.kind {
                         ExprKind::Index { value, index } => {
@@ -318,7 +317,7 @@ impl<'a> Checker<'a> {
                                     let it = self.check_expr(index, Some(&Type::Int), false);
                                     self.check_assign_compat(&Type::Int, &it, index, None);
                                 }
-                                Type::Dict(k, _) | Type::HashDict(k, _) => {
+                                Type::Dict(k, _) => {
                                     let kt = self.check_expr(index, Some(&k), false);
                                     if let Err((a, b)) = self.store.unify(&k, &kt) {
                                         self.diags.push(Diagnostic::new(
@@ -394,8 +393,9 @@ impl<'a> Checker<'a> {
                     self.cur_narrowed = at_error.clone();
                     self.cur_except_depth += 1;
                     if let Some((ename, eid, espan)) = &h.name {
-                        self.typed.node_types.insert(*eid, Type::Exception);
-                        self.bind_var(ename, Type::Exception, *espan, false);
+                        let ty = self.caught_type(&h.types);
+                        self.typed.node_types.insert(*eid, ty.clone());
+                        self.bind_var(ename, ty, *espan, false);
                     }
                     for s in &h.body {
                         self.check_stmt(s);
@@ -503,7 +503,7 @@ impl<'a> Checker<'a> {
                         {
                             self.diags.push(Diagnostic::new(
                                 format!(
-                                    "class `{}` used in `with` must define `__enter__(self)` and `__exit__(self)`",
+                                    "class `{}` used in `with` must define `__enter__(self)` and `__exit__(self, exc_type, exc, tb)`",
                                     cn
                                 ),
                                 ctx_expr.span,
@@ -514,13 +514,22 @@ impl<'a> Checker<'a> {
                             self.ensure_checked(&xk, ctx_expr.span);
                             let esig = self.typed.func_sigs.get(&ek).unwrap().clone();
                             let xsig = self.typed.func_sigs.get(&xk).unwrap().clone();
-                            if !esig.params.is_empty() || !xsig.params.is_empty() {
-                                self.diags.push(Diagnostic::new(
-                                    "`__enter__` and `__exit__` must take only `self`",
-                                    ctx_expr.span,
-                                ));
+                            if !esig.params.is_empty() || !matches!(xsig.params.len(), 0 | 3) {
+                                self.diags.push(
+                                    Diagnostic::new("`__enter__` or `__exit__` has the wrong parameters", ctx_expr.span)
+                                        .with_help("write `__enter__(self)` and `__exit__(self, exc_type, exc, tb)`"),
+                                );
+                            }
+                            let gives = self.store.deep_resolve(&xsig.ret);
+                            if !matches!(gives.not_none(), Type::Bool | Type::None | Type::Unknown) {
+                                let msg = format!("`__exit__` must return a bool or nothing, not `{}`", gives.display());
+                                self.diags.push(Diagnostic::new(msg, ctx_expr.span));
                             }
                             let mut ret = self.store.deep_resolve(&esig.ret);
+                            if var.is_some() && self.fn_defs.get(&ek).is_some_and(|f| only_returns_self(f)) {
+                                self.typed.with_self.insert(ctx_expr.id);
+                                ret = rc.clone();
+                            }
                             if let Type::GenericClass(_, targs) = &rc {
                                 if let Some(ci) = self.typed.classes.get(cn) {
                                     let subst: HashMap<String, Type> = ci
@@ -553,6 +562,18 @@ impl<'a> Checker<'a> {
                 if let Some(path) = &object {
                     self.lose_fields(path);
                 }
+                if let (Some(path), Some((name, ..)), true) = (&object, var, self.typed.with_self.contains(&ctx_expr.id)) {
+                    let mut other = None;
+                    crate::ast::walk_stmts(body, &mut |e| {
+                        if field_path(e).as_ref() == Some(path) {
+                            other.get_or_insert(e.span);
+                        }
+                    });
+                    if let Some(span) = other.filter(|_| name != path) {
+                        let msg = format!("inside this `with`, `{}` is called `{}`", path, name);
+                        self.diags.push(Diagnostic::new(msg, span).with_help(format!("use `{}` here", name)));
+                    }
+                }
                 for s in body {
                     self.check_stmt(s);
                 }
@@ -583,6 +604,7 @@ impl<'a> Checker<'a> {
                         None
                     };
                     let got = self.check_stored(e, hint.as_ref());
+                    let got = self.as_dict(e, &ret_expected, &got).unwrap_or(got);
                     if let Err((a, b)) = self.compat(&self.cur_ret_ty.clone(), &got) {
                         let ad = self.store.deep_resolve(&a).display();
                         let bd = self.store.deep_resolve(&b).display();
@@ -608,7 +630,10 @@ impl<'a> Checker<'a> {
                 }
             }
             StmtKind::Assign { target, ann, value } => {
-                if ann.is_none() && self.check_property_assign(stmt, target, value) {
+                self.check_frozen(target);
+                if ann.is_none()
+                    && (self.check_property_assign(stmt, target, value) || self.check_subscript_assign(stmt, target, value))
+                {
                     return;
                 }
                 let ann_ty = ann.as_ref().map(|a| self.resolve_type_ann(a));
@@ -648,6 +673,10 @@ impl<'a> Checker<'a> {
                 self.cur_narrowed.extend(copied);
             }
             StmtKind::AugAssign { target, op, value } => {
+                self.check_frozen(target);
+                if self.check_subscript_change(stmt, target, *op, value) {
+                    return;
+                }
                 if self.property_target(target).is_some() {
                     let read = crate::inherit::clone_expr_fresh(target, &mut self.next_synthetic);
                     let kind = ExprKind::Binary {
@@ -692,7 +721,7 @@ impl<'a> Checker<'a> {
                             ));
                         }
                     }
-                    (AugOp::BitOr, Type::Dict(..) | Type::HashDict(..), Type::Dict(..) | Type::HashDict(..)) => {
+                    (AugOp::BitOr, Type::Dict(..), Type::Dict(..)) => {
                         self.merged_dict((target.span, &rt), (value.span, &rv));
                     }
                     (_, Type::Int, Type::Int) => {
@@ -775,6 +804,10 @@ impl<'a> Checker<'a> {
             StmtKind::While { cond, body } => self.check_loop(LoopHead::While(cond), body),
             StmtKind::For { target, iter, body } => {
                 let items = self.check_expr(iter, None, false);
+                if self.check_iterator_loop(stmt, &items) {
+                    return;
+                }
+                let items = self.as_iterable(iter, items);
                 if let Some(new) = self.unpacking_loop(stmt, &items) {
                     self.check_stmt(&new);
                     self.typed.operator_stmts.insert(stmt.id, new);
@@ -880,7 +913,10 @@ impl<'a> Checker<'a> {
     /// The type of a place that already exists, so that `self.prices = [1, 2]` can store floats.
     pub(super) fn target_type(&self, target: &Expr) -> Option<Type> {
         let ty = match &target.kind {
-            ExprKind::Name(n) => self.lookup_declared(n)?,
+            ExprKind::Name(n) => match self.lookup_declared(n) {
+                Some(t) => t,
+                None => Type::Optional(Box::new(self.none_first.get(&place_key(target.span))?.clone())),
+            },
             ExprKind::Attr { value, name } => {
                 let (class, args) = match self.target_type(value)? {
                     Type::Class(c) => (c, Vec::new()),
@@ -898,7 +934,7 @@ impl<'a> Checker<'a> {
                 subst_type_params(&field.ty, &names.zip(args).collect())
             }
             ExprKind::Index { value, .. } => match self.target_type(value)? {
-                Type::List(t) | Type::Dict(_, t) | Type::HashDict(_, t) => *t,
+                Type::List(t) | Type::Dict(_, t) => *t,
                 _ => return None,
             },
             ExprKind::Tuple(items) => {
@@ -979,9 +1015,9 @@ impl<'a> Checker<'a> {
                                 .node_types
                                 .insert(target.id, self.store.resolve(&elem));
                         }
-                        Type::Dict(k, v) | Type::HashDict(k, v) => {
+                        Type::Dict(k, v) => {
                             let kt = self.check_expr(index, Some(&k), false);
-                            if !self.store.deep_resolve(&kt).is_valid_dict_key()
+                            if !self.is_key(&self.store.deep_resolve(&kt))
                                 && self.store.deep_resolve(&kt) != Type::Unknown
                             {
                                 self.diags.push(Diagnostic::new(
@@ -1070,4 +1106,8 @@ impl<'a> Checker<'a> {
             }
         }
     }
+}
+
+fn place_key(span: Span) -> (usize, usize, usize) {
+    (span.file as usize, span.line, span.col)
 }

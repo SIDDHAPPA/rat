@@ -30,6 +30,8 @@ pub struct ExternFnDef {
 #[derive(Clone, Debug, PartialEq)]
 pub struct EnumVariantDef {
     pub name: String,
+    /// The `1` of `RED = 1`.
+    pub value: Option<Expr>,
     pub name_span: Span,
     pub fields: Vec<(String, TypeAnn, Span)>,
     pub span: Span,
@@ -170,6 +172,12 @@ pub struct ClassDef {
     pub name: String,
     pub type_params: Vec<TypeParam>,
     pub base: Option<(String, Span)>,
+    /// The base of an exception class that `exceptions` made an ordinary class of.
+    pub exc_base: Option<String>,
+    /// Was it written with `@dataclass`?
+    pub is_dataclass: bool,
+    /// Was it written with `@dataclass(frozen=True)`?
+    pub is_frozen: bool,
     pub fields: Vec<FieldDef>,
     pub methods: Vec<FnDef>,
     pub span: Span,
@@ -351,6 +359,7 @@ pub enum BinOp {
     FloorDiv,
     Mod,
     Pow,
+    MatMul,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

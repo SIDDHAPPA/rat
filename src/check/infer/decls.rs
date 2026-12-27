@@ -1,6 +1,7 @@
 //! Collecting imports, classes, enums and function signatures, and resolving annotations.
 
 use super::*;
+use crate::check::hashable::HASHABLE;
 
 impl<'a> Checker<'a> {
     pub(super) fn collect_imports(&mut self) {
@@ -107,7 +108,7 @@ impl<'a> Checker<'a> {
     }
 
     pub(super) fn is_exception_class(&self, name: &str) -> bool {
-        BUILTIN_EXCEPTIONS.contains(&name)
+        is_exception(name) && !self.typed.classes.contains_key(name)
             || self.typed.user_exceptions.iter().any(|(n, _)| n == name)
     }
 
@@ -145,6 +146,7 @@ impl<'a> Checker<'a> {
         let mut exc_names: HashSet<String> = BUILTIN_EXCEPTIONS
             .iter()
             .map(|s| s.to_string())
+            .filter(|s| !self.program.items.iter().any(|i| matches!(i, TopItem::Class(c) if c.name == *s)))
             .collect();
         let mut user_exc_set: HashSet<String> = HashSet::new();
         loop {
@@ -154,15 +156,8 @@ impl<'a> Checker<'a> {
                     if user_exc_set.contains(&c.name) {
                         continue;
                     }
-                    if let Some((base, _)) = &c.base {
+                    if let Some(base) = c.exc_base.as_ref().or(c.base.as_ref().map(|(b, _)| b)) {
                         if exc_names.contains(base) {
-                            // Exception classes may only have `pass` or docstrings in M2.
-                            if !c.fields.is_empty() || !c.methods.is_empty() {
-                                self.diags.push(Diagnostic::new(
-                                    "exception classes can't have fields or methods yet",
-                                    c.span,
-                                ));
-                            }
                             user_exc_set.insert(c.name.clone());
                             exc_names.insert(c.name.clone());
                             self.typed
@@ -181,7 +176,7 @@ impl<'a> Checker<'a> {
         // Register regular class names so field types can reference other classes.
         for item in &self.program.items {
             if let TopItem::Class(c) = item {
-                if user_exc_set.contains(&c.name) || proto_names.contains(&c.name) {
+                if user_exc_set.contains(&c.name) && c.exc_base.is_none() || proto_names.contains(&c.name) {
                     continue;
                 }
                 self.typed
@@ -203,6 +198,7 @@ impl<'a> Checker<'a> {
                         fields: Vec::new(),
                         methods: Vec::new(),
                         has_init: false,
+                        is_frozen: c.is_frozen,
                         has_str: false,
                     },
                 );
@@ -252,6 +248,7 @@ impl<'a> Checker<'a> {
                             name: p.name.clone(),
                             ty,
                             default: p.default.clone(),
+                            takes_items: p.ann.as_ref().is_some_and(crate::iterators::takes_items),
                         });
                     }
                     let ret = if let Some(ann) = &m.ret_ann {
@@ -276,7 +273,7 @@ impl<'a> Checker<'a> {
         // Now resolve field types (with class type params in scope).
         for item in &self.program.items {
             if let TopItem::Class(c) = item {
-                if user_exc_set.contains(&c.name) || proto_names.contains(&c.name) {
+                if user_exc_set.contains(&c.name) && c.exc_base.is_none() || proto_names.contains(&c.name) {
                     continue;
                 }
                 let saved_tps = std::mem::take(&mut self.cur_type_params);
@@ -552,6 +549,20 @@ impl<'a> Checker<'a> {
             let Some((pname, _)) = &tp.bound else {
                 continue;
             };
+            if pname == HASHABLE {
+                let ty = subst.get(&tp.name).map(|t| self.store.deep_resolve(t));
+                if let Some(ty) = ty.filter(|t| !matches!(t, Type::Unknown | Type::Var(_)) && !self.is_key(t)) {
+                    let d = Diagnostic::new(
+                        format!("`{}` can't be a dict key or set item, as `{}` has to be here", ty.display(), tp.name),
+                        span,
+                    );
+                    self.diags.push(d.with_help_from(match ty {
+                        Type::Param(p) => Some(format!("write `[{}: Hashable]`", p)),
+                        _ => None,
+                    }));
+                }
+                continue;
+            }
             if !self.typed.protocols.contains_key(pname) {
                 self.diags.push(Diagnostic::new(
                     format!("unknown protocol bound `{}`", pname),
@@ -619,6 +630,7 @@ impl<'a> Checker<'a> {
                             name: p.name.clone(),
                             ty,
                             default: None,
+                            takes_items: p.ann.as_ref().is_some_and(crate::iterators::takes_items),
                         });
                     }
                     let ret = if let Some(ann) = &ef.ret_ann {
@@ -655,7 +667,7 @@ impl<'a> Checker<'a> {
                     self.fn_state.insert(ef.name.clone(), VisitState::Done);
                 }
                 TopItem::Class(c) => {
-                    if self.is_exception_class(&c.name)
+                    if self.typed.is_plain_exception(&c.name)
                         || self.typed.protocols.contains_key(&c.name)
                     {
                         continue;
@@ -738,6 +750,7 @@ impl<'a> Checker<'a> {
                 name: p.name.clone(),
                 ty,
                 default: p.default.clone(),
+                takes_items: p.ann.as_ref().is_some_and(crate::iterators::takes_items),
             });
         }
 
@@ -1069,12 +1082,16 @@ impl<'a> Checker<'a> {
                 let members = members.iter().map(|m| self.resolve_type_ann(m)).collect();
                 self.union_type(members, ann.span)
             }
+            TypeAnnKind::Named(name) if crate::fields::unknown_type(ann).is_some() => {
+                let store = &mut self.store;
+                self.found_fields.entry(name.clone()).or_insert_with(|| store.fresh_var()).clone()
+            }
             TypeAnnKind::Named(name) => match name.as_str() {
                 "int" => Type::Int,
                 "float" => Type::Float,
                 "bool" => Type::Bool,
                 "str" => Type::Str,
-                "File" => Type::File,
+                "File" | "TextIO" => Type::File,
                 "None" => Type::None,
                 "list" | "List" => {
                     self.diags.push(Diagnostic::new(
@@ -1176,6 +1193,7 @@ impl<'a> Checker<'a> {
                     ));
                     Type::Unknown
                 }
+                other if self.is_exception_class(other) => Type::Exception,
                 other => {
                     self.diags.push(Diagnostic::new(
                         format!("unknown type `{}`", other),
@@ -1252,7 +1270,7 @@ impl<'a> Checker<'a> {
                         return Type::Unknown;
                     }
                     let k = self.resolve_type_ann(&args[0]);
-                    if k != Type::Unknown && !k.is_valid_dict_key() {
+                    if k != Type::Unknown && !self.is_key(&k) {
                         self.diags.push(Diagnostic::new(
                             format!(
                                 "set item must be `int`, `str`, `bool`, or a tuple of keys, not `{}`",
@@ -1272,7 +1290,7 @@ impl<'a> Checker<'a> {
                         return Type::Unknown;
                     }
                     let k = self.resolve_type_ann(&args[0]);
-                    if k != Type::Unknown && !k.is_valid_dict_key() {
+                    if k != Type::Unknown && !self.is_key(&k) {
                         self.diags.push(Diagnostic::new(
                             format!(
                                 "dict key must be `int`, `str`, `bool`, or a tuple of keys, not `{}`",
@@ -1282,7 +1300,7 @@ impl<'a> Checker<'a> {
                         ));
                     }
                     let v = self.resolve_type_ann(&args[1]);
-                    dict_type(name == "hashdict", k, v)
+                    Type::Dict(Box::new(k), Box::new(v))
                 }
                 "tuple" | "Tuple" => {
                     let ts: Vec<Type> = args.iter().map(|a| self.resolve_type_ann(a)).collect();
@@ -1297,6 +1315,18 @@ impl<'a> Checker<'a> {
                         return Type::Unknown;
                     }
                     Type::Task(Box::new(self.resolve_type_ann(&args[0])))
+                }
+                "Iterable" | "Sequence" | "Collection" | "MutableSequence" => {
+                    let [item] = args.as_slice() else {
+                        let msg = format!("`{0}` expects 1 type parameter, e.g. `{0}[int]`", name);
+                        self.diags.push(Diagnostic::new(msg, ann.span));
+                        return Type::Unknown;
+                    };
+                    Type::List(Box::new(self.resolve_type_ann(item)))
+                }
+                "Mapping" | "MutableMapping" => {
+                    let kind = TypeAnnKind::Generic("dict".to_string(), args.clone());
+                    self.resolve_type_ann(&TypeAnn { kind, span: ann.span })
                 }
                 "Iterator" | "Generator" => {
                     let is_nothing = |a: &TypeAnn| self.resolve_type_ann(a) == Type::None;

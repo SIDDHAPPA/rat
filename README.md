@@ -84,23 +84,24 @@ Recursive `fib(35)` (`examples/fib.rat`), measured on this machine with `/usr/bi
 
 ## Language Tour
 
-- **Types:** `int` (`i64`), `float` (`f64`), `bool`, `str`, `None`, `T | None` / `Optional[T]`, `int | str` / `Union[int, str]`, `list[T]`, `dict[K, V]` (sorted keys), `hashdict[K, V]` (faster, keeps insertion order), `set[T]`, `tuple[A, B, ...]`, `Callable[[A], R]`, `File`, `Task[T]`, `Mutex[T]`, classes, protocols (`List`/`Dict`/`Tuple` aliases accepted).
+- **Types:** `int` (`i64`), `float` (`f64`), `bool`, `str`, `None`, `T | None` / `Optional[T]`, `int | str` / `Union[int, str]`, `list[T]`, `dict[K, V]` (keeps insertion order), `hashdict[K, V]` (another name for `dict`), `set[T]`, `tuple[A, B, ...]`, `Callable[[A], R]`, `File`, `Task[T]`, `Mutex[T]`, classes, protocols (`List`/`Dict`/`Tuple` aliases accepted), and type aliases (`Grid = list[list[int]]`, `UserId = NewType("UserId", int)`, `type Row = list[int]`).
 - **Control flow:** `if`/`elif`/`else`, `while`, `for`, loop `else`, `break`, `continue`, `pass`, `return`, `del`, `with`, and `match`/`case`.
-- **Functions:** inferred return types, default parameter values, keyword arguments, `*values` in a call (`f(*pair)`, `print(*xs)`) and in a definition (`def total(*nums: int)`, where `nums` is a list), `**` parameters (`def f(**opts: int)`, where `opts` is a `dict[str, int]`) and `f(**d)`, automatic `&T`/`&mut T`/owned parameter inference, **move inference** (eliding unnecessary `.clone()` calls on last-use values), and **generic functions** (`def largest[T](xs: list[T]) -> T:`).
+- **Functions:** inferred return types, default parameter values, keyword arguments, `*values` in a call (`f(*pair)`, `print(*xs)`) and in a definition (`def total(*nums: int)`, where `nums` is a list), `**` parameters (`def f(**opts: int)`, where `opts` is a `dict[str, int]`) and `f(**d)`, keyword-only and positional-only parameters (`*,` and `/`), your own decorators, `@cache` and `@lru_cache`, automatic `&T`/`&mut T`/owned parameter inference, **move inference** (eliding unnecessary `.clone()` calls on last-use values), and **generic functions** (`def largest[T](xs: list[T]) -> T:`).
 - **Constants:** a top-level `LIMIT = 10` that is set once and never changed can be read in functions, methods and importing files.
-- **Enums & pattern matching:** algebraic enums whose variants carry data and can be class fields, and exhaustive `match`/`case` with guards, `|` alternatives, and tuple, class and variant patterns.
+- **Enums & pattern matching:** Python enums (`RED = 1`, `auto()`, `.name`, `.value`, `Color(1)`, `for c in Color`), algebraic enums whose variants carry data and can be class fields, and exhaustive `match`/`case` with guards, `|` alternatives, and tuple, class and variant patterns.
 - **Closures:** functions are values (`Callable`), plus `lambda`, `map` and `filter`. Lambda parameter types come from the context, or can be annotated: `lambda (x: int): x + 1`.
 - **Files & system:** `with` context managers (`__enter__`/`__exit__`), `open`, and the `os` and `sys` modules.
-- **Classes, inheritance, protocols & generics:** typed fields with optional defaults, positional/keyword construction, `__init__`, `__str__`, `__repr__`, `__len__`, comparison methods (`__eq__`, `__lt__`, ...), operator methods (`__add__`, `__rmul__`, `__iadd__`, `__neg__`, ...), inferred `&self` vs `&mut self`, `@property` with setters, class variables (`LIMIT = 10` in the class, read as `C.LIMIT`), `@staticmethod`, `@classmethod`, `@dataclass`, single inheritance (`class Dog(Animal):`), `super()`, dynamic dispatch across polymorphic lists, `isinstance(x, ClassName)` (after which `x` can be used as a `ClassName`), structural **protocols** (`class Drawable(Protocol):`), bounded type parameters (`[T: Drawable]`), **generic classes** (`class Box[T]:`), and **generic methods** (`def map_to[U](self, ...) -> U:`).
+- **Classes, inheritance, protocols & generics:** typed fields with optional defaults, positional/keyword construction, `__init__`, `__str__`, `__repr__`, `__len__`, comparison methods (`__eq__`, `__lt__`, ...), operator methods (`__add__`, `__rmul__`, `__iadd__`, `__neg__`, ...), `__getitem__`, `__setitem__`, `__contains__`, `__iter__`, `__next__`, `__hash__`, `__format__`, `__call__`, fields found from `self.x = ...` in `__init__`, inferred `&self` vs `&mut self`, `@property` with setters, class variables (`LIMIT = 10` in the class, read as `C.LIMIT`), `@staticmethod`, `@classmethod`, `@dataclass` (also `frozen=True`, `order=True` and `field(default_factory=list)`), abstract classes (`ABC`, `@abstractmethod`), single inheritance (`class Dog(Animal):`), `super()`, dynamic dispatch across polymorphic lists, `isinstance(x, ClassName)` (after which `x` can be used as a `ClassName`), structural **protocols** (`class Drawable(Protocol):`), bounded type parameters (`[T: Drawable]`), **generic classes** (`class Box[T]:`), and **generic methods** (`def map_to[U](self, ...) -> U:`).
 - **Concurrency:** OS threads via `spawn(fn, args...)` returning `Task[T]`, shared mutable state via `Mutex[T]` (`.get()` / `.set()`, and `with m:` to hold the lock), `sleep_ms(ms)` (lets other gathered tasks run when used in `async def`), and `async def` (also for methods of classes and enums) / `await` / `gather(tasks)`. The program waits for threads that were never joined, and shows their errors.
 - **Rust interop & Cargo integration:** import Rust stdlib or crate items directly with `use std::cmp::max as rust_max`, declare Cargo crate dependencies with `use mycrate = "1.0"` or `use mycrate = { path = "../mycrate" }` (or in `rat.toml` under `[dependencies]`), and bind typed callables via `extern def name(p: T) -> R [= "rust::path"]`.
 - **Built-in LSP server:** `rat lsp` provides zero-dependency stdio LSP support with live diagnostics (`publishDiagnostics`), `hover`, go-to-`definition` (including cross-module jumps), `documentSymbol`, completion and inlay type hints.
 - **Tooling:** `rat test` runs `test_*` functions (sync or `async`, without parameters) and `rat fmt` formats source files.
 - **Optional & `None` narrowing:** recursive classes (`next: Node | None = None` lowered to `Option<Box<Node>>`, or `left: Expr` in a subclass of `Expr`), `is None` / `is not None` / `== None`, comparing with a plain value (`x == 3`), flow-sensitive narrowing through `if`/`elif`/`while`/`and`/`or`/early-exit guards and assignments (`if xs is None: xs = []`), also with just the value (`while node:`, `s.upper() if s else "-"`) and for fields (`if self.left: self.left.insert(v)`), and `dict.get(k)` returning `V | None`.
-- **Exceptions:** `try`/`except`/`else`/`finally`, `except (A, B) as e:`, bare `except:`, `raise`, bare re-`raise`, `assert`, and user exception subclasses (`class AppError(Exception): pass`). Built-in runtime errors (`IndexError`, `KeyError`, `ValueError`, `ZeroDivisionError`, `OverflowError`, `RecursionError`, `AssertionError`, and `EOFError` from `input()`) are catchable and report exact `.rat` file and line numbers.
+- **Exceptions:** `try`/`except`/`else`/`finally`, `except (A, B) as e:`, bare `except:`, `raise`, bare re-`raise`, `assert`, your own exception classes with fields and methods, `raise ... from e`, and `e.args` for exceptions without fields of their own. Built-in runtime errors (`IndexError`, `KeyError`, `ValueError`, `ZeroDivisionError`, `OverflowError`, `RecursionError`, `AssertionError`, and `EOFError` from `input()`) are catchable and report exact `.rat` file and line numbers.
 - **Modules:** multi-file local imports (`import geometry as geo`, `from geometry import add, PI`, dotted paths for subdirectories: `import pkg.util`, `from pkg import util`) with exact multi-file error spans.
-- **Expressions:** f-strings (`{expr}`, `{x!r}`, `{x!s}`, `{x:.2f}`, `{x:>10}`, `{x:<5}`, `{x:^7}`, `{n:,}`, `{n:05d}`, `{n:#x}`, `{x:.1%}` and Python's other number formats, `{{ }}`), slicing (`a[i:j:k]`), negative indexing, list, set and dict comprehensions (with several `for`s and `if`s), `a if x else b`, `a = b = 3`, `:=` (`if (n := len(xs)) > 2:`), `{**a, **b}`, `a | b` for dicts, changing slices (`xs[1:3] = [7]`, `del xs[:2]`), generators as an argument (`sum(x * x for x in xs)`), tuple and list unpacking/swap (`a, b = b, a`, `k, v = line.split("=")`, `first, *rest = xs`, `[*xs, 1]`, `for i, (k, v) in enumerate(d.items())`), chained comparisons, right-associative `**`, strings next to each other (`"a" "b"`), and numbers such as `1_000`, `.5` and `1.`.
-- **Builtins & math:** `print`, `len`, `range`, `str`, `int`, `float`, `bool`, `abs`, `min`, `max`, `sum`, `any`, `all`, `sorted`, `reversed`, `enumerate`, `zip`, `input`, `list`, `set`, `dict`, `hashdict`, `map`, `filter`, `open`, `round`, `divmod`, `pow`, `ord`, `chr`, `bin`, `oct`, `hex`, `repr`, `isinstance`, `spawn`, `gather`, `sleep_ms`, `Mutex`, with the usual options (`sorted(xs, reverse=True)`, `key=` for `sorted`, `min`, `max` and `list.sort`, `enumerate(xs, start=1)`, `sum(xs, 10)`); common `list`/`str`/`dict`/`set` methods, including `"{} is {:.2f}".format(a, b)`; `math` module (`sqrt`, `floor`, `ceil`, `sin`, `cos`, `tan`, `log`, `exp`, `pow`, `pi`, `e`, `inf`).
+- **Expressions:** f-strings (`{expr}`, `{x!r}`, `{x!s}`, `{x:.2f}`, `{x:>10}`, `{x:<5}`, `{x:^7}`, `{n:,}`, `{n:05d}`, `{n:#x}`, `{x:.1%}` and Python's other number formats, `{{ }}`), slicing (`a[i:j:k]`), negative indexing, list, set and dict comprehensions (with several `for`s and `if`s), `a if x else b`, `a = b = 3`, `:=` (`if (n := len(xs)) > 2:`), `{**a, **b}`, `a | b` for dicts, changing slices (`xs[1:3] = [7]`, `xs[::2] = [0, 0]`, `del xs[:2]`), generators as an argument (`sum(x * x for x in xs)`), tuple and list unpacking/swap (`a, b = b, a`, `k, v = line.split("=")`, `first, *rest = xs`, `[*xs, 1]`, `for i, (k, v) in enumerate(d.items())`), chained comparisons, right-associative `**`, strings next to each other (`"a" "b"`), raw strings (`r"\d+"`), `"%d items" % n`, and numbers such as `1_000`, `.5` and `1.`.
+- **Builtins & math:** `print`, `len`, `range`, `str`, `int`, `float`, `bool`, `abs`, `min`, `max`, `sum`, `any`, `all`, `sorted`, `reversed`, `enumerate`, `zip`, `input`, `list`, `set`, `dict`, `hashdict`, `map`, `filter`, `open`, `round`, `divmod`, `pow`, `ord`, `chr`, `bin`, `oct`, `hex`, `repr`, `hash`, `format`, `isinstance`, `spawn`, `gather`, `sleep_ms`, `Mutex`, with the usual options (`sorted(xs, reverse=True)`, `key=` for `sorted`, `min`, `max` and `list.sort`, `enumerate(xs, start=1)`, `sum(xs, 10)`); common `list`/`str`/`dict`/`set` methods, including `"{} is {:.2f}".format(a, b)`.
+- **Standard library:** the common parts of `math`, `random`, `statistics`, `string`, `textwrap`, `re`, `json`, `csv`, `datetime`, `time`, `collections` (`defaultdict`, `Counter`, `deque`, `OrderedDict`), `itertools`, `functools`, `operator`, `heapq`, `bisect`, `copy`, `dataclasses`, `enum`, `os`, `os.path`, `pathlib`, `glob`, `sys`, `logging`, `asyncio` and `typing`. They are built into Rat, and only what a program uses ends up in it. See [Standard library limits](#standard-library-limits).
 
 ### Optional & Linked List
 ```python
@@ -132,14 +133,14 @@ def insert(node: Node | None, key: int) -> Node:
     return node
 ```
 
-Values are copied when they are assigned or returned, but Rat moves a node instead when nobody can tell, as in `node.left = insert(node.left, key)`. That also works inside a `try`: if an exception happens, every node has the value it would have had with copies.
+Rat moves a node instead of copying it, as in `node.left = insert(node.left, key)`. That also works inside a `try`: if an exception happens, every node has the value it would have had with copies.
 
-### Constants, `hashdict` & Sorting by a Key
+### Constants & Sorting by a Key
 ```python
 TOP = 3
 
 def most_common(words: list[str]) -> list[tuple[str, int]]:
-    counts: hashdict[str, int] = {}
+    counts: dict[str, int] = {}
     for w in words:
         counts[w] = counts.get(w, 0) + 1
     return sorted(counts.items(), key=lambda pair: pair[1], reverse=True)[:TOP]
@@ -153,6 +154,14 @@ except ValueError as e:
     print(f"bad port: {e}")
 finally:
     print("done")
+```
+
+```python
+class ShortStock(Exception):
+    def __init__(self, item: str, missing: int):
+        self.item = item
+        self.missing = missing
+        super().__init__(f"{missing} more {item} needed")
 ```
 
 ### Inheritance & Polymorphism
@@ -250,34 +259,49 @@ Uncaught exceptions print `RatError: Kind: message` followed by `  --> file:line
 
 ## Differences from Python
 
-- **Static types:** every variable keeps one type; function parameters (except `self`) need type annotations. Local variable types, non-empty list/dict literals, and non-recursive return types are inferred.
+- **Static types:** every variable keeps one type; function parameters (except `self`) need type annotations. Local variable types, non-empty list/dict literals, and non-recursive return types are inferred. A variable that starts as `None` gets its type from the next value it is given.
 - **Variables must be set on every path:** reading a variable that was only assigned inside an `if`, a `try` or a loop that might not run is a compile error, and so is a function that can end without returning its value.
 - **Names are defined once:** two functions, classes, methods, fields or parameters with the same name are a compile error.
 - **Unions such as `int | str`:** before using a value as one of its types, check it with `isinstance(x, int)`, `isinstance(x, (int, str))` or `match` (`case int():`, `case str(s):`, `case Dog(name=n):`); after an assignment Rat knows the type too. Printing, `==`, `in`, `str(x)`, `int(x)` and `float(x)` work without a check. A `match` must cover every type. A union can't hold two kinds of `list` (or `dict`, `set`, `tuple`) or a type parameter, and can't be a dict key or set item. Mixed literals need the type written down: `xs: list[int | str] = [1, "a"]`.
-- **Value semantics:** assigning or passing a `list`, `str`, `dict`, or object makes an independent copy. The exception is a function parameter mutated in place, which updates the caller's value just like Python, including when the function is called through a `Callable`. If the function also gives the parameter a new value (`xs = [9]`), changes from then on are its own. Passing one variable to two parameters that both modify it is a compile error.
-- **`*xs` with a list:** `print`, `min`, `max` and `*` parameters take any number of values. Elsewhere, the list must have exactly as many values as there are parameters left, which is checked when the program runs. `zip(*rows)` isn't supported.
+- **Two names for one object:** in Python, `b = a` gives a list or object a second name, so `b.append(1)` changes `a` too. Rat has no garbage collector, so `b` has its own copy. Where that would give another result than in Python, the program doesn't compile: Rat never loses a change silently. Write `b = a.copy()` or `copy.deepcopy(a)` if you want a copy. Rat accepts a second name if it can follow it, as in `p = people[0]; p.age += 1` and `for p in people: p.age += 1`, and a function parameter that is changed in place updates the caller's value. Passing one variable to two parameters that both modify it is a compile error.
+- **Walking down a list or tree to change it:** a loop such as `cur = self.head; while cur.next: cur = cur.next; cur.next = Node(v)` is a compile error for the same reason. Use a function that calls itself on the next part instead, as in [Trees](#trees). Reading in such a loop works, and so does reversing a linked list.
+- **`*xs` with a list:** `print`, `min`, `max` and `*` parameters take any number of values. Elsewhere, the list must have exactly as many values as there are parameters left, which is checked when the program runs. `for col in zip(*rows)` works if the loop reads the items of `col` (`sum(col)`, `list(col)`, `col[0]`); `a, b = zip(*rows)` isn't supported.
 - **`**opts`:** the values of a `**` parameter all have one type. `f(**d)` needs a function that has a `**` parameter.
 - **Changing what a property gives:** `obj.items.append(1)` works if the `@property` `items` only does `return self._items`. A property that does more gives a copy, so changing that is a compile error: add a method to the class that makes the change. Change a class variable through its class: `C.items.append(1)`.
 - **Class variables belong to the class:** set them with `C.count = 1`, not through an object or `self`. Only classes at the top level of a file can have them. In a class, `x = 5` without a type is a class variable, `x: int = 5` is a field with a default value, and `x: ClassVar[int] = 5` is a class variable too.
 - **`:=` in some places only:** it isn't supported to the right of `or`, in a `lambda` or in default values.
-- **Loops copy items:** a `for` loop goes over the items that the list had when the loop started, so adding to the list in the loop doesn't make it longer. Changing a loop's item (`row.append(0)`, `p.x = 5`) would only change the copy, so it is a compile error. Use `for i in range(len(rows)): rows[i].append(0)`. The parts that a `match` gives names to are copies too.
+- **Loops go over the items that the list had at the start,** so adding to the list in the loop doesn't make it longer. The parts that a `match` gives names to are copies.
 - **`async` functions that change an argument, and `async` methods that change their object,** have to be awaited right where they are called (`await add(xs)`, `await counter.add(1)`), because the caller gets the change when the call ends.
 - **Lambdas capture copies:** a `lambda` copies the variables of its function that it uses when it is created, so later changes to them aren't seen, and modifying a captured variable is a compile error. A `lambda` outside of functions uses the top-level variables themselves, as in Python. Pass it as a parameter or share it with a `Mutex`.
 - **Single inheritance & invariant containers:** classes support single inheritance (no multiple inheritance or field redeclaration). A `Dog` works where `Animal` is expected, while `list[Dog]` is not a subtype of `list[Animal]`.
 - **Fast exceptions:** an exception that a `try` catches is returned like a Rust `Result`, which is faster than in Python. That includes exceptions from functions, methods, constructors, lambdas, comprehensions and built-ins. A few rare ones still use Rust unwinding, which takes about 20 µs per exception: integer overflow, a `raise` in `__str__`, `__len__`, `__eq__` or `__lt__`, and exceptions from `async` functions and other threads.
 - **`raise ... from e`:** works, but if the program ends with that exception, only the last one is shown, not its cause.
-- **Sorted dicts:** `dict` uses `BTreeMap`, so iteration order is sorted by key. Sets are sorted too. For large dicts, `hashdict` is much faster and keeps insertion order like Python. It is a type of its own: `hashdict(d)` and `dict(h)` convert. Dict keys and set items must be `int`, `str`, `bool`, or tuples of these.
+- **Dicts and sets:** a `dict` keeps insertion order, as in Python. A `set` is sorted. Dict keys and set items can be `int`, `str`, `bool`, enum members, tuples of these, and objects of frozen dataclasses or classes with `__eq__` and `__hash__`.
 - **Modules:** imported `.rat` files may only contain `def`, `class`, `import` and constants (no top-level script statements). An `if __name__ == "__main__":` block in them is left out.
 - **Functions inside functions:** they can read, change and return the variables around them, with `nonlocal` as in Python. Parameters need types, like everywhere else. A variable that both use takes a little longer to read and change. Two functions with the same name in one function are a compile error, and `super()` only works in the method itself.
 - **Generators:** `yield`, `yield from`, `next(it)`, `next(it, default)` and `iter(xs)`. The type is `Iterator[int]`, and can be left out after `->`. Endless ones work in `for`, `enumerate`, `zip`, `next`, `any` and `all`, while `map`, `filter` and `list` read everything first. A generator has copies of its arguments, so changing one of them is a compile error. If a loop stops early, the `finally` blocks of its generator don't run. `x = yield` and `yield` in an `async def` aren't supported.
 - **Global variables:** functions can read top-level variables, change them in place, and give them new values after `global x`, also from several tasks at once. A default value of a parameter can only use constants, and passing a global variable to a function that changes its parameter and also uses that variable by name is a compile error. Reading one that isn't set yet raises `NameError`.
-- **Truthiness in conditions only:** `if`/`while`/`not` and `and`/`or` inside conditions support truthiness (`0`, `""`, empty collections and `None` are false, also for a `T | None`); `x = a or b` outside conditions requires `bool` operands.
+- **`a or b`:** gives one of the two values, as in Python, if both have the same type (or one can be `None`).
 - **Operators on classes:** `__iadd__` and the like must always end with `return self`. If only `__add__` is defined, `a += b` means `a = a + b`.
 - **`isinstance` works on variables:** `if isinstance(x, Dog):` lets you use `x` as a `Dog` until `x` is assigned again. Built-in types work too: `isinstance(x, int)`. Fields such as `self.pet` also work if their type is a union; otherwise, and for `pets[0]`, store it in a variable first.
 - **`str.format` needs its text right before it:** `"{}".format(x)` works, `text.format(x)` is a compile error. It accepts the same format specs as f-strings.
 - **Generators only as an argument:** of `sum`, `min`, `max`, `any`, `all`, `sorted`, `list`, `set`, `join` and `extend`.
 - **Classes inside functions:** classes, enums and exceptions can be declared in a function and used there. Their methods can't use the function's variables, its inner functions or its type parameters: pass values to `__init__`. The function can't name such a class in its own `->` type.
-- **Not yet supported:** other decorators than `@property`, `@staticmethod`, `@classmethod` and `@dataclass`, fields or methods in exception classes, `.value` of enums, slice assignment with a step, classes inside classes, `async` methods in protocols, generic protocols, and inheritance with generic classes.
+- **Numbers:** an `int` has 64 bits. A result that doesn't fit raises `OverflowError`; it never wraps around.
+- **`is`:** works with `None`, enum members and `bool`s. Use `==` for other values.
+- **Not yet supported:** Python's own packages such as `numpy` and `requests`, `bytes`, default values in a `lambda`, `lambda` or `def` parameters without a type that Rat can't find out, multiple inheritance, classes inside classes, `async` methods in protocols, generic protocols, and inheritance with generic classes.
+
+### Standard library limits
+
+- **`json`:** `json.loads` needs to know the type it reads: `data: dict[str, int] = json.loads(text)`. `json.dumps` writes built-in types, not objects.
+- **`statistics.mean`** always gives a `float`.
+- **`re`:** has groups, named groups, look-ahead and flags; patterns are checked when the program runs. `re.search` and `re.match` can give `None`, so check that before using `.group()`. A program that spends most of its time in many small matches can be slower than Python, whose regex engine is written in C.
+- **`datetime`:** has `date`, `datetime` and `timedelta`, without time zones.
+- **`itertools.combinations` and `permutations`:** the number of items must be written as `2` or `3`, as it decides the type. `product` takes two or three lists, or one with `repeat=2`.
+- **`pathlib`:** `path.parts` is a list, not a tuple.
+- **`functools.partial`:** works with a function made with `def`.
+- **`asyncio`:** has `run`, `gather` and `sleep`.
+- **Not included:** `argparse`, `contextlib`, `threading` (use `spawn` and `Mutex`), `hashlib`, `subprocess`, `socket` and anything for the web.
 
 ## Examples
 

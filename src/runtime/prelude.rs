@@ -19,6 +19,46 @@ struct RatException {
     msg: String,
     file: &'static str,
     line: u32,
+    /// What `repr` gives, if that isn't the name and the message.
+    shown: Option<String>,
+    data: RatExcData,
+}
+
+/// The object that was raised, if its class has fields or methods.
+#[derive(Clone, Default)]
+struct RatExcData(Option<std::sync::Arc<std::sync::Mutex<dyn std::any::Any + Send>>>);
+
+impl RatExcData {
+    fn new<T: Send + 'static>(value: T) -> Self {
+        RatExcData(Some(std::sync::Arc::new(std::sync::Mutex::new(value))))
+    }
+
+    fn get<T: Clone + 'static>(&self) -> Option<T> {
+        let data = self.0.as_ref()?.lock().unwrap_or_else(|e| e.into_inner());
+        data.downcast_ref::<T>().cloned()
+    }
+}
+
+impl std::fmt::Debug for RatExcData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RatExcData")
+    }
+}
+
+impl PartialEq for RatExcData {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        }
+    }
+}
+
+/// Classes with a field for an exception need this; the checker rejects `<` on exceptions.
+impl PartialOrd for RatException {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        self.msg.partial_cmp(&other.msg)
+    }
 }
 
 impl RatException {
@@ -29,8 +69,44 @@ impl RatException {
             msg: msg.into(),
             file,
             line,
+            shown: None,
+            data: RatExcData::default(),
         }
     }
+
+    /// `new`, raised in place of `self` by a `raise` without anything after it.
+    fn again(&self, new: impl RatIntoExc) -> Self {
+        RatException { file: self.file, line: self.line, ..new.rat_exc() }
+    }
+}
+
+/// The result of the body of a `with`, and its exception for `__exit__`.
+fn rat_with_exc<R>(result: Result<RatFlow<R>, RatPayload>) -> (Result<RatFlow<R>, RatPayload>, Option<RatException>) {
+    match result {
+        Ok(RatFlow::Raise(p)) | Err(p) => {
+            let exc = rat_exc_from_payload(p);
+            (Err(Box::new(exc.clone())), Some(exc))
+        }
+        done => (done, None),
+    }
+}
+
+trait RatIntoExc {
+    fn rat_exc(self) -> RatException;
+}
+
+/// `ValueError(...)` with the text and the code of each argument.
+fn rat_new_exc(kind: &str, args: Vec<(String, String)>) -> RatException {
+    let code = args.iter().map(|a| a.1.as_str()).collect::<Vec<_>>().join(", ");
+    let mut exc = RatException::new(kind, "");
+    exc.shown = Some(format!("{}({})", rat_class_name(kind), code));
+    exc.msg = match args.into_iter().next() {
+        None => String::new(),
+        Some(_) if code.is_empty() => code,
+        Some((text, repr)) if repr == code => if rat_exc_matches(&exc, &["KeyError"]) { repr } else { text },
+        Some(_) => format!("({})", code),
+    };
+    exc
 }
 
 type RatPayload = Box<dyn std::any::Any + Send + 'static>;
@@ -75,32 +151,17 @@ impl<R, F: std::future::Future<Output = RatFlow<R>>> std::future::Future for Rat
     }
 }
 
-fn rat_builtin_exc_parent(kind: &str) -> Option<&'static str> {
-    match kind {
-        "ArithmeticError" | "LookupError" | "ValueError" | "TypeError" | "RuntimeError"
-        | "AssertionError" | "NameError" | "StopIteration" | "NotImplementedError" | "OSError" | "EOFError" => Some("Exception"),
-        "IOError" | "FileNotFoundError" => Some("OSError"),
-        "RecursionError" => Some("RuntimeError"),
-        "ZeroDivisionError" | "OverflowError" => Some("ArithmeticError"),
-        "IndexError" | "KeyError" => Some("LookupError"),
-        _ => None,
-    }
-}
-
-fn rat_exc_parent(kind: &str) -> Option<String> {
-    if let Some(p) = rat_builtin_exc_parent(kind) {
-        return Some(p.to_string());
-    }
-    rat_user_exc_parent(kind).map(|s| s.to_string())
+fn rat_exc_parent(kind: &str) -> Option<&'static str> {
+    rat_user_exc_parent(kind).or_else(|| rat_builtin_exc_parent(kind))
 }
 
 fn rat_exc_matches(exc: &RatException, targets: &[&str]) -> bool {
-    let mut cur = Some(exc.kind.clone());
+    let mut cur = Some(exc.kind.as_str());
     while let Some(k) = cur {
-        if targets.iter().any(|t| *t == k) {
+        if targets.contains(&k) {
             return true;
         }
-        cur = rat_exc_parent(&k);
+        cur = rat_exc_parent(k);
     }
     false
 }
@@ -220,6 +281,12 @@ fn rat_unmangle(s: &str) -> String {
     } else {
         s.to_string()
     }
+}
+
+/// The name of a class without its module.
+fn rat_class_name(kind: &str) -> String {
+    let name = rat_unmangle(kind);
+    name.rsplit('.').next().unwrap_or_default().to_string()
 }
 
 /// The kind of the exception behind `sys.exit()`. Only a bare `except:` catches it.
@@ -643,13 +710,16 @@ impl RatShow for RatEmptyTuple {
 
 impl RatShow for RatException {
     fn rat_repr(&self) -> String {
+        if let Some(shown) = &self.shown {
+            return shown.clone();
+        }
         // The text of a `KeyError` is already the key as code.
         let msg = if rat_exc_matches(self, &["KeyError"]) {
             self.msg.clone()
         } else {
             rat_repr_str(&self.msg)
         };
-        format!("{}({})", rat_unmangle(&self.kind), msg)
+        format!("{}({})", rat_class_name(&self.kind), msg)
     }
     fn rat_str(&self) -> String {
         self.msg.clone()
@@ -687,7 +757,7 @@ impl<T: RatShow> RatShow for Vec<T> {
     }
 }
 
-/// The operations that `dict` and `hashdict` share.
+/// The operations of `dict`.
 trait RatMap {
     type Key: RatShow;
     type Value;
@@ -696,7 +766,7 @@ trait RatMap {
     fn take(&mut self, k: &Self::Key) -> Option<Self::Value>;
 }
 
-impl<K: Ord + RatShow, V> RatMap for std::collections::BTreeMap<K, V> {
+impl<K: std::hash::Hash + Eq + RatShow, V> RatMap for RatDict<K, V> {
     type Key = K;
     type Value = V;
 
@@ -713,32 +783,17 @@ impl<K: Ord + RatShow, V> RatMap for std::collections::BTreeMap<K, V> {
     }
 }
 
-impl<K: std::hash::Hash + Eq + RatShow, V> RatMap for RatHashDict<K, V> {
-    type Key = K;
-    type Value = V;
-
-    fn find(&self, k: &K) -> Option<&V> {
-        self.get(k)
-    }
-
-    fn find_mut(&mut self, k: &K) -> Option<&mut V> {
-        self.get_mut(k)
-    }
-
-    fn take(&mut self, k: &K) -> Option<V> {
-        self.remove(k)
-    }
-}
-
-/// A `hashdict`: finds keys by hash, and keeps them in the order they were added.
+/// A `dict`: finds keys by hash, and keeps them in the order they were added.
 #[derive(Clone)]
-struct RatHashDict<K, V> {
+struct RatDict<K, V> {
     /// `None` marks a removed entry, so that the others don't have to move.
     entries: Vec<Option<(K, V)>>,
     /// For each slot, part of the key's hash and the entry's position plus one. 0 is empty.
     /// The length is a power of two, and a key is in the first free slot from its own one on.
     slots: Vec<(u32, u32)>,
     len: usize,
+    /// All entries before this one are removed.
+    first: usize,
 }
 
 /// Hashes keys quickly. The seed differs in every run, so input can't be made to collide.
@@ -787,9 +842,9 @@ fn rat_hash<K: std::hash::Hash>(k: &K) -> u32 {
     std::hash::Hasher::finish(&h) as u32
 }
 
-impl<K, V> RatHashDict<K, V> {
+impl<K, V> RatDict<K, V> {
     fn new() -> Self {
-        Self { entries: Vec::new(), slots: Vec::new(), len: 0 }
+        Self { entries: Vec::new(), slots: Vec::new(), len: 0, first: 0 }
     }
 
     fn len(&self) -> usize {
@@ -805,7 +860,7 @@ impl<K, V> RatHashDict<K, V> {
     }
 
     fn iter(&self) -> impl DoubleEndedIterator<Item = (&K, &V)> {
-        self.entries.iter().flatten().map(|(k, v)| (k, v))
+        self.entries[self.first.min(self.entries.len())..].iter().flatten().map(|(k, v)| (k, v))
     }
 
     fn keys(&self) -> impl DoubleEndedIterator<Item = &K> {
@@ -827,7 +882,7 @@ impl<K, V> RatHashDict<K, V> {
     }
 }
 
-impl<K: std::hash::Hash + Eq, V> RatHashDict<K, V> {
+impl<K: std::hash::Hash + Eq, V> RatDict<K, V> {
     /// The slot and the entry number of `k`.
     fn position(&self, k: &K, hash: u32) -> Option<(usize, usize)> {
         if self.slots.is_empty() {
@@ -880,9 +935,10 @@ impl<K: std::hash::Hash + Eq, V> RatHashDict<K, V> {
     /// Drops the removed entries and makes room for more.
     fn rebuild(&mut self) {
         self.entries.retain(|e| e.is_some());
+        self.first = 0;
         let slots = ((self.len + 1) * 2).next_power_of_two().max(8);
         if slots > u32::MAX as usize {
-            panic!("MemoryError: too many keys in a hashdict");
+            panic!("MemoryError: too many keys in a dict");
         }
         self.slots.clear();
         self.slots.resize(slots, (0, 0));
@@ -898,6 +954,9 @@ impl<K: std::hash::Hash + Eq, V> RatHashDict<K, V> {
         let (mut hole, at) = self.position(k, rat_hash(k))?;
         let (_, v) = self.entries[at].take()?;
         self.len -= 1;
+        while let Some(None) = self.entries.get(self.first) {
+            self.first += 1;
+        }
         // Move later keys back, so that no search stops at the hole before it finds them.
         let mask = self.slots.len() - 1;
         let mut i = hole;
@@ -921,13 +980,22 @@ impl<K: std::hash::Hash + Eq, V> RatHashDict<K, V> {
     }
 }
 
-impl<K, V> Default for RatHashDict<K, V> {
+impl<K, V> IntoIterator for RatDict<K, V> {
+    type Item = (K, V);
+    type IntoIter = std::iter::Flatten<std::vec::IntoIter<Option<(K, V)>>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.entries.into_iter().flatten()
+    }
+}
+
+impl<K, V> Default for RatDict<K, V> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<K: std::hash::Hash + Eq, V> Extend<(K, V)> for RatHashDict<K, V> {
+impl<K: std::hash::Hash + Eq, V> Extend<(K, V)> for RatDict<K, V> {
     fn extend<I: IntoIterator<Item = (K, V)>>(&mut self, items: I) {
         for (k, v) in items {
             self.insert(k, v);
@@ -935,7 +1003,7 @@ impl<K: std::hash::Hash + Eq, V> Extend<(K, V)> for RatHashDict<K, V> {
     }
 }
 
-impl<K: std::hash::Hash + Eq, V> FromIterator<(K, V)> for RatHashDict<K, V> {
+impl<K: std::hash::Hash + Eq, V> FromIterator<(K, V)> for RatDict<K, V> {
     fn from_iter<I: IntoIterator<Item = (K, V)>>(items: I) -> Self {
         let mut d = Self::new();
         for (k, v) in items {
@@ -946,36 +1014,26 @@ impl<K: std::hash::Hash + Eq, V> FromIterator<(K, V)> for RatHashDict<K, V> {
 }
 
 /// Equal keys and values make equal dicts, whatever their order.
-impl<K: std::hash::Hash + Eq, V: PartialEq> PartialEq for RatHashDict<K, V> {
+impl<K: std::hash::Hash + Eq, V: PartialEq> PartialEq for RatDict<K, V> {
     fn eq(&self, other: &Self) -> bool {
         self.len == other.len && self.iter().all(|(k, v)| other.get(k) == Some(v))
     }
 }
 
-/// Classes with a `hashdict` field need this; the checker rejects `<` on dicts.
-impl<K: std::hash::Hash + Eq + PartialOrd, V: PartialOrd> PartialOrd for RatHashDict<K, V> {
+/// Classes with a `dict` field need this; the checker rejects `<` on dicts.
+impl<K: std::hash::Hash + Eq + PartialOrd, V: PartialOrd> PartialOrd for RatDict<K, V> {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
         self.iter().partial_cmp(other.iter())
     }
 }
 
-impl<K: std::fmt::Debug, V: std::fmt::Debug> std::fmt::Debug for RatHashDict<K, V> {
+impl<K: std::fmt::Debug, V: std::fmt::Debug> std::fmt::Debug for RatDict<K, V> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_map().entries(self.iter()).finish()
     }
 }
 
-impl<K: RatShow, V: RatShow> RatShow for RatHashDict<K, V> {
-    fn rat_repr(&self) -> String {
-        let items: Vec<String> = self
-            .iter()
-            .map(|(k, v)| format!("{}: {}", k.rat_repr(), v.rat_repr()))
-            .collect();
-        format!("{{{}}}", items.join(", "))
-    }
-}
-
-impl<K: RatShow, V: RatShow> RatShow for std::collections::BTreeMap<K, V> {
+impl<K: RatShow, V: RatShow> RatShow for RatDict<K, V> {
     fn rat_repr(&self) -> String {
         let items: Vec<String> = self
             .iter()
@@ -1311,6 +1369,38 @@ fn rat_set_slice<T>(xs: &mut Vec<T>, items: Vec<T>, start: i64, stop: i64) {
     xs.splice(start..place(stop).max(start), items);
 }
 
+/// `xs[start:stop:step] = items`
+fn rat_set_slice_by<T>(xs: &mut Vec<T>, items: Vec<T>, start: i64, stop: i64, step: i64) {
+    rat_ok(rat_set_slice_by_or(xs, items, start, stop, step))
+}
+
+fn rat_set_slice_by_or<T>(xs: &mut Vec<T>, items: Vec<T>, start: i64, stop: i64, step: i64) -> Result<(), RatPayload> {
+    let end = |i: i64| Some(i).filter(|i| *i != i64::MIN);
+    let len = xs.len() as i64;
+    if step == 1 {
+        rat_set_slice(xs, items, end(start).unwrap_or(0), end(stop).unwrap_or(len));
+        return Ok(());
+    }
+    let (first, count) = if step > 0 {
+        let place = |i: i64| (if i < 0 { i + len } else { i }).clamp(0, len);
+        let (a, b) = (place(end(start).unwrap_or(0)), place(end(stop).unwrap_or(len)));
+        (a as usize, if b > a { ((b - a - 1) / step + 1) as usize } else { 0 })
+    } else {
+        let places = rat_slice_bounds(len, end(start), end(stop), step)?;
+        (places.first().copied().unwrap_or(0), places.len())
+    };
+    if items.len() != count {
+        let text = format!("attempt to assign sequence of size {} to extended slice of size {}", items.len(), count);
+        return Err(rat_payload("ValueError", text));
+    }
+    let mut at = first as i64;
+    for x in items {
+        xs[at as usize] = x;
+        at = at.wrapping_add(step);
+    }
+    Ok(())
+}
+
 fn rat_ord(s: &str) -> i64 {
     rat_ok(rat_ord_or(s))
 }
@@ -1562,15 +1652,15 @@ fn rat_merge<T, D: IntoIterator<Item = T> + Extend<T>>(mut a: D, b: D) -> D {
 }
 
 /// The `values` of `f(**values)`, where `names` are the other arguments and parameters of `f`.
-fn rat_no_names<V>(values: std::collections::BTreeMap<String, V>, names: Vec<String>, f: String) -> std::collections::BTreeMap<String, V> {
+fn rat_no_names<V>(values: RatDict<String, V>, names: Vec<String>, f: String) -> RatDict<String, V> {
     rat_ok(rat_no_names_or(values, names, f))
 }
 
 fn rat_no_names_or<V>(
-    values: std::collections::BTreeMap<String, V>,
+    values: RatDict<String, V>,
     names: Vec<String>,
     f: String,
-) -> Result<std::collections::BTreeMap<String, V>, RatPayload> {
+) -> Result<RatDict<String, V>, RatPayload> {
     match names.iter().find(|n| values.contains_key(*n)) {
         None => Ok(values),
         Some(n) => {
@@ -1780,7 +1870,14 @@ fn rat_slice_list<T: Clone>(xs: &Vec<T>, start: Option<i64>, stop: Option<i64>, 
 }
 
 fn rat_slice_list_or<T: Clone>(xs: &Vec<T>, start: Option<i64>, stop: Option<i64>, step: Option<i64>) -> Result<Vec<T>, RatPayload> {
-    let idxs = rat_slice_bounds(xs.len() as i64, start, stop, step.unwrap_or(1))?;
+    let (len, by) = (xs.len() as i64, step.unwrap_or(1));
+    if by > 0 {
+        let place = |i: i64| (if i < 0 { i.saturating_add(len) } else { i }).clamp(0, len) as usize;
+        let (a, b) = (place(start.unwrap_or(0)), place(stop.unwrap_or(len)));
+        let part = &xs[a..b.max(a)];
+        return Ok(if by == 1 { part.to_vec() } else { part.iter().step_by(by as usize).cloned().collect() });
+    }
+    let idxs = rat_slice_bounds(len, start, stop, by)?;
     Ok(idxs.into_iter().map(|i| xs[i].clone()).collect())
 }
 
@@ -3355,6 +3452,8 @@ const RAT_SOON: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// An open file, and what was written to it but isn't on the disk yet.
 struct RatOpenFile {
+    /// Does it leave `\r\n` as it is?
+    raw: bool,
     file: std::fs::File,
     path: String,
     text: Vec<u8>,
@@ -3370,6 +3469,23 @@ type RatFileSlot = std::sync::Mutex<Option<RatOpenFile>>;
 
 /// The files that may have collected output.
 static RAT_FILES: std::sync::Mutex<Vec<std::sync::Weak<RatFileSlot>>> = std::sync::Mutex::new(Vec::new());
+
+/// The text with `\n` for `\r\n` and `\r`, as Python reads files.
+fn rat_plain_bytes(text: Vec<u8>) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len());
+    for (i, b) in text.iter().enumerate() {
+        match b {
+            b'\r' => out.push(b'\n'),
+            b'\n' if i > 0 && text[i - 1] == b'\r' => {}
+            b => out.push(*b),
+        }
+    }
+    out
+}
+
+fn rat_plain_ends(text: Vec<u8>) -> String {
+    String::from_utf8_lossy(&rat_plain_bytes(text)).into_owned()
+}
 
 impl RatOpenFile {
     fn write(&mut self, s: &str) -> std::io::Result<()> {
@@ -3403,7 +3519,17 @@ impl RatOpenFile {
         let mut text = String::new();
         let ahead = std::mem::take(&mut self.ahead);
         let used = std::mem::take(&mut self.used);
-        (&ahead[used..]).chain(&mut self.file).read_to_string(&mut text)?;
+        if self.raw {
+            (&ahead[used..]).chain(&mut self.file).read_to_string(&mut text)?;
+            return Ok(text);
+        }
+        self.file.read_to_string(&mut text)?;
+        if text.contains('\r') {
+            text = rat_plain_ends(text.into_bytes());
+        }
+        if used < ahead.len() {
+            text.insert_str(0, &String::from_utf8_lossy(&ahead[used..]));
+        }
         Ok(text)
     }
 
@@ -3425,6 +3551,15 @@ impl RatOpenFile {
             self.ahead.truncate(*read.as_ref().unwrap_or(&0));
             if read? == 0 {
                 break;
+            }
+            if !self.raw && self.ahead.contains(&b'\r') {
+                // `\r\n` may be split between two reads.
+                let mut next = [0];
+                while self.ahead.last() == Some(&b'\r') && self.file.read(&mut next)? == 1 {
+                    self.ahead.push(next[0]);
+                }
+                let ahead = std::mem::take(&mut self.ahead);
+                self.ahead = rat_plain_bytes(ahead);
             }
         }
         Ok(String::from_utf8_lossy(&line).into_owned())
@@ -3459,6 +3594,8 @@ fn rat_flush_files() {
 struct RatFile {
     inner: std::sync::Arc<RatFileSlot>,
     path: String,
+    /// 0 for `sys.stdin`, 1 for `sys.stdout`, 2 for `sys.stderr`.
+    std: Option<i64>,
 }
 
 impl Default for RatFile {
@@ -3466,6 +3603,7 @@ impl Default for RatFile {
         Self {
             inner: std::sync::Arc::new(std::sync::Mutex::new(None)),
             path: String::new(),
+            std: None,
         }
     }
 }
@@ -3499,6 +3637,10 @@ impl RatShow for RatFile {
 fn rat_io_err(e: std::io::Error, path: &str) -> RatPayload {
     let kind = match e.kind() {
         std::io::ErrorKind::NotFound => "FileNotFoundError",
+        std::io::ErrorKind::PermissionDenied => "PermissionError",
+        std::io::ErrorKind::AlreadyExists => "FileExistsError",
+        std::io::ErrorKind::IsADirectory => "IsADirectoryError",
+        std::io::ErrorKind::NotADirectory => "NotADirectoryError",
         _ => "OSError",
     };
     let text = match e.raw_os_error() {
@@ -3518,6 +3660,9 @@ fn rat_open(path: &str, mode: &str) -> RatFile {
 
 fn rat_open_or(path: &str, mode: &str) -> Result<RatFile, RatPayload> {
     let mut opts = std::fs::OpenOptions::new();
+    // The compiler marks `newline=""` that way.
+    let raw = mode.ends_with('\0') || mode.contains('b');
+    let mode = mode.trim_end_matches('\0');
     match mode {
         "r" | "rt" | "rb" => {
             opts.read(true);
@@ -3541,17 +3686,102 @@ fn rat_open_or(path: &str, mode: &str) -> Result<RatFile, RatPayload> {
     // Rust code of the program may look at the file at any time.
     let collects = !mode.starts_with('r') || mode.contains('+');
     let collects = collects && !RAT_USES_RUST_CODE && file.metadata().is_ok_and(|m| m.is_file());
-    let open = RatOpenFile { file, path: path.to_string(), text: Vec::new(), written_at: None, collects, ahead: Vec::new(), used: 0 };
+    let open = RatOpenFile { file, raw, path: path.to_string(), text: Vec::new(), written_at: None, collects, ahead: Vec::new(), used: 0 };
     let inner = std::sync::Arc::new(std::sync::Mutex::new(Some(open)));
     if collects {
         let mut files = rat_lock(&RAT_FILES);
         files.retain(|f| f.strong_count() > 0);
         files.push(std::sync::Arc::downgrade(&inner));
     }
-    Ok(RatFile { inner, path: path.to_string() })
+    Ok(RatFile { inner, path: path.to_string(), std: None })
+}
+
+fn rat_sys_file(which: i64) -> RatFile {
+    let path = ["<stdin>", "<stdout>", "<stderr>"][which as usize].to_string();
+    RatFile { path, std: Some(which), ..RatFile::default() }
+}
+
+fn rat_sys_platform() -> String {
+    match std::env::consts::OS {
+        "macos" => "darwin",
+        "windows" => "win32",
+        os => os,
+    }
+    .to_string()
+}
+
+/// `sys.exit("text")`
+fn rat_sys_exit_with(text: String) {
+    rat_flush();
+    eprintln!("{}", text);
+    rat_sys_exit(1)
+}
+
+fn rat_file_flush(f: &RatFile) {
+    if f.std.is_some() {
+        return rat_flush();
+    }
+    if let Some(Err(e)) = rat_lock(&f.inner).as_mut().map(|file| file.flush()) {
+        std::panic::resume_unwind(rat_io_err(e, &f.path));
+    }
+}
+
+/// `print(..., file=f)`
+fn rat_print_to(f: &RatFile, parts: &[String], sep: &str, end: &str) {
+    if f.std == Some(1) {
+        return rat_print(parts, sep, end);
+    }
+    rat_file_write(f, &(parts.join(sep) + end));
+}
+
+/// A `&String` for a text in the program.
+macro_rules! rat_text {
+    ($text:expr) => {{
+        static TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        TEXT.get_or_init(|| String::from($text))
+    }};
+}
+
+/// The characters of a text. The loop can change the variable that held it.
+struct RatLetters {
+    text: String,
+    at: usize,
+}
+
+fn rat_letters(text: &str) -> RatLetters {
+    RatLetters { text: text.to_string(), at: 0 }
+}
+
+impl Iterator for RatLetters {
+    type Item = char;
+    #[inline]
+    fn next(&mut self) -> Option<char> {
+        let c = self.text[self.at..].chars().next()?;
+        self.at += c.len_utf8();
+        Some(c)
+    }
+}
+
+fn rat_chars(text: &str) -> impl Iterator<Item = String> {
+    rat_letters(text).map(String::from)
+}
+
+#[inline]
+fn rat_put_char(place: &mut String, c: char) {
+    place.clear();
+    place.push(c);
+}
+
+fn rat_stdin_text(text: String) -> String {
+    if text.contains('\r') { rat_plain_ends(text.into_bytes()) } else { text }
 }
 
 fn rat_file_read(f: &RatFile) -> String {
+    if f.std == Some(0) {
+        rat_flush();
+        let read = std::io::read_to_string(std::io::stdin());
+        return rat_stdin_text(read.unwrap_or_else(|e| std::panic::resume_unwind(rat_io_err(e, &f.path))));
+    }
     let mut guard = f.inner.lock().unwrap_or_else(|e| e.into_inner());
     let Some(file) = guard.as_mut() else {
         rat_raise("ValueError", "I/O operation on closed file.".to_string());
@@ -3579,6 +3809,13 @@ fn rat_file_readlines(f: &RatFile) -> Vec<String> {
 }
 
 fn rat_file_readline(f: &RatFile) -> String {
+    if f.std == Some(0) {
+        rat_flush();
+        let mut line = String::new();
+        let read = std::io::stdin().read_line(&mut line);
+        read.unwrap_or_else(|e| std::panic::resume_unwind(rat_io_err(e, &f.path)));
+        return rat_stdin_text(line);
+    }
     let mut guard = f.inner.lock().unwrap_or_else(|e| e.into_inner());
     let Some(file) = guard.as_mut() else {
         rat_raise("ValueError", "I/O operation on closed file.".to_string());
@@ -3587,6 +3824,18 @@ fn rat_file_readline(f: &RatFile) -> String {
 }
 
 fn rat_file_write(f: &RatFile, s: &str) -> i64 {
+    match f.std {
+        Some(1) => rat_print(&[s.to_string()], "", ""),
+        Some(2) => {
+            use std::io::Write;
+            rat_flush();
+            let _ = std::io::stderr().write_all(s.as_bytes());
+        }
+        _ => {}
+    }
+    if f.std.is_some_and(|n| n > 0) {
+        return s.chars().count() as i64;
+    }
     let mut guard = f.inner.lock().unwrap_or_else(|e| e.into_inner());
     let Some(file) = guard.as_mut() else {
         rat_raise("ValueError", "I/O operation on closed file.".to_string());
@@ -3674,4 +3923,684 @@ fn rat_fixed(x: f64, digits: usize) -> String {
     } else {
         format!("{:.*}", digits, x)
     }
+}
+
+// The parts of the bundled modules that aren't written in Rat.
+
+fn rat_time_ns() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as i64)
+}
+
+fn rat_time() -> f64 {
+    rat_time_ns() as f64 / 1e9
+}
+
+fn rat_perf_counter_ns() -> i64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_nanos() as i64
+}
+
+fn rat_perf_counter() -> f64 {
+    rat_perf_counter_ns() as f64 / 1e9
+}
+
+fn rat_sleep(secs: f64) {
+    std::thread::sleep(std::time::Duration::try_from_secs_f64(secs).unwrap_or(std::time::Duration::MAX));
+}
+
+/// The Mersenne Twister, as in Python.
+struct RatRandom {
+    state: [u32; 624],
+    next: usize,
+    gauss: Option<f64>,
+}
+
+static RAT_RANDOM: std::sync::Mutex<Option<RatRandom>> = std::sync::Mutex::new(None);
+
+impl RatRandom {
+    fn new(seed: u64) -> Self {
+        let key = [seed as u32, (seed >> 32) as u32];
+        let key = if key[1] == 0 { &key[..1] } else { &key[..] };
+        let mut s = [0u32; 624];
+        s[0] = 19650218;
+        for i in 1..624 {
+            s[i] = 1812433253u32.wrapping_mul(s[i - 1] ^ (s[i - 1] >> 30)).wrapping_add(i as u32);
+        }
+        let (mut i, mut j) = (1, 0);
+        for _ in 0..624 {
+            s[i] = (s[i] ^ (s[i - 1] ^ (s[i - 1] >> 30)).wrapping_mul(1664525))
+                .wrapping_add(key[j])
+                .wrapping_add(j as u32);
+            i += 1;
+            j = (j + 1) % key.len();
+            if i == 624 {
+                s[0] = s[623];
+                i = 1;
+            }
+        }
+        for _ in 0..623 {
+            s[i] = (s[i] ^ (s[i - 1] ^ (s[i - 1] >> 30)).wrapping_mul(1566083941)).wrapping_sub(i as u32);
+            i += 1;
+            if i == 624 {
+                s[0] = s[623];
+                i = 1;
+            }
+        }
+        s[0] = 0x8000_0000;
+        RatRandom { state: s, next: 624, gauss: None }
+    }
+
+    fn next_u32(&mut self) -> u32 {
+        if self.next == 624 {
+            let s = &mut self.state;
+            for i in 0..624 {
+                let y = (s[i] & 0x8000_0000) | (s[(i + 1) % 624] & 0x7fff_ffff);
+                s[i] = s[(i + 397) % 624] ^ (y >> 1) ^ (if y & 1 == 1 { 0x9908_b0df } else { 0 });
+            }
+            self.next = 0;
+        }
+        let mut y = self.state[self.next];
+        self.next += 1;
+        y ^= y >> 11;
+        y ^= (y << 7) & 0x9d2c_5680;
+        y ^= (y << 15) & 0xefc6_0000;
+        y ^ (y >> 18)
+    }
+
+    fn next_f64(&mut self) -> f64 {
+        let (a, b) = (self.next_u32() >> 5, self.next_u32() >> 6);
+        (a as f64 * 67108864.0 + b as f64) / 9007199254740992.0
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        let bits = 64 - n.leading_zeros();
+        loop {
+            let r = if bits <= 32 {
+                (self.next_u32() >> (32 - bits)) as u64
+            } else {
+                let low = self.next_u32() as u64;
+                low | ((self.next_u32() >> (64 - bits)) as u64) << 32
+            };
+            if r < n {
+                return r;
+            }
+        }
+    }
+}
+
+fn rat_with_random<R>(f: impl FnOnce(&mut RatRandom) -> R) -> R {
+    let mut r = RAT_RANDOM.lock().unwrap_or_else(|e| e.into_inner());
+    f(r.get_or_insert_with(|| RatRandom::new(rat_any_seed())))
+}
+
+fn rat_any_seed() -> u64 {
+    use std::hash::BuildHasher;
+    std::collections::hash_map::RandomState::new().hash_one(rat_time_ns())
+}
+
+fn rat_random_seed(n: i64) {
+    rat_with_random(|r| *r = RatRandom::new(n.unsigned_abs()));
+}
+
+fn rat_random_seed_any() {
+    rat_with_random(|r| *r = RatRandom::new(rat_any_seed()));
+}
+
+fn rat_random() -> f64 {
+    rat_with_random(|r| r.next_f64())
+}
+
+fn rat_random_below(n: i64) -> i64 {
+    rat_with_random(|r| r.below(n as u64) as i64)
+}
+
+fn rat_random_gauss() -> f64 {
+    rat_with_random(|r| {
+        if let Some(z) = r.gauss.take() {
+            return z;
+        }
+        let angle = r.next_f64() * std::f64::consts::TAU;
+        let radius = (-2.0 * (1.0 - r.next_f64()).ln()).sqrt();
+        r.gauss = Some(angle.sin() * radius);
+        angle.cos() * radius
+    })
+}
+
+fn rat_math1(name: String, x: f64) -> f64 {
+    match name.as_str() {
+        "log2" => x.log2(),
+        "log10" => x.log10(),
+        "log1p" => x.ln_1p(),
+        "expm1" => x.exp_m1(),
+        "asin" => x.asin(),
+        "acos" => x.acos(),
+        "atan" => x.atan(),
+        "sinh" => x.sinh(),
+        "cosh" => x.cosh(),
+        "tanh" => x.tanh(),
+        _ => x.cbrt(),
+    }
+}
+
+/// The exact sum, rounded once.
+fn rat_fsum(xs: Vec<f64>) -> f64 {
+    let mut parts: Vec<f64> = Vec::new();
+    let mut special = 0.0;
+    for mut x in xs {
+        if !x.is_finite() {
+            special += x;
+            continue;
+        }
+        let mut kept = 0;
+        for i in 0..parts.len() {
+            let mut y = parts[i];
+            if x.abs() < y.abs() {
+                std::mem::swap(&mut x, &mut y);
+            }
+            let hi = x + y;
+            let lo = y - (hi - x);
+            if lo != 0.0 {
+                parts[kept] = lo;
+                kept += 1;
+            }
+            x = hi;
+        }
+        parts.truncate(kept);
+        parts.push(x);
+    }
+    if special != 0.0 || special.is_nan() {
+        return special;
+    }
+    let Some(mut hi) = parts.pop() else { return 0.0 };
+    let mut lo = 0.0;
+    while let Some(y) = parts.pop() {
+        let x = hi;
+        hi = x + y;
+        lo = y - (hi - x);
+        if lo != 0.0 {
+            break;
+        }
+    }
+    // Half-way cases are rounded to even, looking at what is left.
+    if parts.last().is_some_and(|p| (lo < 0.0 && *p < 0.0) || (lo > 0.0 && *p > 0.0)) {
+        let y = lo * 2.0;
+        let x = hi + y;
+        if y == x - hi {
+            hi = x;
+        }
+    }
+    hi
+}
+
+fn rat_text_capitalize(s: &str) -> String {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(c) => c.to_uppercase().chain(chars.as_str().to_lowercase().chars()).collect(),
+        None => String::new(),
+    }
+}
+
+fn rat_text_casefold(s: &str) -> String {
+    s.to_lowercase().replace('ß', "ss")
+}
+
+fn rat_text_swapcase(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c.is_uppercase() {
+            out.extend(c.to_lowercase());
+        } else {
+            out.extend(c.to_uppercase());
+        }
+    }
+    out
+}
+
+fn rat_text_isalnum(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(char::is_alphanumeric)
+}
+
+fn rat_text_isalpha(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(char::is_alphabetic)
+}
+
+fn rat_text_isascii(s: &str) -> bool {
+    s.is_ascii()
+}
+
+fn rat_text_isdecimal(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit())
+}
+
+fn rat_text_isnumeric(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(char::is_numeric)
+}
+
+fn rat_text_isspace(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(|c| c.is_whitespace() || ('\x1c'..='\x1f').contains(&c))
+}
+
+fn rat_text_isidentifier(s: &str) -> bool {
+    let is_start = |c: char| c == '_' || c.is_alphabetic();
+    s.chars().next().is_some_and(is_start) && s.chars().all(|c| is_start(c) || c.is_numeric())
+}
+
+fn rat_text_islower(s: &str) -> bool {
+    s.chars().any(char::is_lowercase) && !s.chars().any(char::is_uppercase)
+}
+
+fn rat_text_isupper(s: &str) -> bool {
+    s.chars().any(char::is_uppercase) && !s.chars().any(char::is_lowercase)
+}
+
+fn rat_text_istitle(s: &str) -> bool {
+    let (mut in_word, mut found) = (false, false);
+    for c in s.chars() {
+        if c.is_uppercase() && in_word || c.is_lowercase() && !in_word {
+            return false;
+        }
+        in_word = c.is_uppercase() || c.is_lowercase();
+        found |= in_word;
+    }
+    found
+}
+
+/// How many characters are missing for `width`, and the one to use.
+fn rat_text_missing(s: &str, width: i64, fill: &str) -> (usize, char) {
+    let mut chars = fill.chars();
+    let (Some(c), None) = (chars.next(), chars.next()) else {
+        panic!("TypeError: The fill character must be exactly one character long");
+    };
+    ((width - s.chars().count() as i64).max(0) as usize, c)
+}
+
+fn rat_text_padded(s: &str, left: usize, right: usize, fill: char) -> String {
+    let mut out = String::with_capacity(s.len() + (left + right) * fill.len_utf8());
+    out.extend(std::iter::repeat(fill).take(left));
+    out.push_str(s);
+    out.extend(std::iter::repeat(fill).take(right));
+    out
+}
+
+fn rat_text_center(s: &str, width: i64, fill: &str) -> String {
+    let (n, c) = rat_text_missing(s, width, fill);
+    let left = n / 2 + (n & width as usize & 1);
+    rat_text_padded(s, left, n - left, c)
+}
+
+fn rat_text_ljust(s: &str, width: i64, fill: &str) -> String {
+    let (n, c) = rat_text_missing(s, width, fill);
+    rat_text_padded(s, 0, n, c)
+}
+
+fn rat_text_rjust(s: &str, width: i64, fill: &str) -> String {
+    let (n, c) = rat_text_missing(s, width, fill);
+    rat_text_padded(s, n, 0, c)
+}
+
+fn rat_text_zfill(s: &str, width: i64) -> String {
+    let (n, _) = rat_text_missing(s, width, "0");
+    let sign = if s.starts_with(['+', '-']) { 1 } else { 0 };
+    format!("{}{}", &s[..sign], rat_text_padded(&s[sign..], n, 0, '0'))
+}
+
+fn rat_text_expandtabs(s: &str, size: i64) -> String {
+    let (mut out, mut column) = (String::new(), 0);
+    for c in s.chars() {
+        if c == '\t' {
+            let n = if size > 0 { size - column % size } else { 0 };
+            out.extend(std::iter::repeat(' ').take(n as usize));
+            column += n;
+        } else {
+            out.push(c);
+            column = if c == '\n' || c == '\r' { 0 } else { column + 1 };
+        }
+    }
+    out
+}
+
+fn rat_text_removeprefix(s: &str, part: &str) -> String {
+    s.strip_prefix(part).unwrap_or(s).to_string()
+}
+
+fn rat_text_removesuffix(s: &str, part: &str) -> String {
+    s.strip_suffix(part).unwrap_or(s).to_string()
+}
+
+fn rat_text_separator(sep: &str) -> &str {
+    if sep.is_empty() {
+        panic!("ValueError: empty separator");
+    }
+    sep
+}
+
+fn rat_text_partition(s: &str, sep: &str) -> (String, String, String) {
+    match s.split_once(rat_text_separator(sep)) {
+        Some((a, b)) => (a.to_string(), sep.to_string(), b.to_string()),
+        None => (s.to_string(), String::new(), String::new()),
+    }
+}
+
+fn rat_text_rpartition(s: &str, sep: &str) -> (String, String, String) {
+    match s.rsplit_once(rat_text_separator(sep)) {
+        Some((a, b)) => (a.to_string(), sep.to_string(), b.to_string()),
+        None => (String::new(), String::new(), s.to_string()),
+    }
+}
+
+fn rat_text_split(s: &str, sep: Option<&str>, most: i64) -> Vec<String> {
+    let most = if most < 0 { usize::MAX } else { most as usize };
+    if let Some(sep) = sep {
+        return s.splitn(most.saturating_add(1), rat_text_separator(sep)).map(str::to_string).collect();
+    }
+    let (mut out, mut rest) = (Vec::new(), s.trim_start());
+    while !rest.is_empty() {
+        let end = if out.len() == most { rest.len() } else { rest.find(char::is_whitespace).unwrap_or(rest.len()) };
+        out.push(rest[..end].to_string());
+        rest = rest[end..].trim_start();
+    }
+    out
+}
+
+fn rat_text_rsplit(s: &str, sep: Option<&str>, most: i64) -> Vec<String> {
+    let most = if most < 0 { usize::MAX } else { most as usize };
+    let mut out: Vec<String> = Vec::new();
+    if let Some(sep) = sep {
+        out.extend(s.rsplitn(most.saturating_add(1), rat_text_separator(sep)).map(str::to_string));
+    } else {
+        let mut rest = s.trim_end();
+        while !rest.is_empty() {
+            let last = rest.char_indices().rev().find(|(_, c)| c.is_whitespace());
+            let start = if out.len() == most { 0 } else { last.map_or(0, |(i, c)| i + c.len_utf8()) };
+            out.push(rest[start..].to_string());
+            rest = rest[..start].trim_end();
+        }
+    }
+    out.reverse();
+    out
+}
+
+fn rat_text_splitlines(s: &str, keep: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    let (mut start, mut chars) = (0, s.char_indices().peekable());
+    while let Some((i, c)) = chars.next() {
+        if !matches!(c, '\n' | '\r' | '\x0b' | '\x0c' | '\x1c'..='\x1e' | '\u{85}' | '\u{2028}' | '\u{2029}') {
+            continue;
+        }
+        let mut end = i + c.len_utf8();
+        if c == '\r' && chars.next_if(|(_, next)| *next == '\n').is_some() {
+            end += 1;
+        }
+        out.push(s[start..if keep { end } else { i }].to_string());
+        start = end;
+    }
+    if start < s.len() {
+        out.push(s[start..].to_string());
+    }
+    out
+}
+
+/// The part of `s` from `start` to `end`, and how many characters are before it. `None` if `start`
+/// is behind the end.
+fn rat_text_part(s: &str, start: Option<i64>, end: Option<i64>) -> Option<(&str, i64)> {
+    if start.is_none() && end.is_none() {
+        return Some((s, 0));
+    }
+    let len = s.chars().count() as i64;
+    let at = |i: i64| if i < 0 { (i + len).max(0) } else { i };
+    let (start, end) = (at(start.unwrap_or(0)), at(end.unwrap_or(len)).min(len));
+    if start > end {
+        return None;
+    }
+    let byte = |n: i64| match s.is_ascii() {
+        true => n as usize,
+        false => s.char_indices().nth(n as usize).map_or(s.len(), |(i, _)| i),
+    };
+    Some((&s[byte(start)..byte(end)], start))
+}
+
+fn rat_text_find(s: &str, part: &str, start: Option<i64>, end: Option<i64>) -> i64 {
+    let found = rat_text_part(s, start, end).and_then(|(s, n)| Some(n + s[..s.find(part)?].chars().count() as i64));
+    found.unwrap_or(-1)
+}
+
+fn rat_text_rfind(s: &str, part: &str, start: Option<i64>, end: Option<i64>) -> i64 {
+    let found = rat_text_part(s, start, end).and_then(|(s, n)| Some(n + s[..s.rfind(part)?].chars().count() as i64));
+    found.unwrap_or(-1)
+}
+
+fn rat_text_index(s: &str, part: &str, start: Option<i64>, end: Option<i64>) -> i64 {
+    match rat_text_find(s, part, start, end) {
+        -1 => panic!("ValueError: substring not found"),
+        i => i,
+    }
+}
+
+fn rat_text_rindex(s: &str, part: &str, start: Option<i64>, end: Option<i64>) -> i64 {
+    match rat_text_rfind(s, part, start, end) {
+        -1 => panic!("ValueError: substring not found"),
+        i => i,
+    }
+}
+
+fn rat_text_count(s: &str, part: &str, start: Option<i64>, end: Option<i64>) -> i64 {
+    rat_text_part(s, start, end).map_or(0, |(s, _)| rat_str_count(s, part))
+}
+
+fn rat_text_startswith(s: &str, parts: &[&str], start: Option<i64>, end: Option<i64>) -> bool {
+    rat_text_part(s, start, end).is_some_and(|(s, _)| parts.iter().any(|p| s.starts_with(p)))
+}
+
+fn rat_text_endswith(s: &str, parts: &[&str], start: Option<i64>, end: Option<i64>) -> bool {
+    rat_text_part(s, start, end).is_some_and(|(s, _)| parts.iter().any(|p| s.ends_with(p)))
+}
+
+fn rat_text_replace(s: &str, old: &str, new: &str, most: i64) -> String {
+    if most < 0 { s.replace(old, new) } else { s.replacen(old, new, most as usize) }
+}
+
+fn rat_dict_setdefault<K: std::hash::Hash + Eq, V: Clone>(d: &mut RatDict<K, V>, k: K, v: V) -> V {
+    if let Some(old) = d.get(&k) {
+        return old.clone();
+    }
+    d.insert(k, v.clone());
+    v
+}
+
+fn rat_dict_popitem<K: std::hash::Hash + Eq + Clone, V>(d: &mut RatDict<K, V>, last: bool) -> (K, V) {
+    while let Some(None) = d.entries.last() {
+        d.entries.pop();
+    }
+    d.first = d.first.min(d.entries.len());
+    let found = if last { d.entries.last() } else { d.entries.get(d.first) };
+    let Some(Some((k, _))) = found else {
+        panic!("KeyError: 'popitem(): dictionary is empty'");
+    };
+    let k = k.clone();
+    match d.remove(&k) {
+        Some(v) => (k, v),
+        None => panic!("KeyError: 'popitem(): dictionary is empty'"),
+    }
+}
+
+fn rat_dict_move_to_end<K: std::hash::Hash + Eq + Clone + RatShow, V>(d: &mut RatDict<K, V>, k: K, last: bool) {
+    let v = rat_dict_pop(d, &k);
+    if last {
+        d.insert(k, v);
+        return;
+    }
+    let old = std::mem::replace(d, RatDict::new());
+    d.insert(k, v);
+    d.extend(old);
+}
+
+fn rat_int_bit_length(n: i64) -> i64 {
+    64 - n.unsigned_abs().leading_zeros() as i64
+}
+
+fn rat_int_bit_count(n: i64) -> i64 {
+    n.unsigned_abs().count_ones() as i64
+}
+
+fn rat_float_is_integer(x: f64) -> bool {
+    x.is_finite() && x.fract() == 0.0
+}
+
+fn rat_columns<T>(rows: Vec<Vec<T>>) -> Vec<Vec<T>> {
+    let count = rows.iter().map(|r| r.len()).min().unwrap_or(0);
+    let mut out: Vec<Vec<T>> = (0..count).map(|_| Vec::with_capacity(rows.len())).collect();
+    for row in rows {
+        for (column, x) in out.iter_mut().zip(row) {
+            column.push(x);
+        }
+    }
+    out
+}
+
+/// Borrows `x` for a function that is gone before `x` can change.
+unsafe fn rat_borrowed<'a, T>(x: &T) -> &'a T {
+    unsafe { &*(x as *const T) }
+}
+
+/// `hash(x)`. It is the same in every run.
+fn rat_hash_value<T: std::hash::Hash>(x: &T) -> i64 {
+    let mut h = RatHasher(7);
+    x.hash(&mut h);
+    std::hash::Hasher::finish(&h) as i64
+}
+
+fn rat_hash_float(x: f64) -> i64 {
+    if x == x.trunc() && x.abs() < 9e18 { rat_hash_value(&(x as i64)) } else { rat_hash_value(&x.to_bits()) }
+}
+
+fn rat_hash_all(parts: &[i64]) -> i64 {
+    rat_hash_value(&parts)
+}
+
+/// Reads a format spec that wasn't known before. `ty` is the name of the type of the value.
+fn rat_format_spec(spec: &str, ty: &str) -> Result<RatFormat, RatPayload> {
+    let fail = |msg: String| Err(rat_payload("ValueError", msg));
+    let is_align = |c: &char| matches!(c, '<' | '>' | '^' | '=');
+    let all: Vec<char> = spec.chars().collect();
+    let mut i = 0;
+    let (mut fill, mut align) = (None, None);
+    if all.get(1).is_some_and(is_align) {
+        (fill, align) = (Some(all[0]), Some(all[1]));
+        i = 2;
+    } else if all.first().is_some_and(is_align) {
+        align = Some(all[0]);
+        i = 1;
+    }
+    let mut next = |wanted: &[char]| {
+        let found = all.get(i).copied().filter(|c| wanted.contains(c));
+        i += found.is_some() as usize;
+        found
+    };
+    let digits: Vec<char> = ('0'..='9').collect();
+    let sign = next(&['+', '-', ' ']);
+    let prefix = next(&['#']).is_some();
+    let is_text = ty == "str";
+    if next(&['0']).is_some() {
+        fill = fill.or(Some('0'));
+        align = align.or(if is_text { None } else { Some('=') });
+    }
+    let mut number = |next: &mut dyn FnMut(&[char]) -> Option<char>| {
+        let mut n = None;
+        while let Some(d) = next(&digits) {
+            n = Some(n.unwrap_or(0usize).saturating_mul(10).saturating_add(d as usize - '0' as usize));
+        }
+        n
+    };
+    let width = number(&mut next).unwrap_or(0);
+    let group = next(&[',', '_']);
+    let has_point = next(&['.']).is_some();
+    let precision = if has_point { number(&mut next) } else { None };
+    if has_point && precision.is_none() {
+        return fail("Format specifier missing precision".to_string());
+    }
+    if width.max(precision.unwrap_or(0)) > 100_000_000 {
+        return fail("Too many decimal digits in format string".to_string());
+    }
+    let kind = all.get(i).copied();
+    if all.len() > i + 1 {
+        return fail(format!("Invalid format specifier '{}' for object of type '{}'", spec, ty));
+    }
+    let kinds = match ty {
+        "str" => "s",
+        "int" => "dboxXcneEfFgG%",
+        _ => "neEfFgG%",
+    };
+    if let Some(k) = kind.filter(|k| !kinds.contains(*k)) {
+        return fail(format!("Unknown format code '{}' for object of type '{}'", k, ty));
+    }
+    if is_text {
+        if sign.is_some() {
+            return fail("Sign not allowed in string format specifier".to_string());
+        }
+        if prefix {
+            return fail("Alternate form (#) not allowed in string format specifier".to_string());
+        }
+        if align == Some('=') {
+            return fail("'=' alignment not allowed in string format specifier".to_string());
+        }
+        if let Some(g) = group {
+            return fail(format!("Cannot specify '{}' with 's'.", g));
+        }
+    }
+    let is_whole = ty == "int" && matches!(kind, None | Some('d' | 'b' | 'o' | 'x' | 'X' | 'c' | 'n'));
+    if is_whole && precision.is_some() {
+        return fail("Precision not allowed in integer format specifier".to_string());
+    }
+    if let (Some(g), Some(k)) = (group, kind) {
+        if k == 'n' || k == 'c' || g == ',' && matches!(k, 'b' | 'o' | 'x' | 'X') {
+            return fail(format!("Cannot specify '{}' with '{}'.", g, k));
+        }
+    }
+    if kind == Some('c') && sign.is_some() {
+        return fail("Sign not allowed with integer format specifier 'c'".to_string());
+    }
+    Ok(RatFormat {
+        fill: fill.unwrap_or(' '),
+        align: align.unwrap_or(if is_text { '<' } else { '>' }),
+        sign: sign.unwrap_or('-'),
+        prefix,
+        width,
+        group,
+        precision,
+        kind: kind.unwrap_or(' '),
+    })
+}
+
+fn rat_format_any_int_or(n: i64, spec: String) -> Result<String, RatPayload> {
+    if spec.is_empty() {
+        return Ok(n.to_string());
+    }
+    let f = rat_format_spec(&spec, "int")?;
+    Ok(if matches!(f.kind, 'e' | 'E' | 'f' | 'F' | 'g' | 'G' | '%') { rat_format_float(n as f64, &f) } else { rat_format_int(n, &f) })
+}
+
+fn rat_format_any_float_or(x: f64, spec: String) -> Result<String, RatPayload> {
+    if spec.is_empty() {
+        return Ok(x.rat_repr());
+    }
+    rat_format_spec(&spec, "float").map(|f| rat_format_float(x, &f))
+}
+
+fn rat_format_any_text_or(s: String, spec: String) -> Result<String, RatPayload> {
+    if spec.is_empty() {
+        return Ok(s);
+    }
+    rat_format_spec(&spec, "str").map(|f| rat_format_text(s, &f))
+}
+
+fn rat_format_any_int(n: i64, spec: String) -> String {
+    rat_ok(rat_format_any_int_or(n, spec))
+}
+
+fn rat_format_any_float(x: f64, spec: String) -> String {
+    rat_ok(rat_format_any_float_or(x, spec))
+}
+
+fn rat_format_any_text(s: String, spec: String) -> String {
+    rat_ok(rat_format_any_text_or(s, spec))
 }

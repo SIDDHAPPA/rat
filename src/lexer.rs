@@ -407,6 +407,16 @@ impl<'a> Lexer<'a> {
                     let tok = self.lex_fstring()?;
                     tokens.push(tok);
                 }
+                b'b' | b'B' if matches!(self.peek_at(1), Some(b'\'' | b'"')) => {
+                    let span = Span::new(self.pos, self.pos + 1, self.line, self.col);
+                    return Err(Diagnostic::new("Rat has no `bytes` type yet", span)
+                        .with_help("use a `str`, or a `list[int]` for the numbers"));
+                }
+                b'r' | b'R' | b'f' | b'F' if self.starts_raw_string() => {
+                    let is_format = [self.peek(), self.peek_at(1)].iter().any(|c| matches!(c, Some(b'f' | b'F')));
+                    let tok = if is_format { self.lex_fstring()? } else { self.lex_string()? };
+                    tokens.push(tok);
+                }
                 b'\'' | b'"' => {
                     let tok = self.lex_string()?;
                     tokens.push(tok);
@@ -624,6 +634,31 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    /// Is this `r"..."`, `rf"..."` or `fr"..."`?
+    fn starts_raw_string(&self) -> bool {
+        let at = |i: usize| self.peek_at(i).map_or(0, |c| c.to_ascii_lowercase());
+        let is_quote = |i: usize| matches!(at(i), b'\'' | b'"');
+        at(0) == b'r' && is_quote(1) || matches!((at(0), at(1)), (b'r', b'f') | (b'f', b'r')) && is_quote(2)
+    }
+
+    /// Goes over the letters before a string. Gives whether it is a raw one, and its quote.
+    fn string_start(&mut self) -> (bool, u8) {
+        let mut is_raw = false;
+        loop {
+            match self.advance_char() {
+                Some('r' | 'R') => is_raw = true,
+                Some(quote @ ('"' | '\'')) => return (is_raw, quote as u8),
+                _ => {}
+            }
+        }
+    }
+
+    /// A backslash in a raw string stays, also with the quote after it.
+    fn lex_raw_escape(&mut self, out: &mut String) {
+        out.push('\\');
+        out.extend(self.advance_char());
+    }
+
     fn lex_escape(&mut self, out: &mut String, err_span: Span) -> Result<(), Diagnostic> {
         let Some(ch) = self.advance_char() else {
             return Err(Diagnostic::new("unterminated escape sequence", err_span));
@@ -635,7 +670,20 @@ impl<'a> Lexer<'a> {
             '\\' => out.push('\\'),
             '\'' => out.push('\''),
             '"' => out.push('"'),
-            '0' => out.push('\0'),
+            'a' => out.push('\x07'),
+            'b' => out.push('\x08'),
+            'f' => out.push('\x0c'),
+            'v' => out.push('\x0b'),
+            '0'..='7' => {
+                let mut code = ch as u32 - '0' as u32;
+                for _ in 0..2 {
+                    if let Some(d) = self.peek().and_then(|b| (b as char).to_digit(8)) {
+                        self.advance_char();
+                        code = code * 8 + d;
+                    }
+                }
+                out.extend(char::from_u32(code));
+            }
             'x' | 'u' | 'U' => {
                 let digits = match ch {
                     'x' => 2,
@@ -676,7 +724,7 @@ impl<'a> Lexer<'a> {
         let s_abs = self.abs_pos();
         let s_line = self.line;
         let s_col = self.col;
-        let quote = self.advance_char().unwrap() as u8;
+        let (is_raw, quote) = self.string_start();
         let triple = self.peek() == Some(quote) && self.peek_at(1) == Some(quote);
         if triple {
             self.advance_char();
@@ -694,7 +742,10 @@ impl<'a> Lexer<'a> {
             if b == b'\\' {
                 let esc_span = Span::new(self.abs_pos(), self.abs_pos() + 1, self.line, self.col);
                 self.advance_char();
-                self.lex_escape(&mut out, esc_span)?;
+                match is_raw {
+                    true => self.lex_raw_escape(&mut out),
+                    false => self.lex_escape(&mut out, esc_span)?,
+                }
             } else if b == quote {
                 if triple {
                     if self.peek_at(1) == Some(quote) && self.peek_at(2) == Some(quote) {
@@ -728,8 +779,7 @@ impl<'a> Lexer<'a> {
         let s_abs = self.abs_pos();
         let s_line = self.line;
         let s_col = self.col;
-        self.advance_char(); // 'f' or 'F'
-        let quote = self.advance_char().unwrap() as u8;
+        let (is_raw, quote) = self.string_start();
         let triple = self.peek() == Some(quote) && self.peek_at(1) == Some(quote);
         if triple {
             self.advance_char();
@@ -749,7 +799,11 @@ impl<'a> Lexer<'a> {
             if b == b'\\' {
                 let esc_span = Span::new(self.abs_pos(), self.abs_pos() + 1, self.line, self.col);
                 self.advance_char();
-                self.lex_escape(&mut text, esc_span)?;
+                match is_raw {
+                    true if matches!(self.peek(), Some(b'{' | b'}')) => text.push('\\'),
+                    true => self.lex_raw_escape(&mut text),
+                    false => self.lex_escape(&mut text, esc_span)?,
+                }
             } else if b == b'{' {
                 if self.peek_at(1) == Some(b'{') {
                     self.advance_char();

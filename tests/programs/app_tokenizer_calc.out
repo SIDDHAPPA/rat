@@ -1,0 +1,6 @@
+1 + 2 * 3 = 7.0
+(1+2)*3 = 9.0
+-4 / (2 - 2) zero division by zero
+2 * $ SyntaxError bad char '$' at 4
+* 3 ValueError unexpected Token(Kind.OP, '*')
+10 / 4 - 1.5 = 1.0

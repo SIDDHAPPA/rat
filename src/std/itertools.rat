@@ -1,0 +1,158 @@
+def count(start: int = 0, step: int = 1) -> Iterator[int]:
+    while True:
+        yield start
+        start += step
+
+
+def chain[T](*iterables: list[T]) -> Iterator[T]:
+    for xs in iterables:
+        for x in xs:
+            yield x
+
+
+def chain_from_iterable[T](iterable: list[list[T]]) -> Iterator[T]:
+    for xs in iterable:
+        for x in xs:
+            yield x
+
+
+def cycle[T](iterable: list[T]) -> Iterator[T]:
+    while len(iterable) > 0:
+        for x in iterable:
+            yield x
+
+
+def repeat_forever[T](object: T) -> Iterator[T]:
+    while True:
+        yield object
+
+
+def repeat[T](object: T, times: int) -> Iterator[T]:
+    for _ in range(times):
+        yield object
+
+
+def islice_to[T](iterable: Iterator[T], stop: int) -> Iterator[T]:
+    if stop <= 0:
+        return
+    n = 0
+    for x in iterable:
+        yield x
+        n += 1
+        if n >= stop:
+            return
+
+
+def islice[T](iterable: Iterator[T], start: int, stop: int | None, step: int = 1) -> Iterator[T]:
+    i = 0
+    wanted = start
+    if stop is not None and stop <= start:
+        return
+    for x in iterable:
+        if i == wanted:
+            yield x
+            wanted += step
+        i += 1
+        if stop is not None and (i >= stop or wanted >= stop):
+            return
+
+
+def takewhile[T](predicate: Callable[[T], bool], iterable: Iterator[T]) -> Iterator[T]:
+    for x in iterable:
+        if not predicate(x):
+            return
+        yield x
+
+
+def dropwhile[T](predicate: Callable[[T], bool], iterable: Iterator[T]) -> Iterator[T]:
+    dropping = True
+    for x in iterable:
+        if dropping and predicate(x):
+            continue
+        dropping = False
+        yield x
+
+
+def filterfalse[T](predicate: Callable[[T], bool], iterable: Iterator[T]) -> Iterator[T]:
+    for x in iterable:
+        if not predicate(x):
+            yield x
+
+
+def compress[T](data: list[T], selectors: list[bool]) -> Iterator[T]:
+    for x, use in zip(data, selectors):
+        if use:
+            yield x
+
+
+def pairwise[T](iterable: list[T]) -> Iterator[tuple[T, T]]:
+    for i in range(len(iterable) - 1):
+        yield (iterable[i], iterable[i + 1])
+
+
+def accumulate(iterable: list[int]) -> Iterator[int]:
+    total = 0
+    for x in iterable:
+        total += x
+        yield total
+
+
+def accumulate_with[T](iterable: list[T], func: Callable[[T, T], T]) -> Iterator[T]:
+    last: T | None = None
+    for x in iterable:
+        new = x if last is None else func(last, x)
+        last = new
+        yield new
+
+
+def product2[A, B](a: list[A], b: list[B]) -> Iterator[tuple[A, B]]:
+    for x in a:
+        for y in b:
+            yield (x, y)
+
+
+def product3[A, B, C](a: list[A], b: list[B], c: list[C]) -> Iterator[tuple[A, B, C]]:
+    for x in a:
+        for y in b:
+            for z in c:
+                yield (x, y, z)
+
+
+def combinations2[T](iterable: list[T]) -> Iterator[tuple[T, T]]:
+    n = len(iterable)
+    for i in range(n):
+        for j in range(i + 1, n):
+            yield (iterable[i], iterable[j])
+
+
+def combinations3[T](iterable: list[T]) -> Iterator[tuple[T, T, T]]:
+    n = len(iterable)
+    for i in range(n):
+        for j in range(i + 1, n):
+            for k in range(j + 1, n):
+                yield (iterable[i], iterable[j], iterable[k])
+
+
+def combinations_with_replacement2[T](iterable: list[T]) -> Iterator[tuple[T, T]]:
+    n = len(iterable)
+    for i in range(n):
+        for j in range(i, n):
+            yield (iterable[i], iterable[j])
+
+
+def permutations2[T](iterable: list[T]) -> Iterator[tuple[T, T]]:
+    n = len(iterable)
+    for i in range(n):
+        for j in range(n):
+            if i != j:
+                yield (iterable[i], iterable[j])
+
+
+def permutations3[T](iterable: list[T]) -> Iterator[tuple[T, T, T]]:
+    n = len(iterable)
+    for i in range(n):
+        for j in range(n):
+            if i != j:
+                for k in range(n):
+                    if k != i and k != j:
+                        yield (iterable[i], iterable[j], iterable[k])

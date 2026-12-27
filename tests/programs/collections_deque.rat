@@ -1,0 +1,33 @@
+# Deque: the output is the same as in Python.
+from collections import deque
+import collections
+q = deque([1, 2, 3])
+q.append(4)
+q.appendleft(0)
+print(q, len(q), q[0], q[-1], q[2], 3 in q, 9 in q)
+print(q.popleft(), q.pop(), q)
+while q:
+    x = q.popleft()
+    print(x)
+    if x == 1:
+        q.append(7)
+try:
+    q.pop()
+except IndexError as e:
+    print(e)
+h: deque[int] = deque(maxlen=2)
+for i in range(5):
+    h.append(i)
+print(h, list(h), sum(h), [x * 2 for x in h], sorted(h, reverse=True))
+r = collections.deque(range(5))
+r.rotate(2)
+print(r)
+r.rotate(-1)
+r[1] = 9
+r[0] += 5
+r.extend([1, 2])
+r.extendleft([8])
+print(r, r.count(9), r.index(9), r == deque([1]))
+for i, v in enumerate(r):
+    if i < 2:
+        print(i, v)

@@ -1,0 +1,11 @@
+# Lru cache fib memo: the output is the same as in Python.
+from functools import lru_cache, reduce, partial
+import operator
+@lru_cache(maxsize=None)
+def fib(n: int) -> int:
+    return n if n < 2 else fib(n - 1) + fib(n - 2)
+print(fib(80), reduce(operator.mul, range(1, 11)), reduce(lambda a, b: a + b, ["a", "b"], ""))
+def power(base: int, exp: int) -> int:
+    return base ** exp
+sq = partial(power, exp=2)
+print(sq(7), list(map(sq, [1, 2, 3])))

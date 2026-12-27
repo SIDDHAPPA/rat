@@ -1,0 +1,33 @@
+# Matrix life: the output is the same as in Python.
+class Matrix:
+    def __init__(self, rows: list[list[float]]) -> None:
+        self.rows = rows
+    @staticmethod
+    def identity(n: int) -> "Matrix":
+        return Matrix([[1.0 if i == j else 0.0 for j in range(n)] for i in range(n)])
+    @property
+    def shape(self) -> tuple[int, int]:
+        return len(self.rows), len(self.rows[0])
+    def __matmul__(self, o: "Matrix") -> "Matrix":
+        return Matrix([[sum(a * b for a, b in zip(r, c)) for c in zip(*o.rows)] for r in self.rows])
+    def __eq__(self, o: object) -> bool:
+        return isinstance(o, Matrix) and self.rows == o.rows
+    def __getitem__(self, at: tuple[int, int]) -> float:
+        return self.rows[at[0]][at[1]]
+    def __str__(self) -> str:
+        return "\n".join(" ".join(f"{x:g}" for x in r) for r in self.rows)
+m = Matrix([[1.0, 2.0], [3.0, 4.0]])
+print(m @ m, m.shape, m[1, 0], m @ Matrix.identity(2) == m)
+def step(live: set[tuple[int, int]]) -> set[tuple[int, int]]:
+    counts: dict[tuple[int, int], int] = {}
+    for x, y in live:
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                if dx or dy:
+                    k = (x + dx, y + dy)
+                    counts[k] = counts.get(k, 0) + 1
+    return {k for k, n in counts.items() if n == 3 or (n == 2 and k in live)}
+live = {(1, 0), (2, 1), (0, 2), (1, 2), (2, 2)}
+for _ in range(4):
+    live = step(live)
+print(sorted(live))

@@ -1,0 +1,17 @@
+# Text stats: the output is the same as in Python.
+import re
+from collections import Counter
+text = """The quick brown fox jumps over the lazy dog.
+The dog sleeps. A fox runs!
+"""
+words = [w.strip(".,!").lower() for w in text.split()]
+c = Counter(words)
+print(c.most_common(3))
+longest = max(words, key=len)
+print(longest, len(set(words)))
+lines = text.strip().splitlines()
+for n, line in enumerate(lines, start=1):
+    print(f"{n:02d}: {line.title()}")
+print({w: len(w) for w in sorted(set(words)) if len(w) > 4})
+vowels = sum(ch in "aeiou" for ch in text.lower())
+print(vowels, text.count("fox"), text.find("dog"), text.replace("fox", "cat").split("\n")[1])

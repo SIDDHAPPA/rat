@@ -288,7 +288,7 @@ impl<'a> Checker<'a> {
                         "can't tell what type of items `{}` holds; write `{}: list[int] = []`",
                         name, name
                     ),
-                    Type::Dict(_, _) | Type::HashDict(_, _) => format!(
+                    Type::Dict(_, _) => format!(
                         "can't tell what types `{}` holds; write `{}: dict[str, int] = {{}}`",
                         name, name
                     ),

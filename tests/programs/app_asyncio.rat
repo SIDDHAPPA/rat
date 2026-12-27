@@ -1,0 +1,9 @@
+# Asyncio: the output is the same as in Python.
+import asyncio
+async def f(x: int) -> int:
+    await asyncio.sleep(0.01)
+    return x * 2
+async def main() -> None:
+    r = await asyncio.gather(f(1), f(2))
+    print(r[0], r[1], await f(5))
+asyncio.run(main())

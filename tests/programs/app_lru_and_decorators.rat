@@ -1,0 +1,24 @@
+# Lru and decorators: the output is the same as in Python.
+from functools import lru_cache, wraps
+from collections import OrderedDict
+class LRU:
+    def __init__(self, cap: int) -> None:
+        self.cap = cap
+        self.d: OrderedDict[int, str] = OrderedDict()
+    def get(self, k: int) -> str:
+        if k not in self.d:
+            return "miss"
+        self.d.move_to_end(k)
+        return self.d[k]
+    def put(self, k: int, v: str) -> None:
+        self.d[k] = v
+        self.d.move_to_end(k)
+        if len(self.d) > self.cap:
+            self.d.popitem(last=False)
+c = LRU(2)
+c.put(1, "a"); c.put(2, "b")
+print(c.get(1)); c.put(3, "c"); print(c.get(2), list(c.d))
+@lru_cache(maxsize=None)
+def fib(n: int) -> int:
+    return n if n < 2 else fib(n - 1) + fib(n - 2)
+print(fib(80))

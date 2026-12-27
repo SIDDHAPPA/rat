@@ -1,0 +1,54 @@
+# Todo cli: the output is the same as in Python.
+import sys
+import json
+import os
+from dataclasses import dataclass, asdict, field
+from typing import Optional
+@dataclass
+class Task:
+    id: int
+    title: str
+    done: bool = False
+    tags: list[str] = field(default_factory=list)
+class Store:
+    def __init__(self, path: str) -> None:
+        self.path = path
+        self.tasks: list[Task] = []
+        self.load()
+    def load(self) -> None:
+        if not os.path.exists(self.path):
+            return
+        with open(self.path) as f:
+            for line in f:
+                parts = line.rstrip("\n").split("\t")
+                self.tasks.append(Task(int(parts[0]), parts[1], parts[2] == "1", parts[3].split(",") if parts[3] else []))
+    def save(self) -> None:
+        with open(self.path, "w") as f:
+            for t in self.tasks:
+                f.write(f"{t.id}\t{t.title}\t{int(t.done)}\t{','.join(t.tags)}\n")
+    def add(self, title: str, *tags: str) -> Task:
+        t = Task(max((t.id for t in self.tasks), default=0) + 1, title, tags=list(tags))
+        self.tasks.append(t)
+        return t
+    def find(self, id: int) -> Optional[Task]:
+        return next((t for t in self.tasks if t.id == id), None)
+    def finish(self, id: int) -> bool:
+        t = self.find(id)
+        if t is None:
+            return False
+        for u in self.tasks:
+            if u.id == id:
+                u.done = True
+        return True
+if os.path.exists("tmp_todo.tsv"):
+    os.remove("tmp_todo.tsv")
+s = Store("tmp_todo.tsv")
+s.add("milk", "shop", "food")
+s.add("code")
+print(s.finish(2), s.finish(9))
+s.save()
+s2 = Store("tmp_todo.tsv")
+for t in s2.tasks:
+    print(f"[{'x' if t.done else ' '}] {t.id:>3} {t.title:<10} {' '.join('#' + g for g in t.tags)}")
+print(json.dumps([asdict(t) for t in s2.tasks]))
+os.remove("tmp_todo.tsv")

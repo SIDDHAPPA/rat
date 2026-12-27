@@ -1,0 +1,20 @@
+# No super call: the output is the same as in Python.
+class A(Exception):
+    def __init__(self, a: int, b: str) -> None:
+        self.a = a
+        self.b = b
+class B(Exception):
+    def __init__(self, a: int) -> None:
+        self.a = a
+class C(A):
+    def __init__(self) -> None:
+        super().__init__(1, "z")
+for k in range(3):
+    try:
+        if k == 0: raise A(1, "x")
+        if k == 1: raise B(7)
+        raise C()
+    except A as e:
+        print("A", e.a, e.b, str(e), repr(e))
+    except B as e:
+        print("B", e.a, str(e), repr(e))

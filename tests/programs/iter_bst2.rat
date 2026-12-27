@@ -1,0 +1,48 @@
+# Bst2: the output is the same as in Python.
+from typing import Optional
+class Node:
+    def __init__(self, key: int):
+        self.key = key
+        self.left: Optional["Node"] = None
+        self.right: Optional["Node"] = None
+class BST:
+    def __init__(self):
+        self.root: Optional[Node] = None
+    def insert(self, key: int) -> None:
+        self.root = self._insert(self.root, key)
+    def _insert(self, node: Optional[Node], key: int) -> Node:
+        if node is None:
+            return Node(key)
+        if key < node.key:
+            node.left = self._insert(node.left, key)
+        else:
+            node.right = self._insert(node.right, key)
+        return node
+    def insert2(self, key: int) -> None:
+        if self.root is None:
+            self.root = Node(key)
+        else:
+            self._add(self.root, key)
+    def _add(self, node: Node, key: int) -> None:
+        if key < node.key:
+            if node.left is None:
+                node.left = Node(key)
+            else:
+                self._add(node.left, key)
+        else:
+            if node.right is None:
+                node.right = Node(key)
+            else:
+                self._add(node.right, key)
+    def items(self) -> list[int]:
+        return self._items(self.root)
+    def _items(self, n: Optional[Node]) -> list[int]:
+        if n is None:
+            return []
+        return self._items(n.left) + [n.key] + self._items(n.right)
+t = BST()
+for k in [5, 2, 8, 1]:
+    t.insert(k)
+t.insert2(7)
+t.insert2(0)
+print(t.items())

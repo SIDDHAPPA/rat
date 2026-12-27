@@ -1,2 +1,0 @@
-expected `dict[str, int]`, got `hashdict[str, int]`
-6:12

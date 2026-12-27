@@ -1,0 +1,13 @@
+# Dumps: the output is the same as in Python.
+import json
+from typing import Optional
+print(json.dumps({"a": [1, 2], "b": [3]}), json.dumps([1.5, 2.0, 1e20, 1e-7]), json.dumps("hé\n\"q\" \\ 😀\x7f\x01"), json.dumps(None), json.dumps(True))
+print(json.dumps({"x": 1, "y": 2}, indent=2))
+d: dict[str, int | str | list[int] | None | bool] = {"n": 1, "s": "t", "l": [1, 2], "z": None, "ok": True}
+print(json.dumps(d), json.dumps(d, indent=4, sort_keys=True))
+print(json.dumps({2: "b", 1: "a"}, sort_keys=True), json.dumps({}, indent=2), json.dumps([[], [1]], indent=1), json.dumps((1, "a", None)))
+print(json.dumps("é", ensure_ascii=False), json.dumps([1, 2], separators=(",", ":")), json.dumps({"a": 1}, separators=(",", ":")), json.dumps([1], indent="\t"))
+x: Optional[int] = None
+print(json.dumps({"x": x}), json.dumps([{"name": "A", "age": 3}, {"name": "B", "age": 4}]))
+n: Optional[int] = 2
+print(json.dumps([1], indent=n), json.dumps({True: 1, False: 2}), json.dumps([float("inf"), float("nan")]))

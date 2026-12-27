@@ -1,0 +1,21 @@
+# Special functions: the output is the same as in Python.
+class V:
+    def __init__(self, x: float, y: float) -> None:
+        self.x = x
+        self.y = y
+    def __add__(self, o: "V") -> "V":
+        return V(self.x + o.x, self.y + o.y)
+    def __abs__(self) -> float:
+        return (self.x ** 2 + self.y ** 2) ** 0.5
+    def __int__(self) -> int:
+        return int(self.x)
+    def __float__(self) -> float:
+        return self.x
+    def __round__(self, n: int = 0) -> "V":
+        return V(round(self.x, n), round(self.y, n))
+    def __format__(self, spec: str) -> str:
+        return f"<{self.x:{spec or '.1f'}},{self.y:.2f}>"
+    def __repr__(self) -> str:
+        return f"V({self.x}, {self.y})"
+v = V(3.0, 4.0)
+print(abs(v), int(v), float(v), round(V(1.234, 5.678), 1), f"{v:.3f} {v} {1.5:.2f}", sum([v, v], V(0.0, 0.0)), abs(-3))

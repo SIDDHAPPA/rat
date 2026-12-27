@@ -12,6 +12,12 @@ const BUILTIN_TYPE_NAMES: &[&str] = &[
 
 pub fn desugar_inheritance(program: &mut Program) -> Result<(), Vec<Diagnostic>> {
     crate::scope::resolve_names(program)?;
+    crate::fields::add(program)?;
+    crate::iterators::choose_types(program);
+    crate::iterators::add_columns(program);
+    crate::iterators::add_rest(program);
+    crate::enums::add_functions(program)?;
+    crate::exceptions::desugar(program)?;
     let mut diags = Vec::new();
     let mut next_id = program.next_id;
 
@@ -31,6 +37,7 @@ pub fn desugar_inheritance(program: &mut Program) -> Result<(), Vec<Diagnostic>>
     let mut exc_names: HashSet<String> = BUILTIN_EXCEPTIONS
         .iter()
         .map(|s| s.to_string())
+        .filter(|s| !program.items.iter().any(|i| matches!(i, TopItem::Class(c) if c.name == *s)))
         .collect();
     let mut user_excs: HashSet<String> = HashSet::new();
     loop {

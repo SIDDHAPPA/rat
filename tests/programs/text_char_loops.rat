@@ -1,0 +1,58 @@
+def f(s: str) -> list[str]:
+    out: list[str] = []
+    ch = "first"
+    out.append(ch)
+    for ch in s:
+        out.append(ch)
+    last = ""
+    c = "?"
+    for c in s:
+        last = c
+        if c == "b":
+            break
+    out.append(last)
+    out.append(c)
+    for i, c in enumerate(s):
+        c += "!"
+        out.append(c)
+    return out
+print(f("abc"))
+
+
+def g(s: str) -> str:
+    ch = "none"
+    for ch in s:
+        pass
+    return ch
+print(g(""), g("xyz"))
+
+
+def h(s: str) -> dict[str, list[int]]:
+    d: dict[str, list[int]] = {}
+    for i, ch in enumerate(s):
+        d.setdefault(ch, []).append(i)
+    return d
+print(h("abca"), {c: i for i, c in enumerate("xy")}, {c for c in "aa"}, [a + b for a in "ab" for b in "cd"])
+for a in "ab":
+    for b in a + "z":
+        print(a, b, end=";")
+
+
+def k(s: str) -> str:
+    ch = ""
+    try:
+        for ch in s:
+            if ch == "x":
+                raise ValueError(ch)
+    except ValueError as e:
+        return f"{e}{ch}"
+    return ch
+print(k("axb"), k("ab"), sorted(c for c in "cab"), "".join(c.upper() for c in "abc"))
+st: list[str] = []
+c = ""
+for c in "([)]":
+    if c in "([":
+        st.append(c)
+    elif st and st[-1] + c in ("()", "[]"):
+        st.pop()
+print(st, c)

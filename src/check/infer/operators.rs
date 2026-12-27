@@ -355,6 +355,13 @@ impl<'a> Checker<'a> {
                 .into_iter()
                 .find(|(_, t)| matches!(t, Type::Var(_)))
             {
+                if matches!(&e.kind, ExprKind::Name(n) if n.starts_with(crate::library_calls::ARG)) {
+                    self.diags.push(
+                        Diagnostic::new("can't tell what types this function gets", e.span)
+                            .with_help("write the type of the variable that holds it, such as `dict[str, Callable[[int, int], int]]`"),
+                    );
+                    return Type::Unknown;
+                }
                 let what = match &e.kind {
                     ExprKind::Name(n) => format!("`{}`", n),
                     _ => "this value".to_string(),
@@ -519,8 +526,8 @@ impl<'a> Checker<'a> {
                 }
             },
             BinOp::BitOr
-                if matches!(rl, Type::Dict(..) | Type::HashDict(..))
-                    && matches!(rr, Type::Dict(..) | Type::HashDict(..)) =>
+                if matches!(rl, Type::Dict(..))
+                    && matches!(rr, Type::Dict(..)) =>
             {
                 for (e, t) in [(left, &rl), (right, &rr)] {
                     self.known_types.insert(e.id, t.clone());
@@ -533,6 +540,11 @@ impl<'a> Checker<'a> {
                 }
                 self.typed.operator_calls.insert(id, call);
                 ty
+            }
+            BinOp::MatMul => {
+                let text = format!("can't use `@` with `{}` and `{}`", rl.display(), rr.display());
+                self.diags.push(Diagnostic::new(text, span).with_help("a class can define `__matmul__`"));
+                Type::Unknown
             }
             BinOp::BitOr | BinOp::BitXor | BinOp::BitAnd | BinOp::Shl | BinOp::Shr => {
                 if rl == Type::Int && rr == Type::Int {

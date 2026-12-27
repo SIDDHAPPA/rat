@@ -1,0 +1,15 @@
+# Tuple of classes: the output is the same as in Python.
+class Base(Exception):
+    def __init__(self, n: int) -> None:
+        super().__init__(n)
+        self.n = n
+class X(Base):
+    pass
+class Y(Base):
+    def extra(self) -> int:
+        return self.n * 2
+for i in range(2):
+    try:
+        raise X(1) if i == 0 else Y(2)
+    except (X, Y) as e:
+        print(e.n, e, repr(e))

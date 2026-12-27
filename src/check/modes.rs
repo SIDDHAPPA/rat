@@ -538,6 +538,9 @@ fn visit_stmt(
             }
             if let Some((n, _, _)) = var {
                 rebound.insert(n.clone());
+                if typed.with_self.contains(&ctx_expr.id) {
+                    mutated.insert(n.clone());
+                }
             }
             for s in body {
                 visit_stmt(s, sigs, typed, rebound, mutated);
@@ -834,7 +837,7 @@ fn visit_expr(
                             visit_expr(recv, sigs, typed, rebound, mutated);
                             let recv_ty = typed.node_types.get(&recv.id);
                             let is_list = matches!(recv_ty, Some(Type::List(_)));
-                            let is_dict = matches!(recv_ty, Some(Type::Dict(_, _) | Type::HashDict(_, _)));
+                            let is_dict = matches!(recv_ty, Some(Type::Dict(_, _)));
                             if is_mutating_builtin_method(is_list, is_dict, method) {
                                 if let Some(r) = typed.place_root(recv) {
                                     mutated.insert(r.to_string());

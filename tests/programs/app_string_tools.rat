@@ -1,0 +1,21 @@
+# String tools: the output is the same as in Python.
+def caesar(s: str, k: int) -> str:
+    out = []
+    for ch in s:
+        if ch.isalpha():
+            base = ord("A") if ch.isupper() else ord("a")
+            out.append(chr((ord(ch) - base + k) % 26 + base))
+        else:
+            out.append(ch)
+    return "".join(out)
+enc = caesar("Hello, World!", 3)
+print(enc, caesar(enc, -3))
+def is_pal(s: str) -> bool:
+    t = "".join(c for c in s.lower() if c.isalnum())
+    return t == t[::-1]
+print(is_pal("A man, a plan, a canal: Panama"), is_pal("no"))
+print("a-b-c".partition("-"), "x=1=2".rpartition("="), "abc".center(9, "*"), "7".zfill(3), "aXbX".rstrip("X"))
+print("%s has %d items (%.1f%%)" % ("cart", 3, 45.678))
+print("Tab\tsep", "a,b,,c".split(","), "hello world".capitalize(), "Hi".swapcase(), "ab" * 3)
+print("{:>8}|{:<6}|{:^7}|{:,}|{:08.3f}|{:x}".format("r", "l", "c", 1234567, 3.14159, 255))
+print("abc".startswith(("a", "b")), "k: v".split(": ", 1), "l1\nl2".splitlines(), ",".join(map(str, [1, 2])))

@@ -1,0 +1,6 @@
+[('the', 3), ('fox', 2), ('dog', 2)]
+sleeps 11
+01: The Quick Brown Fox Jumps Over The Lazy Dog.
+02: The Dog Sleeps. A Fox Runs!
+{'brown': 5, 'jumps': 5, 'quick': 5, 'sleeps': 6}
+18 2 40 The dog sleeps. A cat runs!

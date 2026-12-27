@@ -1,0 +1,16 @@
+# Dijkstra: the output is the same as in Python.
+import heapq
+def dijkstra(g: dict[str, list[tuple[str, int]]], start: str) -> dict[str, int]:
+    dist = {start: 0}
+    pq = [(0, start)]
+    while pq:
+        d, u = heapq.heappop(pq)
+        if d > dist.get(u, 10**9):
+            continue
+        for v, w in g[u]:
+            nd = d + w
+            if nd < dist.get(v, 10**9):
+                dist[v] = nd
+                heapq.heappush(pq, (nd, v))
+    return dist
+print(dijkstra({"a": [("b", 1), ("c", 4)], "b": [("c", 2)], "c": []}, "a"))

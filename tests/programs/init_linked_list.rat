@@ -1,0 +1,25 @@
+# Linked list: the output is the same as in Python.
+class Node:
+    def __init__(self, val: int) -> None:
+        self.val = val
+        self.next: "Node | None" = None
+class LL:
+    def __init__(self) -> None:
+        self.head = None
+        self.size = 0
+    def push(self, v: int) -> None:
+        n = Node(v)
+        n.next = self.head
+        self.head = n
+        self.size += 1
+    def show(self) -> list[int]:
+        out = []
+        cur = self.head
+        while cur is not None:
+            out.append(cur.val)
+            cur = cur.next
+        return out
+l = LL()
+for i in range(4):
+    l.push(i)
+print(l.show(), l.size)

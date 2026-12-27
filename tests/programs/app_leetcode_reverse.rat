@@ -1,0 +1,43 @@
+# Leetcode reverse: the output is the same as in Python.
+from typing import Optional, List
+class ListNode:
+    def __init__(self, val: int = 0, next: Optional["ListNode"] = None):
+        self.val = val
+        self.next = next
+def rev(head: Optional[ListNode]) -> Optional[ListNode]:
+    prev, cur = None, head
+    while cur:
+        cur.next, prev, cur = prev, cur, cur.next
+    return prev
+def rev2(head: Optional[ListNode]) -> Optional[ListNode]:
+    prev = None
+    while head:
+        nxt = head.next
+        head.next = prev
+        prev = head
+        head = nxt
+    return prev
+def show(h: Optional[ListNode]) -> List[int]:
+    out = []
+    while h:
+        out.append(h.val)
+        h = h.next
+    return out
+h = None
+for i in range(4):
+    h = ListNode(i, h)
+h = rev(h)
+print(show(h))
+h = rev2(h)
+print(show(h))
+def merge(a: Optional[ListNode], b: Optional[ListNode]) -> Optional[ListNode]:
+    if not a:
+        return b
+    if not b:
+        return a
+    if a.val < b.val:
+        a.next = merge(a.next, b)
+        return a
+    b.next = merge(a, b.next)
+    return b
+print(show(merge(ListNode(1, ListNode(4)), ListNode(2, ListNode(3)))))

@@ -1,0 +1,15 @@
+# Search: the output is the same as in Python.
+s = "banana héé banana"
+print(s.find("an", 2), s.find("an", 2, 4), s.rfind("an"), s.rfind("an", 0, 4), s.index("na"), s.rindex("na"), s.count("an", 3), s.count("a", 1, 4), s.find("banana", -6), s.find("é", 1), s.find("", 40), s.find("", 17))
+print(s.startswith(("x", "ban")), s.endswith(("x", "y")), s.startswith("nan", 2), s.endswith("ban", 0, 3), s.replace("a", "o", 2), s.replace("a", "", 0), s.replace("a", "u", -1))
+try:
+    s.index("zz")
+except ValueError as e:
+    print("err", e)
+try:
+    s.partition("")
+except ValueError as e:
+    print("err", e)
+f = "x.tar.gz"
+if f.endswith((".gz", ".zip")) and not f.startswith(("a", "b")):
+    print("archive")

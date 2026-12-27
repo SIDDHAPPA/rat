@@ -1,0 +1,123 @@
+class Error(Exception):
+    pass
+
+
+def is_open(line: str, delimiter: str, quotechar: str) -> bool:
+    return line.count(quotechar) % 2 == 1
+
+
+def fields_of(line: str, delimiter: str, quotechar: str) -> list[str]:
+    if quotechar not in line:
+        return line.split(delimiter) if line else []
+    out: list[str] = []
+    part: list[str] = []
+    in_quotes = False
+    is_start = True
+    after_quote = False
+    for c in line:
+        if in_quotes:
+            if c == quotechar:
+                in_quotes = False
+                after_quote = True
+            else:
+                part.append(c)
+        elif c == delimiter:
+            out.append("".join(part))
+            part = []
+            is_start = True
+            after_quote = False
+            continue
+        elif c == quotechar and (is_start or after_quote):
+            if after_quote:
+                part.append(c)
+            in_quotes = True
+            after_quote = False
+        else:
+            part.append(c)
+            after_quote = False
+        is_start = False
+    out.append("".join(part))
+    return out
+
+
+def reader(csvfile: Iterable[str], delimiter: str = ",", quotechar: str = "\"") -> Iterator[list[str]]:
+    rest = ""
+    for text in csvfile:
+        rest += text
+        if is_open(rest, delimiter, quotechar):
+            continue
+        yield fields_of(rest.removesuffix("\n").removesuffix("\r"), delimiter, quotechar)
+        rest = ""
+    if rest:
+        yield fields_of(rest, delimiter, quotechar)
+
+
+class DictReader:
+    fieldnames: list[str]
+    rows: list[dict[str, str]]
+
+    def __init__(self, f: Iterable[str], fieldnames: list[str] = [], delimiter: str = ",", quotechar: str = "\"") -> None:
+        self.fieldnames = fieldnames.copy()
+        self.rows = []
+        for row in reader(f, delimiter, quotechar):
+            if not row:
+                continue
+            if not self.fieldnames:
+                self.fieldnames = row
+                continue
+            if len(row) != len(self.fieldnames):
+                raise Error(f"a row has {len(row)} fields instead of {len(self.fieldnames)}")
+            self.rows.append(dict(zip(self.fieldnames, row)))
+
+    def __iter__(self) -> Iterator[dict[str, str]]:
+        for row in self.rows:
+            yield row
+
+
+def shown(cell: str | int | float | bool | None, delimiter: str, quotechar: str, is_only: bool) -> str:
+    text = "" if cell is None else str(cell)
+    needs = delimiter in text or quotechar in text or "\n" in text or "\r" in text
+    if needs or (is_only and text == ""):
+        return quotechar + text.replace(quotechar, quotechar + quotechar) + quotechar
+    return text
+
+
+class writer:
+    def __init__(self, csvfile: File, delimiter: str = ",", quotechar: str = "\"", lineterminator: str = "\r\n") -> None:
+        self.csvfile = csvfile
+        self.delimiter = delimiter
+        self.quotechar = quotechar
+        self.lineterminator = lineterminator
+
+    def writerow(self, row: list[str | int | float | bool | None]) -> None:
+        cells = [shown(c, self.delimiter, self.quotechar, len(row) == 1) for c in row]
+        self.csvfile.write(self.delimiter.join(cells) + self.lineterminator)
+
+    def writerows(self, rows: list[list[str | int | float | bool | None]]) -> None:
+        for row in rows:
+            self.writerow(row)
+
+
+class DictWriter:
+    def __init__(self, f: File, fieldnames: list[str], delimiter: str = ",", quotechar: str = "\"", lineterminator: str = "\r\n") -> None:
+        self.fieldnames = fieldnames.copy()
+        self.writer = writer(f, delimiter, quotechar, lineterminator)
+
+    def writeheader(self) -> None:
+        names: list[str | int | float | bool | None] = []
+        for n in self.fieldnames:
+            names.append(n)
+        self.writer.writerow(names)
+
+    def writerow(self, rowdict: dict[str, str | int | float | bool | None]) -> None:
+        extra = [k for k in rowdict if k not in self.fieldnames]
+        if extra:
+            raise ValueError("dict contains fields not in fieldnames: " + ", ".join(repr(k) for k in extra))
+        cells: list[str | int | float | bool | None] = []
+        for n in self.fieldnames:
+            cells.append(rowdict[n] if n in rowdict else "")
+        self.writer.writerow(cells)
+
+    def writerows(self, rowdicts: list[dict[str, str | int | float | bool | None]]) -> None:
+        for r in rowdicts:
+            self.writerow(r)

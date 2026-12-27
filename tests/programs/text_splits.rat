@@ -1,0 +1,10 @@
+# Splits: the output is the same as in Python.
+s = "a,b,,c"
+print(s.split(",", 1), s.rsplit(",", 1), s.split(sep=",", maxsplit=2), s.rsplit(","), s.split(",", -1), s.split(",", 0))
+t = "  one two   three four "
+print(t.split(None, 1), t.rsplit(None, 1), t.split(maxsplit=2), t.rsplit(), t.split(None), t.split(None, 0), t.rsplit(None, 0))
+print(s.partition(","), s.rpartition(","), s.partition(";"), s.rpartition(";"))
+k, _, v = "key=val=x".partition("=")
+print(k, v)
+print("a\nb\r\nc\rd\n\ne".splitlines(), "a\nb\n".splitlines(True), "a\n\n".splitlines(keepends=True), "".splitlines())
+print("a\tbc\td".expandtabs(), "a\tb".expandtabs(4), "unhappy".removeprefix("un"), "x.py".removesuffix(".py"), "x".removesuffix("yy"))

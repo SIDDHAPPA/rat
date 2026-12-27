@@ -1,0 +1,14 @@
+# Property and chain: the output is the same as in Python.
+class T:
+    def __init__(self, c: float) -> None:
+        self._c = c
+        self.count = self.rest = 0
+    @property
+    def f(self) -> float:
+        return self._c * 9 / 5 + 32
+    @f.setter
+    def f(self, v: float) -> None:
+        self._c = (v - 32) * 5 / 9
+t = T(100.0)
+t.f = 32
+print(t._c, t.f, t.count, t.rest)

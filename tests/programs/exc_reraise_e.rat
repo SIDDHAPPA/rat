@@ -1,0 +1,11 @@
+# Reraise e: the output is the same as in Python.
+def f() -> None:
+    try:
+        int("q")
+    except ValueError as e:
+        print("log", e)
+        raise e
+try:
+    f()
+except ValueError as e:
+    print("outer", e)

@@ -195,13 +195,8 @@ impl<'a> Scan<'a> {
             StmtKind::Expr(e) | StmtKind::Return(Some(e)) => self.root(e, in_try),
             StmtKind::Raise(e, cause) => {
                 self.raises = true;
-                // The exception itself isn't a call.
                 for e in e.iter().chain(cause) {
-                    if let ExprKind::Call { args, .. } = &e.kind {
-                        for a in args {
-                            self.root(&a.value, in_try);
-                        }
-                    }
+                    self.root(e, in_try);
                 }
             }
             StmtKind::Assert { cond, msg } => {
@@ -227,6 +222,14 @@ impl<'a> Scan<'a> {
             StmtKind::While { cond, body } => {
                 self.root(cond, in_try);
                 self.stmts(body, in_try);
+            }
+            StmtKind::With { ctx_expr, body, .. }
+                if matches!(self.typed.node_types.get(&ctx_expr.id), Some(Type::Class(_) | Type::GenericClass(..))) =>
+            {
+                // `__exit__` can end the exception.
+                self.root(ctx_expr, in_try);
+                self.has_try = true;
+                self.stmts(body, true);
             }
             StmtKind::For { iter: e, body, .. } | StmtKind::With { ctx_expr: e, body, .. } => {
                 self.root(e, in_try);
@@ -267,7 +270,7 @@ impl<'a> Scan<'a> {
             ExprKind::Lambda { .. } => return,
             ExprKind::Index { value, .. } => {
                 let ty = self.typed.node_types.get(&value.id);
-                self.raises |= matches!(ty, Some(Type::Dict(_, _) | Type::HashDict(_, _) | Type::List(_) | Type::Str));
+                self.raises |= matches!(ty, Some(Type::Dict(_, _) | Type::List(_) | Type::Str));
             }
             ExprKind::Binary { op, .. } => {
                 self.raises |=
@@ -281,8 +284,8 @@ impl<'a> Scan<'a> {
                     None | Some(CallKind::Spawn(_) | CallKind::IsInstance { .. }) => return,
                     Some(CallKind::Builtin(name)) => {
                         self.raises |= match name.as_str() {
-                            "map" | "filter" | "int" | "float" | "open" | "round" | "divmod" | "ord" | "chr" | "pow" => true,
-                            crate::parser::AT_LEAST | crate::parser::EXACTLY | crate::parser::NO_NAMES | crate::parser::UNPACK => true,
+                            "map" | "filter" | crate::parser::FOLD | crate::parser::FORMAT | "int" | "float" | "open" | "round" | "divmod" | "ord" | "chr" | "pow" => true,
+                            crate::parser::AT_LEAST | crate::parser::EXACTLY | crate::parser::JSON_LOADS | crate::parser::NO_NAMES | crate::parser::UNPACK => true,
                             "min" | "max" => args.len() == 1 || has_key,
                             "sorted" => has_key,
                             "range" => args.len() == 3,
@@ -291,7 +294,12 @@ impl<'a> Scan<'a> {
                     }
                     Some(CallKind::BuiltinMethod { method }) => {
                         self.raises |= has_key
-                            || matches!(method.as_str(), "pop" | "remove" | "index");
+                            || method == crate::parser::SET_SLICE && args.len() == 4
+                            || matches!(
+                                method.as_str(),
+                                "pop" | "remove" | "index" | "rindex" | "split" | "rsplit" | "partition" | "rpartition"
+                                    | "center" | "ljust" | "rjust" | "popitem" | "move_to_end"
+                            );
                     }
                     Some(CallKind::CallableValue | CallKind::MathFn(_) | CallKind::OsFn(_)) => {
                         self.raises = true;

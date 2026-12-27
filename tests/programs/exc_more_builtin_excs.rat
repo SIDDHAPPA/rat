@@ -1,0 +1,12 @@
+# More builtin excs: the output is the same as in Python.
+for k in range(5):
+    try:
+        if k == 0: raise PermissionError("p")
+        if k == 1: raise TimeoutError("t")
+        if k == 2: raise AttributeError("a")
+        if k == 3: raise ConnectionError("c")
+        if k == 4: raise KeyboardInterrupt()
+    except (PermissionError, TimeoutError) as e:
+        print("A", e)
+    except (AttributeError, ConnectionError, KeyboardInterrupt) as e:
+        print("B", e)

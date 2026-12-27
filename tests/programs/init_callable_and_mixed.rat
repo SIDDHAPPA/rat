@@ -1,0 +1,12 @@
+# Callable and mixed: the output is the same as in Python.
+from typing import Callable
+class Ev:
+    def __init__(self, f: Callable[[int], int]) -> None:
+        self.f = f
+        self.cache = {}
+    def run(self, x: int) -> int:
+        if x not in self.cache:
+            self.cache[x] = self.f(x)
+        return self.cache[x]
+e = Ev(lambda v: v * 2)
+print(e.run(4), e.run(4), e.cache)

@@ -1,0 +1,21 @@
+# Bfs: the output is the same as in Python.
+from collections import deque
+def bfs(g: dict[int, list[int]], s: int) -> list[int]:
+    seen = {s}
+    q = deque([s])
+    out = []
+    while q:
+        u = q.popleft()
+        out.append(u)
+        for v in g[u]:
+            if v not in seen:
+                seen.add(v)
+                q.append(v)
+    return out
+print(bfs({1: [2, 3], 2: [4], 3: [4], 4: []}, 1))
+pairs = deque([(0, 0)])
+while pairs:
+    a, b = pairs.popleft()
+    if a < 2:
+        pairs.append((a + 1, b + a))
+    print(a, b)

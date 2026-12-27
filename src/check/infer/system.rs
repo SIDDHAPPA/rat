@@ -43,9 +43,9 @@ impl<'a> Checker<'a> {
                 }
                 Type::Int
             }
-            "close" => {
+            "close" | "flush" => {
                 if !args.is_empty() {
-                    self.diags.push(Diagnostic::new("`close` takes no arguments", span));
+                    self.diags.push(Diagnostic::new(format!("`{}` takes no arguments", method), span));
                 }
                 Type::None
             }
@@ -188,7 +188,10 @@ impl<'a> Checker<'a> {
         args: &[CallArg],
         span: Span,
     ) -> Type {
-        self.check_module_args(&format!("sys.{}", func), args, &[Type::Int]);
+        // `sys.exit("no such file")` shows the text.
+        let ty = args.first().map(|a| self.check_expr(&a.value, None, false));
+        let is_text = ty.is_some_and(|t| matches!(self.store.deep_resolve(&t), Type::Str | Type::None));
+        self.check_module_args(&format!("sys.{}", func), args, if is_text { &[] } else { &[Type::Int] });
         let ret = match func {
             "exit" => {
                 if args.len() > 1 {

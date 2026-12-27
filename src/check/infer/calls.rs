@@ -1,7 +1,7 @@
 //! Checking calls of functions, constructors and methods.
 
 use super::*;
-use crate::parser::{AT_LEAST, EXACTLY, MERGE, NAMED_STAR, NO_NAMES, UNPACK, YIELD};
+use crate::parser::{AT_LEAST, COLUMNS, EXCEPTION, EXACTLY, FOLD, FORMAT, JSON_DUMPS, JSON_LOADS, MERGE, NAMED_STAR, NO_NAMES, TYPE_NAME, UNPACK, YIELD};
 
 impl<'a> Checker<'a> {
     pub(super) fn check_call(
@@ -11,6 +11,14 @@ impl<'a> Checker<'a> {
         args: &[CallArg],
         span: Span,
     ) -> Type {
+        if matches!(&callee.kind, ExprKind::Name(n) if n == "functools__partial") {
+            let message = "`functools.partial` only works with a function made with `def` in Rat";
+            self.diags.push(
+                Diagnostic::new(message, span)
+                    .with_help("the arguments can't have calls in them; you can also write a `lambda`"),
+            );
+            return Type::Unknown;
+        }
         if args.iter().any(|a| star::operand(&a.value).is_some()) {
             return self.check_star_call(call_id, callee, args, span);
         }
@@ -38,8 +46,8 @@ impl<'a> Checker<'a> {
             );
         }
         self.lose_facts_in_call(callee, args);
-        if let [CallArg { value, .. }] = args {
-            if matches!(value.kind, ExprKind::Generator { .. }) {
+        if let Some(CallArg { value, .. }) = args.first() {
+            if matches!(value.kind, ExprKind::Generator { .. }) && !self.typed.operator_calls.contains_key(&value.id) {
                 let reads_items = match self.typed.call_info.get(&call_id).map(|c| &c.kind) {
                     Some(CallKind::Builtin(f)) => matches!(
                         f.as_str(),
@@ -51,7 +59,8 @@ impl<'a> Checker<'a> {
                     }
                     _ => false,
                 };
-                if !reads_items && self.diags.len() == errors_before {
+                let is_replaced = self.typed.operator_calls.contains_key(&call_id);
+                if !reads_items && !is_replaced && self.diags.len() == errors_before {
                     self.diags.push(
                         Diagnostic::new("a generator isn't supported here", value.span)
                             .with_help("make it a list: put `[` and `]` around it"),
@@ -93,6 +102,12 @@ impl<'a> Checker<'a> {
         args: &[CallArg],
         span: Span,
     ) -> Type {
+        if let Some(ty) = self.check_fromkeys(call_id, callee, args, span) {
+            return ty;
+        }
+        if let Some(ty) = self.check_dataclass_call(call_id, callee, args, span) {
+            return ty;
+        }
         // Method call, math.fn call, or Enum.Variant(...) constructor call
         if let ExprKind::Attr { value, name } = &callee.kind {
             if let ExprKind::Name(obj_name) = &value.kind {
@@ -155,6 +170,12 @@ impl<'a> Checker<'a> {
                     return self.check_lifted_call(call_id, callee, value, function, args, span);
                 }
             }
+            if let Some(ty) = self.check_counts_method(call_id, (value, &rr), name, args, span) {
+                return ty;
+            }
+            if let Some(ty) = self.check_inner_method(call_id, (value, &rr), name, args, span) {
+                return ty;
+            }
             if let Type::Class(cn) = &rr {
                 if let Some(function) = self.static_method(cn, name) {
                     let what = match function {
@@ -199,7 +220,7 @@ impl<'a> Checker<'a> {
                     return self.check_protocol_method_call(call_id, &pname, name, args, span);
                 }
                 Type::Param(tp) => {
-                    if let Some(pname) = self.cur_type_param_bounds.get(&tp).cloned() {
+                    if let Some(pname) = self.cur_type_param_bounds.get(&tp).filter(|p| self.typed.protocols.contains_key(*p)).cloned() {
                         return self.check_protocol_method_call(call_id, &pname, name, args, span);
                     }
                     self.diags.push(Diagnostic::new(
@@ -208,10 +229,16 @@ impl<'a> Checker<'a> {
                     ));
                     return Type::Unknown;
                 }
-                Type::List(_) | Type::Set(_) | Type::Str | Type::Dict(_, _) | Type::HashDict(_, _) => {
+                Type::List(_) | Type::Set(_) | Type::Str | Type::Dict(_, _) => {
+                    if let Some(ty) = self.check_with_items(call_id, (value, &rr), name, args, span) {
+                        return ty;
+                    }
                     return self.check_builtin_method_call(call_id, &rr, name, args, span);
                 }
                 Type::File => {
+                    if let ("writelines", [lines]) = (name.as_str(), args) {
+                        return self.check_write_lines(call_id, value, &lines.value, span);
+                    }
                     return self.check_file_method_call(call_id, name, args, span);
                 }
                 Type::Task(inner) => {
@@ -271,6 +298,16 @@ impl<'a> Checker<'a> {
                     return Type::Unknown;
                 }
                 Type::Float | Type::Int => {
+                    let ret = match (&rr, name.as_str()) {
+                        (Type::Int, "bit_length" | "bit_count") => Some(Type::Int),
+                        (Type::Float, "is_integer") => Some(Type::Bool),
+                        _ => None,
+                    };
+                    if let (Some(ret), true) = (ret, args.is_empty()) {
+                        let kind = CallKind::BuiltinMethod { method: name.clone() };
+                        self.typed.call_info.insert(call_id, CallInfo { kind, arg_map: Vec::new() });
+                        return ret;
+                    }
                     // Convenience: support `.sqrt()`? Keep strict unless in math.
                     self.diags.push(Diagnostic::new(
                         format!("`{}` has no method `{}`", rr.display(), name),
@@ -400,6 +437,7 @@ impl<'a> Checker<'a> {
                         name: p.name.clone(),
                         ty: subst_type_params(&p.ty, &subst),
                         default: p.default.clone(),
+                        takes_items: p.takes_items,
                     })
                     .collect();
                 let inst_ret = subst_type_params(&sig.ret, &subst);
@@ -422,6 +460,15 @@ impl<'a> Checker<'a> {
         }
 
         // 3. Class constructor
+        if let (Some(e), [a]) = (self.enum_name(callee), args) {
+            let by_value = crate::enums::by_value(e);
+            if let Some(ty) = self.check_enum_function(call_id, Some(by_value), &a.value) {
+                return ty;
+            }
+        }
+        if let Some(ty) = self.check_counter_of_dict(call_id, callee, args, span) {
+            return ty;
+        }
         if let Some(ci) = self.typed.classes.get(name).cloned() {
             return self.check_class_constructor(call_id, &ci, None, args, span);
         }
@@ -589,6 +636,7 @@ impl<'a> Checker<'a> {
                 return Type::Unknown;
             }
             let iter_ty = self.check_expr(&args[1].value, None, false);
+            let iter_ty = self.as_iterable(&args[1].value, iter_ty);
             let ri = self.store.deep_resolve(&iter_ty);
             let Some(item_ty) = ri.iter_item_type() else {
                 if ri != Type::Unknown {
@@ -601,7 +649,7 @@ impl<'a> Checker<'a> {
             };
             let ret_var = self.store.fresh_var();
             let hint = Type::Fn(vec![item_ty], Box::new(ret_var.clone()));
-            let ft = self.check_expr(&args[0].value, Some(&hint), false);
+            let ft = self.check_direct(&args[0].value, &hint, true);
             if let Err((a, b)) = self.compat(&hint, &ft) {
                 self.diags.push(Diagnostic::new(
                     format!(
@@ -621,6 +669,19 @@ impl<'a> Checker<'a> {
             );
             return Type::List(Box::new(self.store.deep_resolve(&ret_var)));
         }
+        if let (FOLD, [add, items, start]) = (name.as_str(), args) {
+            let wanted = self.wanted_result.take();
+            let total = self.check_expr(&start.value, wanted.as_ref(), false);
+            let total = self.store.deep_resolve(&total);
+            let items_ty = self.check_expr(&items.value, None, false);
+            let items_ty = self.as_iterable(&items.value, items_ty);
+            let item = self.store.deep_resolve(&items_ty).iter_item_type().unwrap_or(Type::Unknown);
+            let hint = Type::Fn(vec![total.clone(), item], Box::new(total.clone()));
+            self.check_direct(&add.value, &hint, true);
+            let kind = CallKind::Builtin(FOLD.into());
+            self.typed.call_info.insert(call_id, CallInfo { kind, arg_map: vec![Some(0), Some(1), Some(2)] });
+            return total;
+        }
         if name == "filter" {
             if args.len() != 2 {
                 self.diags.push(Diagnostic::new(
@@ -630,6 +691,7 @@ impl<'a> Checker<'a> {
                 return Type::Unknown;
             }
             let iter_ty = self.check_expr(&args[1].value, None, false);
+            let iter_ty = self.as_iterable(&args[1].value, iter_ty);
             let ri = self.store.deep_resolve(&iter_ty);
             let Some(item_ty) = ri.iter_item_type() else {
                 if ri != Type::Unknown {
@@ -641,7 +703,7 @@ impl<'a> Checker<'a> {
                 return Type::Unknown;
             };
             let hint = Type::Fn(vec![item_ty.clone()], Box::new(Type::Bool));
-            let ft = self.check_expr(&args[0].value, Some(&hint), false);
+            let ft = self.check_direct(&args[0].value, &hint, true);
             if let Err((a, b)) = self.compat(&hint, &ft) {
                 self.diags.push(Diagnostic::new(
                     format!(
@@ -671,8 +733,20 @@ impl<'a> Checker<'a> {
                 return ty;
             }
         }
-        if BUILTIN_NAMES.contains(&name.as_str()) || matches!(name.as_str(), AT_LEAST | EXACTLY | MERGE | NO_NAMES | UNPACK) {
+        if BUILTIN_NAMES.contains(&name.as_str()) || matches!(name.as_str(), AT_LEAST | COLUMNS | EXACTLY | FORMAT | JSON_DUMPS | JSON_LOADS | MERGE | NO_NAMES | TYPE_NAME | UNPACK) {
             return self.check_builtin_call(call_id, name, args, span);
+        }
+
+        if self.is_exception_class(name) {
+            for a in args {
+                self.check_expr(&a.value, None, false);
+                if let Some(kw) = &a.name {
+                    self.push_no_keyword(name, kw, a.span);
+                }
+            }
+            let kind = CallKind::Builtin(format!("{}{}", EXCEPTION, name));
+            self.typed.call_info.insert(call_id, CallInfo { kind, arg_map: (0..args.len()).map(Some).collect() });
+            return Type::Exception;
         }
 
         if self.report_unreadable(name, span) {
@@ -686,10 +760,17 @@ impl<'a> Checker<'a> {
             format!("unknown function `{}`", unmangle_display(name)),
             callee.span,
         );
-        if let Some(s) = find_similar(name, cands) {
-            d = d.with_help(format!("did you mean `{}`?", s));
-        } else {
-            d = d.with_help(format!("supported builtins: {}", BUILTIN_NAMES.join(", ")));
+        if name == "SystemExit" || name == "exit" || name == "quit" {
+            d = d.with_help("write `import sys` and `sys.exit(...)`");
+        } else if name.starts_with("itertools__") && name.ends_with("product") {
+            d = d.with_help("it takes two or three lists, or one list and `repeat=2`");
+        } else if name.starts_with("itertools__") && (name.contains("comb") || name.contains("perm")) {
+            d = d.with_help("the number of items must be `2` or `3`, as it decides the type");
+        } else if let Some(s) = find_similar(name, cands) {
+            d = d.with_help(format!("did you mean `{}`?", unmangle_display(s)));
+        } else if !unmangle_display(name).contains('.') {
+            let known: Vec<&str> = BUILTIN_NAMES.iter().copied().filter(|n| !n.starts_with("__")).collect();
+            d = d.with_help(format!("supported builtins: {}", known.join(", ")));
         }
         self.diags.push(d);
         Type::Unknown
@@ -698,6 +779,18 @@ impl<'a> Checker<'a> {
     pub(super) fn match_args(
         &mut self,
         fn_name: &str,
+        params: &[ParamInfo],
+        args: &[CallArg],
+        span: Span,
+    ) -> Vec<Option<usize>> {
+        self.match_args_of(fn_name, crate::modules::is_bundled_name(fn_name), params, args, span)
+    }
+
+    /// `is_std`: is it a function of a bundled module?
+    fn match_args_of(
+        &mut self,
+        fn_name: &str,
+        is_std: bool,
         params: &[ParamInfo],
         args: &[CallArg],
         span: Span,
@@ -758,11 +851,18 @@ impl<'a> Checker<'a> {
             }
         }
 
-        let given: Vec<(&Type, &Expr)> = params
+        let takes = params.iter().zip(&map).filter(|(p, _)| p.takes_items || matches!(p.ty, Type::Gen(_)));
+        self.item_args.extend(takes.filter_map(|(_, ai)| Some(args[(*ai)?].value.id)));
+        let mut given: Vec<(&Type, &Expr)> = params
             .iter()
             .zip(&map)
             .filter_map(|(p, ai)| Some((&p.ty, &args[(*ai)?].value)))
             .collect();
+        // The other arguments can tell what a `lambda` gets.
+        given.sort_by_key(|(t, e)| {
+            let is_open = matches!(&e.kind, ExprKind::Lambda { params, .. } if params.iter().any(|p| p.ann.is_none()));
+            (is_open || self.needs_lambda(e)) && t.has_unresolved_var()
+        });
         // In `put(B(), xs)` with a `list[A]`, `T` has to come from `xs`. So if the arguments
         // don't fit in the order of the parameters, try plain `T` values last.
         let is_open = |t: &Type| matches!(self.store.deep_resolve(t), Type::Var(_));
@@ -770,12 +870,12 @@ impl<'a> Checker<'a> {
             given.iter().copied().partition(|(t, _)| !is_open(t));
         let start = (!plain.is_empty() && !last.is_empty()).then(|| self.clone());
         let errors = self.diags.len();
-        self.check_args(&given);
+        self.check_args(&given, is_std);
         if let Some(start) = start.filter(|_| self.diags.len() > errors) {
             let mut reordered = plain;
             reordered.append(&mut last);
             let first_try = std::mem::replace(self, start);
-            self.check_args(&reordered);
+            self.check_args(&reordered, is_std);
             if self.diags.len() > errors {
                 *self = first_try;
             }
@@ -784,9 +884,13 @@ impl<'a> Checker<'a> {
         map
     }
 
-    pub(super) fn check_args(&mut self, given: &[(&Type, &Expr)]) {
+    /// `is_std`: is it a function of a bundled module?
+    pub(super) fn check_args(&mut self, given: &[(&Type, &Expr)], is_std: bool) {
         for (want, arg) in given {
-            let got = self.check_expr(arg, Some(want), false);
+            let mut got = self.check_expr(arg, Some(want), false);
+            if is_std || self.item_args.contains(&arg.id) {
+                got = self.as_wanted(arg, want, got);
+            }
             self.check_assign_compat(want, &got, arg, None);
             self.typed.arg_types.insert(arg.id, (*want).clone());
         }
@@ -855,8 +959,18 @@ impl<'a> Checker<'a> {
         span: Span,
     ) -> Type {
         let name = &ci.name;
+        let is_abstract = |m: &&String| {
+            self.fn_defs.get(&format!("{}::{}", name, m)).is_some_and(|f| crate::decorators::is_abstract(f))
+        };
+        if let Some(m) = ci.methods.iter().find(is_abstract) {
+            let method = crate::members::original_names(m);
+            self.diags.push(
+                Diagnostic::new(format!("can't make a `{}`, as its method `{}` is abstract", name, method), span)
+                    .with_help("make an object of a subclass that defines the method"),
+            );
+        }
         // `b: Box[int | str] = Box(1)`
-        let explicit_targs = explicit_targs.or(match self.wanted_result.take() {
+        let explicit_targs = explicit_targs.or(match self.wanted_result.take().map(|t| t.not_none().clone()) {
             Some(Type::GenericClass(c, ts))
                 if c == *name && ts.iter().any(holds_union) && !ts.iter().any(|t| t.has_unresolved_var()) =>
             {
@@ -895,6 +1009,7 @@ impl<'a> Checker<'a> {
                         name: p.name.clone(),
                         ty: subst_type_params(&p.ty, &subst),
                         default: p.default.clone(),
+                        takes_items: p.takes_items,
                     })
                     .collect()
             };
@@ -918,6 +1033,7 @@ impl<'a> Checker<'a> {
                         subst_type_params(&f.ty, &subst)
                     },
                     default: f.default.clone(),
+                    takes_items: false,
                 })
                 .collect();
             let arg_map = self.match_args(name, &pseudo_params, args, span);
@@ -963,6 +1079,9 @@ impl<'a> Checker<'a> {
         args: &[CallArg],
         span: Span,
     ) -> Type {
+        if let Some(ty) = self.check_object_call(call_id, callee, &callee_ty, args, span) {
+            return ty;
+        }
         let Type::Fn(ptys, rty) = callee_ty else {
             if callee_ty != Type::Unknown {
                 self.diags.push(Diagnostic::new(
@@ -1196,6 +1315,7 @@ impl<'a> Checker<'a> {
                     name: p.name.clone(),
                     ty: subst_type_params(&p.ty, &subst),
                     default: p.default.clone(),
+                    takes_items: p.takes_items,
                 })
                 .collect()
         };
@@ -1204,7 +1324,8 @@ impl<'a> Checker<'a> {
         } else {
             subst_type_params(&sig.ret, &subst)
         };
-        let arg_map = self.match_args(method, &inst_params, args, span);
+        let is_std = crate::modules::is_bundled_name(class_name);
+        let arg_map = self.match_args_of(method, is_std, &inst_params, args, span);
         if !sig.type_params.is_empty() {
             self.check_type_param_bounds(&sig.type_params, &subst, span);
         }

@@ -1,0 +1,6 @@
+['a', 'b,,c'] ['a,b,', 'c'] ['a', 'b', ',c'] ['a', 'b', '', 'c'] ['a', 'b', '', 'c'] ['a,b,,c']
+['one', 'two   three four '] ['  one two   three', 'four'] ['one', 'two', 'three four '] ['one', 'two', 'three', 'four'] ['one', 'two', 'three', 'four'] ['one two   three four '] ['  one two   three four']
+('a', ',', 'b,,c') ('a,b,', ',', 'c') ('a,b,,c', '', '') ('', '', 'a,b,,c')
+key val=x
+['a', 'b', 'c', 'd', '', 'e'] ['a\n', 'b\n'] ['a\n', '\n'] []
+a       bc      d a   b happy x x

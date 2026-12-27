@@ -1,0 +1,5 @@
+class P:
+    x: int
+
+
+print(P(1) is P(1))

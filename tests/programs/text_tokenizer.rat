@@ -1,0 +1,17 @@
+# Tokenizer: the output is the same as in Python.
+import re
+from dataclasses import dataclass
+TOKEN = re.compile(r"\s*(?:(\d+\.?\d*)|(.))")
+@dataclass
+class Tok:
+    kind: str
+    text: str
+def lex(s: str) -> list[Tok]:
+    out: list[Tok] = []
+    for num, op in TOKEN.findall(s):
+        out.append(Tok("num", num) if num else Tok("op", op))
+    return out
+print(lex("12 + 3.5*(4-1)"))
+EMAIL = re.compile(r"^[\w.+-]+@[\w-]+\.[\w.]+$")
+for e in ["a@b.co", "bad", "x.y+z@q-r.com.au"]:
+    print(e, bool(EMAIL.match(e)))

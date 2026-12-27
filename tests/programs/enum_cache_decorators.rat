@@ -1,0 +1,22 @@
+# Cache decorators: the output is the same as in Python.
+from functools import cache, lru_cache
+import functools
+@cache
+def fib(n: int) -> int:
+    return n if n < 2 else fib(n - 1) + fib(n - 2)
+@lru_cache(maxsize=None)
+def grid(a: int, b: int) -> int:
+    if a == 0 or b == 0:
+        return 1
+    return grid(a - 1, b) + grid(a, b - 1)
+print(fib(80), grid(12, 12))
+def lcs(a: str, b: str) -> int:
+    @functools.lru_cache(None)
+    def go(i: int, j: int) -> int:
+        if i == len(a) or j == len(b):
+            return 0
+        if a[i] == b[j]:
+            return 1 + go(i + 1, j + 1)
+        return max(go(i + 1, j), go(i, j + 1))
+    return go(0, 0)
+print(lcs("abcbdabxyzzy", "bdcabayzxyz"))

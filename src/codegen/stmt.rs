@@ -302,7 +302,10 @@ impl<'a> Codegen<'a> {
                 let lines: Vec<String> = self.waiting.iter().flat_map(|w| w.lines.clone()).collect();
                 lines.iter().for_each(|l| self.line(l));
                 if let Some(e) = opt {
-                    let v = self.emit_value_coerced(e, Some(&ctx.ret_ty), ctx);
+                    let v = match ctx.gives_self {
+                        true => "self".to_string(),
+                        false => self.emit_value_coerced(e, Some(&ctx.ret_ty), ctx),
+                    };
                     self.emit_return_val(&v, ctx.is_async);
                 } else if self.in_try_closure() {
                     self.line("return RatFlow::Return(());");
@@ -317,31 +320,28 @@ impl<'a> Codegen<'a> {
             StmtKind::Raise(opt, cause) => match opt {
                 None => {
                     if let Some(ev) = self.exc_var_stack.last().cloned() {
-                        self.line(&format!("{};", self.raise_again(&format!("{}.clone()", ev))));
+                        self.line(&format!("{};", self.raise_again(&ev)));
                     } else {
                         self.line(&format!("{};", self.raise_new("RuntimeError", "String::new()")));
                     }
                 }
                 Some(e) => match &e.kind {
-                    ExprKind::Name(n) => {
+                    ExprKind::Name(n) if self.typed.is_plain_exception(n) => {
                         self.emit_cause(cause.as_ref(), ctx);
                         self.line(&format!("{};", self.raise_new(n, "String::new()")));
                     }
-                    ExprKind::Call { callee, args } => {
-                        let kind = match &callee.kind {
-                            ExprKind::Name(n) => n.as_str(),
-                            _ => "RuntimeError",
-                        };
-                        let msg = if let Some(a) = args.first() {
-                            let text = self.emit_expr_val(&a.value, ctx);
-                            // As in Python, a `KeyError` shows the key itself.
-                            if self.is_key_error(kind) {
-                                format!("rat_repr_str(&{})", text)
-                            } else {
-                                text
+                    ExprKind::Call { callee, args } if self.is_plain_message(callee, args) => {
+                        let ExprKind::Name(kind) = &callee.kind else { unreachable!() };
+                        let msg = match args.first() {
+                            Some(a) => {
+                                let text = self.emit_expr_val(&a.value, ctx);
+                                // As in Python, a `KeyError` shows the key itself.
+                                match self.typed.is_exception_below(kind, "KeyError") {
+                                    true => format!("rat_repr_str(&{})", text),
+                                    false => text,
+                                }
                             }
-                        } else {
-                            "String::new()".to_string()
+                            None => "String::new()".to_string(),
                         };
                         let msg = if matches!(cause, Some(Expr { kind: ExprKind::Call { .. }, .. })) {
                             let first = self.fresh_tmp();
@@ -353,7 +353,20 @@ impl<'a> Codegen<'a> {
                         };
                         self.line(&format!("{};", self.raise_new(kind, &msg)));
                     }
-                    _ => self.line(&format!("{};", self.raise_new("RuntimeError", "String::new()"))),
+                    _ => {
+                        let is_new = matches!(e.kind, ExprKind::Call { .. });
+                        let value = self.emit_expr_val(e, ctx);
+                        let value = self.coerce(value, &self.node_type(e), &Type::Exception);
+                        let exc = self.fresh_tmp();
+                        self.line(&format!("let mut {}: RatException = {};", exc, value));
+                        self.emit_cause(cause.as_ref(), ctx);
+                        if let (true, Some(map)) = (is_new, self.source_map) {
+                            // The line of the `raise`, not one in `__init__`.
+                            let (file, line) = (map.get(stmt.span.file).0, stmt.span.line);
+                            self.line(&format!("({0}.file, {0}.line) = ({1:?}, {2});", exc, file, line));
+                        }
+                        self.line(&format!("{};", self.raise_again(&exc)));
+                    }
                 },
             },
             StmtKind::Assert { cond, msg } => {
@@ -383,7 +396,7 @@ impl<'a> Codegen<'a> {
                         self.line(&format!("let {} = {};", idx_tmp, idx_val));
                         let mr = self.emit_mut_ref(value, ctx);
                         match vt {
-                            Type::Dict(_, _) | Type::HashDict(_, _) => {
+                            Type::Dict(_, _) => {
                                 let args = format!("{}, &{}", mr, idx_tmp);
                                 let del = self.emit_checked(t.id, "rat_dict_del", &args);
                                 self.line(&format!("{};", del));
@@ -467,17 +480,27 @@ impl<'a> Codegen<'a> {
                 self.last_loc = ("", 0);
             }
             StmtKind::For { target, iter, body } => {
-                let it_expr = self.emit_for_iter(iter, ctx);
+                let (it_expr, char_at) = match self.emit_char_loop(target, iter, ctx) {
+                    Some((items, at)) => (items, Some(at)),
+                    None => (self.emit_for_iter(iter, ctx), None),
+                };
                 let it_var = self.fresh_tmp();
                 self.line(&format!("for {} in {} {{", it_var, it_expr));
                 self.indent += 1;
                 self.last_loc = ("", 0);
                 match target {
+                    ForTarget::Name(n, _, _) if char_at.is_some() => {
+                        self.line(&format!("rat_put_char(&mut {}, {}.0);", self.bind_place(n), it_var));
+                    }
                     ForTarget::Name(n, _, _) => {
                         self.line(&format!("{} = {};", self.bind_place(n), it_var));
                     }
                     ForTarget::Tuple(items) => {
                         for (i, (n, _, _)) in items.iter().enumerate() {
+                            if char_at == Some(i) {
+                                self.line(&format!("rat_put_char(&mut {}, {}.{});", self.bind_place(n), it_var, i));
+                                continue;
+                            }
                             self.line(&format!("{} = {}.{};", self.bind_place(n), it_var, i));
                         }
                     }
@@ -565,14 +588,22 @@ impl<'a> Codegen<'a> {
                     }
                 }
                 self.indent += 1;
+                let mut caught = format!("{}.clone()", e_var);
                 if let Some((n, _, _)) = &h.name {
-                    self.line(&format!("{} = {}.clone();", self.bind_place(n), e_var));
+                    let place = self.bind_place(n);
+                    if let Some(from) = self.caught_class(h) {
+                        // `raise` raises the object with the changes that were made to it.
+                        caught = format!("{}.again({}.clone())", e_var, place);
+                        self.line(&format!("{} = {}(&{});", place, from, e_var));
+                    } else {
+                        self.line(&format!("{} = {}.clone();", place, e_var));
+                    }
                 }
                 let (open, close) = self.protect(&h.body, ctx);
                 self.line(&open);
                 self.indent += 1;
                 self.frames.push(Frame::TryClosure);
-                self.exc_var_stack.push(e_var.clone());
+                self.exc_var_stack.push(caught);
                 self.emit_block(&h.body, ctx);
                 self.exc_var_stack.pop();
                 self.frames.pop();
@@ -639,15 +670,19 @@ impl<'a> Codegen<'a> {
         self.last_loc = ("", 0);
     }
 
-    fn is_key_error(&self, kind: &str) -> bool {
-        let mut kind = kind;
-        while kind != "KeyError" {
-            match self.typed.user_exceptions.iter().find(|(name, _)| name == kind) {
-                Some((_, parent)) => kind = parent,
-                None => return false,
-            }
+    /// Is this an exception with only a text, or nothing at all?
+    fn is_plain_message(&self, callee: &Expr, args: &[CallArg]) -> bool {
+        let is_plain = matches!(&callee.kind, ExprKind::Name(n) if self.typed.is_plain_exception(n));
+        is_plain && args.len() < 2 && args.iter().all(|a| self.node_type(&a.value) == Type::Str)
+    }
+
+    /// The function that takes the object out of the exception, for `except NotFound as e`.
+    fn caught_class(&self, h: &ExceptHandler) -> Option<String> {
+        let (_, id, _) = h.name.as_ref()?;
+        match self.typed.node_types.get(id)? {
+            ty @ Type::Class(_) => Some(format!("{}::rat_of", self.rt(ty))),
+            _ => None,
         }
-        true
     }
 
     /// In `cur = cur.next`, the old value of the target isn't needed any more, so it can be taken
@@ -729,7 +764,7 @@ impl<'a> Codegen<'a> {
         let mut temps = Vec::new();
         let store = match &target.kind {
             ExprKind::Index { value: base, index }
-                if matches!(self.node_type(base), Type::Dict(_, _) | Type::HashDict(_, _)) =>
+                if matches!(self.node_type(base), Type::Dict(_, _)) =>
             {
                 let map = self.emit_mut_place_with_temps(base, ctx, &mut temps);
                 let key = self.fresh_tmp();
@@ -780,7 +815,12 @@ impl<'a> Codegen<'a> {
     /// Rat shows only the last exception, so all that is left of `from X(message)` is what
     /// computing the message does.
     fn emit_cause(&mut self, cause: Option<&Expr>, ctx: &FnCtx) {
-        if let Some(Expr { kind: ExprKind::Call { args, .. }, .. }) = cause {
+        if let Some(Expr { kind: ExprKind::Call { args, callee }, .. }) = cause {
+            if !matches!(&callee.kind, ExprKind::Name(n) if self.typed.is_plain_exception(n)) {
+                let v = self.emit_expr_val(cause.unwrap(), ctx);
+                self.line(&format!("let _ = {};", v));
+                return;
+            }
             for a in args {
                 let v = self.emit_expr_val(&a.value, ctx);
                 self.line(&format!("let _ = {};", v));
@@ -933,7 +973,7 @@ impl<'a> Codegen<'a> {
                 let idx_tmp = self.fresh_tmp();
                 temps.push((idx_tmp.clone(), idx_val));
                 match vt {
-                    Type::Dict(_, _) | Type::HashDict(_, _) => {
+                    Type::Dict(_, _) => {
                         let args = format!("&mut ({}), &{}", base, idx_tmp);
                         format!("(*{})", self.emit_checked(expr.id, "rat_dict_mut", &args))
                     },
@@ -949,12 +989,13 @@ impl<'a> Codegen<'a> {
                     return self.emit_expr_val(expr, ctx);
                 };
                 let place = self.emit_mut_place_with_temps(recv, ctx, temps);
-                let Some(Type::Class(class)) = self.typed.node_types.get(&recv.id) else {
+                let info = &self.typed.call_info[&expr.id];
+                let CallKind::ClassMethod { class_name, .. } = &info.kind else {
                     return self.emit_expr_val(expr, ctx);
                 };
-                let key = format!("{}::{}", class, name);
+                let key = format!("{}::{}", class_name, name);
                 let root = self.typed.place_root(recv);
-                let arg_map = &self.typed.call_info[&expr.id].arg_map;
+                let arg_map = &info.arg_map;
                 let call =
                     self.emit_method_on(expr.id, &format!("&mut {}", place), root, &key, arg_map, args, ctx);
                 temps.push((self.fresh_tmp(), call));
@@ -979,15 +1020,14 @@ impl<'a> Codegen<'a> {
             .unwrap_or(Type::Unknown);
         let is_file = matches!(ct, Type::File);
         let is_mutex = matches!(ct, Type::Mutex(_));
-        let direct_place = if !is_file && !is_mutex && matches!(&ctx_expr.kind, ExprKind::Name(n) if !(n == "self" && ctx.has_self)) {
-            let ExprKind::Name(n) = &ctx_expr.kind else {
-                unreachable!()
-            };
-            Some(escape_rust_ident(n))
-        } else {
-            None
-        };
-        let ctx_tmp = if let Some(ref p) = direct_place {
+        let is_object = !is_file && !is_mutex;
+        let mut place = None;
+        if is_object && matches!(ctx_expr.kind, ExprKind::Name(_) | ExprKind::Attr { .. }) {
+            let mut temps = Vec::new();
+            let found = self.emit_mut_place_with_temps(ctx_expr, ctx, &mut temps);
+            place = temps.is_empty().then_some(found);
+        }
+        let ctx_tmp = if let Some(p) = &place {
             p.clone()
         } else {
             let t = self.fresh_tmp();
@@ -995,6 +1035,8 @@ impl<'a> Codegen<'a> {
             self.line(&format!("let mut {} = {};", t, cv));
             t
         };
+        // In `with x as y`, `y` can be `x` itself.
+        let same = var.filter(|_| self.typed.with_self.contains(&ctx_expr.id)).map(|(n, ..)| n);
         let res_tmp = self.fresh_tmp();
         if is_file {
             if let Some((vname, _, _)) = var {
@@ -1005,6 +1047,10 @@ impl<'a> Codegen<'a> {
             if let Some((vname, _, _)) = var {
                 self.line(&format!("{} = {}.get();", self.bind_place(vname), ctx_tmp));
             }
+        } else if let Some(vname) = same {
+            self.line(&format!("let _ = {}.__enter__();", ctx_tmp));
+            let object = if place.is_some() { format!("{}.clone()", ctx_tmp) } else { ctx_tmp.clone() };
+            self.line(&format!("{} = {};", self.bind_place(vname), object));
         } else if let Some((vname, _, _)) = var {
             self.line(&format!(
                 "{} = {}.__enter__();",
@@ -1026,16 +1072,52 @@ impl<'a> Codegen<'a> {
         self.indent -= 1;
         self.line(&format!("{};", close));
 
+        let mut stops = None;
         if is_file {
             self.line(&format!("rat_file_close(&{});", ctx_tmp));
         } else if is_mutex {
             self.line(&format!("{}.release();", ctx_tmp));
-        } else {
-            self.line(&format!("{}.__exit__();", ctx_tmp));
+        } else if let Type::Class(class) | Type::GenericClass(class, _) = &ct {
+            let object = match same {
+                Some(name) => self.emit_mut_place_name(name, ctx),
+                None => ctx_tmp.clone(),
+            };
+            let sig = &self.typed.func_sigs[&format!("{}::__exit__", class)];
+            let mut args = Vec::new();
+            if !sig.params.is_empty() {
+                let exc = self.fresh_tmp();
+                args = sig
+                    .param_modes
+                    .iter()
+                    .map(|m| match m {
+                        ParamMode::Owned => format!("{}.clone()", exc),
+                        ParamMode::Borrow => format!("&{}", exc),
+                        ParamMode::BorrowMut => format!("&mut {}.clone()", exc),
+                    })
+                    .collect();
+                self.line(&format!("let ({}, {}) = rat_with_exc({});", res_tmp, exc, res_tmp));
+            }
+            let call = format!("{}.__exit__({})", object, args.join(", "));
+            match &sig.ret {
+                Type::Bool => stops = Some(call),
+                Type::Optional(_) => stops = Some(format!("{} == Some(true)", call)),
+                _ => self.line(&format!("{};", call)),
+            }
+            if let Some(call) = &mut stops {
+                let result = self.fresh_tmp();
+                self.line(&format!("let {} = {};", result, call));
+                *call = result;
+            }
+            if let (Some(_), Some(place)) = (same, &place) {
+                self.line(&format!("{} = {}.clone();", place, object));
+            }
         }
 
         self.line(&format!("match {} {{", res_tmp));
         self.indent += 1;
+        if let Some(stops) = &stops {
+            self.line(&format!("Ok(RatFlow::Raise(_)) | Err(_) if {} => {{}}", stops));
+        }
         self.line("Ok(RatFlow::Normal) => {}");
         if self.in_try_closure() {
             self.line("Ok(__rat_f) => return __rat_f,");

@@ -109,6 +109,7 @@ impl<'a> Checker<'a> {
                 name: fn_name.clone(),
                 ty: subst_type_params(fty, &subst),
                 default: None,
+                takes_items: false,
             })
             .collect();
         let label = format!("{}.{}", ei.name, variant);
@@ -173,6 +174,7 @@ impl<'a> Checker<'a> {
                     name: p.name.clone(),
                     ty: subst_type_params(&p.ty, &subst),
                     default: p.default.clone(),
+                    takes_items: p.takes_items,
                 })
                 .collect()
         };

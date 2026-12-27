@@ -1,0 +1,8 @@
+# Raise var: the output is the same as in Python.
+def f() -> None:
+    err = ValueError("x")
+    raise err
+try:
+    f()
+except ValueError as e:
+    print(e)

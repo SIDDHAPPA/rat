@@ -1,0 +1,39 @@
+# Matrix class: the output is the same as in Python.
+class Matrix:
+    def __init__(self, rows: list[list[float]]) -> None:
+        self.rows = rows
+        self.n, self.m = len(rows), len(rows[0])
+    @classmethod
+    def identity(cls, n: int) -> "Matrix":
+        return cls([[1.0 if i == j else 0.0 for j in range(n)] for i in range(n)])
+    def __matmul__(self, o: "Matrix") -> "Matrix":
+        return Matrix([[sum(a * b for a, b in zip(r, c)) for c in zip(*o.rows)] for r in self.rows])
+    def __getitem__(self, ij: tuple[int, int]) -> float:
+        i, j = ij
+        return self.rows[i][j]
+    def __setitem__(self, ij: tuple[int, int], v: float) -> None:
+        self.rows[ij[0]][ij[1]] = v
+    def __eq__(self, o: object) -> bool:
+        return isinstance(o, Matrix) and self.rows == o.rows
+    def det(self) -> float:
+        a = [r[:] for r in self.rows]
+        d = 1.0
+        for i in range(self.n):
+            p = max(range(i, self.n), key=lambda r: abs(a[r][i]))
+            if a[p][i] == 0:
+                return 0.0
+            if p != i:
+                a[i], a[p] = a[p], a[i]
+                d = -d
+            d *= a[i][i]
+            for r in range(i + 1, self.n):
+                f = a[r][i] / a[i][i]
+                for c in range(i, self.n):
+                    a[r][c] -= f * a[i][c]
+        return d
+    def __str__(self) -> str:
+        return "\n".join(" ".join(f"{x:6.2f}" for x in r) for r in self.rows)
+m = Matrix([[2.0, 1.0], [5.0, 3.0]])
+print(m @ Matrix.identity(2) == m, round(m.det(), 6), m[1, 0])
+m[0, 1] = 9.0
+print(m)

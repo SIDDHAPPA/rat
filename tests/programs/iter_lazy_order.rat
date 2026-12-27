@@ -1,0 +1,11 @@
+# Lazy order: the output is the same as in Python.
+from typing import Iterable, Iterator
+def src() -> Iterator[int]:
+    for i in range(3):
+        print("make", i)
+        yield i
+def use(xs: Iterable[int]) -> None:
+    for x in xs:
+        print("use", x)
+use(src())
+use([7, 8])

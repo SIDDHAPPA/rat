@@ -1,0 +1,25 @@
+# Defaultdict: the output is the same as in Python.
+from collections import defaultdict
+d = defaultdict(list)
+for w in ["apple", "bob", "avocado", "bed"]:
+    d[w[0]].append(w)
+    d[w[0].upper()].append(w)
+print(d, len(d), "a" in d, "z" in d)
+c = defaultdict(int)
+for ch in "banana":
+    c[ch] += 1
+print(c["b"], c["zz"], len(c), dict(c), sorted(c.items()))
+for k, v in c.items():
+    print(k, v)
+for k in c:
+    print(k)
+s: defaultdict[str, set[int]] = defaultdict(set)
+s["a"].add(1)
+s["a"].add(1)
+print(s, s.get("q"), list(s.keys()))
+del s["a"]
+print(len(s))
+n = defaultdict(lambda: 5)
+n["x"] += 1
+n["y"] = 2
+print(n["x"], n["y"], n["z"])

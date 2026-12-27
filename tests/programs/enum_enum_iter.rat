@@ -1,0 +1,8 @@
+# Enum iter: the output is the same as in Python.
+from enum import Enum
+class C(Enum):
+    RED = 1
+    GREEN = 2
+for c in C:
+    print(c, repr(c))
+print(len(C), list(C), C(2), C["RED"])

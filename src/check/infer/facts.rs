@@ -45,7 +45,9 @@ impl<'a> Checker<'a> {
                 f.extend(rf);
                 (t, f)
             }
-            ExprKind::Compare { left, ops } if ops.len() == 1 && matches!(ops[0].0, CmpOp::Is | CmpOp::IsNot) => {
+            ExprKind::Compare { left, ops }
+                if matches!(ops.as_slice(), [(CmpOp::Is | CmpOp::IsNot, e)] if e.kind == ExprKind::None) =>
+            {
                 let op = ops[0].0;
                 let mut t = HashSet::new();
                 let mut f = HashSet::new();
@@ -197,6 +199,7 @@ impl<'a> Checker<'a> {
             ExprKind::Name(n) => {
                 let is_known = BUILTIN_TYPES.contains(&n.as_str())
                     || self.typed.classes.contains_key(n)
+                    || self.is_exception_class(n)
                     || self.typed.enums.contains_key(n)
                     || self.typed.protocols.contains_key(n);
                 if is_known {
@@ -419,6 +422,9 @@ impl<'a> Checker<'a> {
             ty = self.check_expr(expr, None, true);
             rt = self.store.deep_resolve(&ty);
             self.cur_narrowed.extend(known);
+        }
+        if self.as_condition(expr, &rt).is_some() {
+            return;
         }
         if !is_condition_type(&rt) {
             self.diags.push(Diagnostic::new(

@@ -1,2 +1,2 @@
-`sys.exit` expects `int`, not `str`
+`sys.exit` expects `int`, not `list[int]`
 2:10

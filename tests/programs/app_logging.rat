@@ -1,0 +1,6 @@
+# Logging: the output is the same as in Python.
+import logging
+log = logging.getLogger("app")
+logging.basicConfig(level=logging.INFO)
+log.info("hi %s", 3)
+print("ok")

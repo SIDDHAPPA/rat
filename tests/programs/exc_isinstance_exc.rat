@@ -1,0 +1,5 @@
+# Isinstance exc: the output is the same as in Python.
+try:
+    raise KeyError("k")
+except Exception as e:
+    print(isinstance(e, KeyError), isinstance(e, ValueError), type(e).__name__, repr(e), str(e))

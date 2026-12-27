@@ -1,0 +1,8 @@
+# Class values: the output is the same as in Python.
+class P:
+    def __init__(self, x: int = 2) -> None:
+        self.x = x
+kinds = {"p": P}
+print(kinds["p"]().x)
+mk = P
+print(mk().x)

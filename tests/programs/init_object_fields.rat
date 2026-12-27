@@ -1,0 +1,16 @@
+# Object fields: the output is the same as in Python.
+class Engine:
+    def __init__(self, hp: int) -> None:
+        self.hp = hp
+class Car:
+    def __init__(self, hp: int) -> None:
+        self.engine = Engine(hp)
+        self.log = []
+        self.owners = {"x": [1]}
+    def drive(self) -> None:
+        self.log.append(("drive", self.engine.hp))
+c = Car(3)
+c.drive()
+c.engine.hp += 1
+c.drive()
+print(c.log, c.owners, c.engine.hp)

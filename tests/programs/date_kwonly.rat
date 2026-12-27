@@ -1,0 +1,15 @@
+# Kwonly: the output is the same as in Python.
+def f(a: int, *, b: int, c: int = 3) -> int:
+    return a * 100 + b * 10 + c
+print(f(1, b=2), f(1, c=4, b=5))
+def g(a: int = 1, *, b: int) -> int:
+    return a + b
+print(g(b=2), g(5, b=2))
+def h(a: int, b: int, /, c: int) -> int:
+    return a + b + c
+print(h(1, 2, c=3))
+class D:
+    def __init__(self, y: int = 0, *, m: int = 1) -> None:
+        self.y = y
+        self.m = m
+print(D(1, m=2).m)

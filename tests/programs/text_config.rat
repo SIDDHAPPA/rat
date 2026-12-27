@@ -1,0 +1,25 @@
+# Config: the output is the same as in Python.
+import json
+from dataclasses import dataclass, field
+@dataclass
+class Item:
+    name: str
+    price: float
+    tags: list[str] = field(default_factory=list)
+    def to_dict(self) -> dict[str, str | float | list[str]]:
+        return {"name": self.name, "price": self.price, "tags": self.tags}
+def parse(d: dict[str, str | float | list[str]]) -> Item:
+    name = d["name"]
+    price = d["price"]
+    tags = d.get("tags", [])
+    if not isinstance(name, str):
+        raise ValueError("name must be text")
+    if not isinstance(price, float):
+        raise ValueError(f"bad price for {name}")
+    return Item(name, price, tags if isinstance(tags, list) else [])
+text = '[{"name": "pen", "price": 1.5, "tags": ["a"]}, {"name": "ink", "price": 2.25}]'
+raw: list[dict[str, str | float | list[str]]] = json.loads(text)
+items = [parse(d) for d in raw]
+print(items)
+print(json.dumps([i.to_dict() for i in items]))
+print(json.dumps([i.to_dict() for i in items], sort_keys=True, separators=(",", ":")))

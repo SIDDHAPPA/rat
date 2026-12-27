@@ -1,0 +1,25 @@
+# Own class getitem: the output is the same as in Python.
+class M:
+    def __init__(self, n: int) -> None:
+        self.n = n
+        self.d = [0] * (n * n)
+    def __getitem__(self, at: tuple[int, int]) -> int:
+        return self.d[at[0] * self.n + at[1]]
+    def __setitem__(self, at: tuple[int, int], v: int) -> None:
+        self.d[at[0] * self.n + at[1]] = v
+    def __contains__(self, v: int) -> bool:
+        return v in self.d
+    def __len__(self) -> int:
+        return self.n
+    def __bool__(self) -> bool:
+        return sum(self.d) > 0
+    def __call__(self, k: int) -> int:
+        return k * self.n
+m = M(3)
+print(bool(m), not m)
+m[1, 2] = 5
+m[1, 2] += 3
+m[0, 0] = m[1, 2] - 1
+print(m[1, 2], m[0, 0], 8 in m, 9 not in m, len(m), m(4))
+if m:
+    print("yes")

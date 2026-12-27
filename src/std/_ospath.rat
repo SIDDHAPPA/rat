@@ -1,0 +1,88 @@
+extern def exists(path: str) -> bool = "rat_os_path_exists"
+extern def isfile(path: str) -> bool = "rat_os_isfile"
+extern def isdir(path: str) -> bool = "rat_os_isdir"
+extern def getsize(path: str) -> int = "rat_os_getsize"
+extern def getmtime(path: str) -> float = "rat_os_getmtime"
+extern def cwd() -> str = "rat_os_getcwd"
+extern def home() -> str = "rat_os_home"
+extern def realpath(path: str) -> str = "rat_os_realpath"
+
+sep = "/"
+
+
+def isabs(s: str) -> bool:
+    return s.startswith("/")
+
+
+def join(a: str, *p: str) -> str:
+    path = a
+    for b in p:
+        if b.startswith("/"):
+            path = b
+        elif path == "" or path.endswith("/"):
+            path += b
+        else:
+            path += "/" + b
+    return path
+
+
+def split(p: str) -> tuple[str, str]:
+    i = p.rfind("/") + 1
+    head, tail = p[:i], p[i:]
+    if head.strip("/"):
+        head = head.rstrip("/")
+    return (head, tail)
+
+
+def basename(p: str) -> str:
+    return p[p.rfind("/") + 1:]
+
+
+def dirname(p: str) -> str:
+    return split(p)[0]
+
+
+def splitext(p: str) -> tuple[str, str]:
+    start = p.rfind("/") + 1
+    dot = p.rfind(".")
+    if dot < start or not p[start:dot].strip("."):
+        return (p, "")
+    return (p[:dot], p[dot:])
+
+
+def normpath(path: str) -> str:
+    if path == "":
+        return "."
+    start = "/" if path.startswith("/") else ""
+    if path.startswith("//") and not path.startswith("///"):
+        start = "//"
+    parts: list[str] = []
+    for part in path.split("/"):
+        if part == "" or part == ".":
+            continue
+        if part != ".." or (start == "" and not parts) or (parts and parts[-1] == ".."):
+            parts.append(part)
+        elif parts:
+            parts.pop()
+    out = start + "/".join(parts)
+    return out if out else "."
+
+
+def abspath(path: str) -> str:
+    return normpath(join(cwd(), path))
+
+
+def expanduser(path: str) -> str:
+    if path == "~" or path.startswith("~/"):
+        return home() + path[1:]
+    return path
+
+
+def relpath(path: str, start: str = ".") -> str:
+    a = [p for p in abspath(path).split("/") if p]
+    b = [p for p in abspath(start).split("/") if p]
+    same = 0
+    while same < len(a) and same < len(b) and a[same] == b[same]:
+        same += 1
+    parts = [".."] * (len(b) - same) + a[same:]
+    return "/".join(parts) if parts else "."

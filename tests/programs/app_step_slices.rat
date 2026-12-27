@@ -1,0 +1,15 @@
+# Step slices: the output is the same as in Python.
+xs = list(range(10))
+xs[::2] = [0] * 5
+print(xs)
+xs[::-3] = [7, 8, 9, 6]
+print(xs)
+xs[1:8:3] = [5, 5, 5]
+xs[-3::2] = (1, 2)
+print(xs, xs[::3], xs[-100:100:4], xs[5:2], xs[1:-1:2])
+for n in range(4):
+    try:
+        xs[::4] = [1] * n
+        print("ok", n)
+    except ValueError as e:
+        print(e)

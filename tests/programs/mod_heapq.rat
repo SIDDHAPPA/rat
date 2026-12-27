@@ -1,0 +1,21 @@
+# Heapq: the output is the same as in Python.
+import heapq
+from heapq import heappush, heappop
+h: list[int] = []
+for x in [5, 3, 8, 1, 9, 2, 7, 3]:
+    heappush(h, x)
+print(h)
+print([heappop(h) for _ in range(3)], h)
+heapq.heapify(h)
+print(heapq.heappushpop(h, 4), heapq.heapreplace(h, 10), h)
+print(heapq.nlargest(2, h), heapq.nsmallest(2, h))
+q: list[tuple[int, str]] = []
+heappush(q, (2, "b"))
+heappush(q, (1, "z"))
+heappush(q, (1, "a"))
+while q:
+    p, n = heappop(q)
+    print(p, n)
+ys = [9, 8, 7, 6, 5, 4, 3, 2, 1]
+heapq.heapify(ys)
+print(ys)

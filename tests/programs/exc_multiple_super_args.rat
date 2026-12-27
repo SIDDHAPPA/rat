@@ -1,0 +1,20 @@
+# Multiple super args: the output is the same as in Python.
+class E(Exception):
+    def __init__(self, a: int, b: str) -> None:
+        super().__init__(a, b)
+class K(KeyError):
+    def __init__(self, k: str) -> None:
+        super().__init__(k)
+        self.k = k
+try:
+    raise E(1, "b")
+except E as e:
+    print(e, repr(e))
+try:
+    raise K("kk")
+except KeyError as e:
+    print(e, repr(e))
+try:
+    raise K("kk")
+except K as e:
+    print(e, repr(e), e.k)

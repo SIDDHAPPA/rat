@@ -1,0 +1,16 @@
+# Itertools: the output is the same as in Python.
+import itertools
+from itertools import chain, combinations, count, islice, product, permutations, accumulate, takewhile, repeat, cycle, pairwise
+print(list(chain([1, 2], [3])), list(chain.from_iterable([[1], [2, 3]])), list(itertools.chain.from_iterable([["a"], ["b"]])))
+print(list(combinations([1, 2, 3, 4], 2)), list(itertools.combinations(["a", "b", "c"], 3)))
+print(list(islice(count(5), 3)), list(islice(count(0, 10), 2, 8, 2)), list(islice([1, 2, 3, 4], 1, None)))
+for a, b in product([1, 2], ["x", "y"]):
+    print(a, b)
+print(list(product([0, 1], [0, 1], [0, 1]))[-1], list(permutations([1, 2, 3], 2)))
+ds = [1, 2]
+print(list(product(ds, repeat=2)))
+print(list(accumulate([1, 2, 3])), list(accumulate([1, 2, 3, 4], lambda a, b: a * b)), list(accumulate([3, 1, 4], max)))
+print(list(takewhile(lambda x: x < 3, [1, 2, 3, 1])), list(itertools.dropwhile(lambda x: x < 3, [1, 2, 3, 1])))
+print(list(repeat("a", 3)), list(islice(cycle([1, 2]), 5)), list(pairwise([1, 2, 3])))
+for i, c in zip(count(1), ["a", "b"]):
+    print(i, c)

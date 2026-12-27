@@ -1,4 +1,6 @@
 # Nodes are moved instead of copied where nobody can tell, and copied everywhere else.
+import copy
+
 class Node:
     val: int
     next: Node | None = None
@@ -69,7 +71,7 @@ def flip(head: Node | None) -> Node | None:
 
 def first(xs: list[list[int]]) -> list[int]:
     for x in xs:
-        y = x
+        y = x.copy()
         y = grow(y)
         if len(y) > 1:
             return y
@@ -80,12 +82,12 @@ def first(xs: list[list[int]]) -> list[int]:
 head: Node | None = None
 for i in range(4):
     head = Node(i, head)
-kept = head
+kept = copy.deepcopy(head)
 head = drop(head, 2)
 print(head, kept)
 other = drop(head, 3)
 print(head, other)
-print(flip(kept), kept)
+print(flip(copy.deepcopy(kept)), kept)
 
 try:
     kept = fail(kept, 50)

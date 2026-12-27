@@ -1,0 +1,56 @@
+# Inventory: the output is the same as in Python.
+from __future__ import annotations
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import ClassVar
+class Cat(str, Enum):
+    TOY = "toy"
+    FOOD = "food"
+class StockError(Exception):
+    """Raised when stock is short."""
+    def __init__(self, sku: str, want: int, have: int):
+        self.sku = sku
+        self.want = want
+        self.have = have
+        super().__init__(f"{sku}: want {want}, have {have}")
+@dataclass
+class Item:
+    sku: str
+    price: float
+    cat: Cat
+    qty: int = 0
+    count: ClassVar[int] = 0
+    def __post_init__(self) -> None:
+        if self.price < 0:
+            raise ValueError("price")
+        Item.count += 1
+    @property
+    def value(self) -> float:
+        return self.price * self.qty
+@dataclass
+class Store:
+    items: dict[str, Item] = field(default_factory=dict)
+    def add(self, it: Item) -> Store:
+        self.items[it.sku] = it
+        return self
+    def take(self, sku: str, n: int) -> float:
+        it = self.items[sku]
+        if it.qty < n:
+            raise StockError(sku, n, it.qty)
+        it.qty -= n
+        return n * it.price
+    def by_cat(self) -> dict[Cat, float]:
+        out: dict[Cat, float] = {}
+        for it in self.items.values():
+            out[it.cat] = out.get(it.cat, 0.0) + it.value
+        return out
+s = Store().add(Item("a", 2.5, Cat.TOY, 4)).add(Item("b", 1.0, Cat.FOOD, 10))
+print(s.take("a", 3), s.items["a"])
+for sku, n in [("a", 2), ("zz", 1)]:
+    try:
+        s.take(sku, n)
+    except StockError as e:
+        print("short", e, e.have, e.want - e.have)
+    except KeyError as e:
+        print("no", e)
+print({k.value: v for k, v in s.by_cat().items()}, Item.count, Cat("toy") is Cat.TOY, Cat.TOY.value)

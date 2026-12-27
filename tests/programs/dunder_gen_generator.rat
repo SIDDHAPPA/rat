@@ -1,0 +1,11 @@
+# Gen generator: the output is the same as in Python.
+from typing import Iterator, Callable
+def pair[T](xs: list[T]) -> Iterator[tuple[T, T]]:
+    for i in range(len(xs) - 1):
+        yield xs[i], xs[i + 1]
+def red[A, T](f: Callable[[A, T], A], xs: list[T], start: A) -> A:
+    for x in xs:
+        start = f(start, x)
+    return start
+print(list(pair([1, 2, 3])))
+print(red(lambda a, b: a + b, [1, 2, 3], 0))

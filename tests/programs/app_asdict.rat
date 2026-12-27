@@ -1,0 +1,30 @@
+# Asdict: the output is the same as in Python.
+import json
+import dataclasses
+from dataclasses import dataclass, asdict, astuple, replace, field
+from typing import Optional
+@dataclass(frozen=True)
+class P:
+    x: int
+    y: int = 0
+@dataclass
+class Shape:
+    name: str
+    points: list[P]
+    center: Optional[P] = None
+    tags: dict[str, P] = field(default_factory=dict)
+    w: float = 1.5
+@dataclasses.dataclass
+class Z:
+    a: int
+    b: list[int] = dataclasses.field(default_factory=list)
+def mk() -> P:
+    print("made")
+    return P(7, 8)
+p = P(1, 2)
+print(asdict(p), astuple(p), replace(p, y=5), dataclasses.replace(p), p, asdict(mk()), replace(mk(), x=1))
+s = Shape("sq", [P(1), P(2, 3)], P(9), {"k": P(4)})
+print(json.dumps(asdict(s)))
+print(asdict(s))
+print(asdict(Shape("e", []))["center"], json.dumps(asdict(Shape("e", []))))
+print(sum(asdict(p).values()), [asdict(q)["x"] for q in s.points], Z(1), dataclasses.asdict(Z(1, [2])))

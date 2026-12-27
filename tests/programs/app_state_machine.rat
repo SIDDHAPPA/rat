@@ -1,0 +1,13 @@
+# State machine: the output is the same as in Python.
+from enum import Enum, auto
+class State(Enum):
+    IDLE = auto()
+    RUN = auto()
+    DONE = "done"
+print(State.IDLE, State.RUN.name, State.DONE.value, State.RUN.value)
+nxt = {State.IDLE: State.RUN, State.RUN: State.DONE}
+s = State.IDLE
+while s in nxt:
+    print(s.name, "->", nxt[s].name)
+    s = nxt[s]
+print([m.name for m in State])

@@ -1,0 +1,4 @@
+State.IDLE RUN done 2
+IDLE -> RUN
+RUN -> DONE
+['IDLE', 'RUN', 'DONE']

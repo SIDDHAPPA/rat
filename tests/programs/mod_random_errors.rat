@@ -1,0 +1,11 @@
+# Random errors: the output is the same as in Python.
+import random
+e: list[int] = []
+try:
+    random.choice(e)
+except IndexError as ex:
+    print(ex)
+try:
+    random.randint(5, 1)
+except ValueError as ex:
+    print(ex)

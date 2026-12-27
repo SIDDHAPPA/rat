@@ -1,0 +1,31 @@
+# Generators pipeline: the output is the same as in Python.
+from typing import Iterator, Iterable
+def numbers(n: int) -> Iterator[int]:
+    i = 0
+    while i < n:
+        yield i
+        i += 1
+def evens(xs: Iterable[int]) -> Iterator[int]:
+    for x in xs:
+        if x % 2 == 0:
+            yield x
+def chunks(xs: list[int], n: int) -> Iterator[list[int]]:
+    for i in range(0, len(xs), n):
+        yield xs[i:i + n]
+print(sum(evens(numbers(10))), list(chunks(list(range(7)), 3)))
+def primes() -> Iterator[int]:
+    found: list[int] = []
+    n = 2
+    while True:
+        if all(n % p for p in found):
+            found.append(n)
+            yield n
+        n += 1
+out = []
+for p in primes():
+    if p > 30:
+        break
+    out.append(p)
+print(out)
+first, *rest = out
+print(first, rest, *rest[:2], sep="-")

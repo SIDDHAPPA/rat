@@ -1,0 +1,20 @@
+# Generic self place: the output is the same as in Python.
+class B[T]:
+    data: list[T]
+    def __init__(self) -> None:
+        self.data = []
+    def me(self) -> B[T]:
+        return self
+class C:
+    def __init__(self) -> None:
+        self.data: list[int] = []
+        self.n = 0
+    def me(self) -> C:
+        self.n += 1
+        return self
+c = C()
+c.me().data.append(1)
+print(c.data, c.n)
+b: B[int] = B()
+b.me().data.append(1)
+print(b.data)

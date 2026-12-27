@@ -1,0 +1,13 @@
+# Scheduler: the output is the same as in Python.
+import heapq
+from dataclasses import dataclass, field
+@dataclass(order=True)
+class Task:
+    pri: int
+    name: str = field(compare=False)
+h: list[Task] = []
+for p, n in [(3, "c"), (1, "a"), (2, "b")]:
+    heapq.heappush(h, Task(p, n))
+while h:
+    t = heapq.heappop(h)
+    print(t.pri, t.name)

@@ -1,0 +1,3 @@
+# Builtin values: the output is the same as in Python.
+xs = ["bb", "a"]
+print(list(map(len, xs)), sorted(xs, key=len), list(map(str, [1, 2])), list(map(int, ["3"])))

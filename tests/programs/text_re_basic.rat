@@ -1,0 +1,27 @@
+# Re basic: the output is the same as in Python.
+import re
+m = re.search(r"(\d+)-(\d+)", "tel 555-1234 x")
+if m:
+    print(m.group(), m.group(1), m.group(2), m.start(), m.end(), m.span(1), m[2], m)
+print(re.findall(r"\w+", "a bc, d_1"), re.findall(r"(\w)\w*", "ab cd"), re.findall(r"(\w+)=(\d+)", "a=1 b=22"))
+print(re.sub(r"\s+", " ", "a   b \n c"), re.sub(r"(\w+) (\w+)", r"\2 \1", "hello world foo bar"), re.sub("a", "b", "aaa", count=2))
+print(re.split(r"[,;]\s*", "a, b;c,d"), re.split(r"(,)", "a,b,c"), re.split(",", "a,b,c", maxsplit=1))
+print(re.match("b", "ab") is None, re.fullmatch(r"\d+", "123") is not None, bool(re.match("a", "ab")))
+p = re.compile(r"(?P<y>\d{4})-(?P<m>\d\d)", re.IGNORECASE)
+m2 = p.search("on 2024-05 ok")
+if m2:
+    print(m2.group("y"), m2["m"], m2.groupdict())
+print([x.group() for x in p.finditer("2024-05 2023-11")], p.findall("2024-05 2023-11"), p.sub("D", "a 2024-05 b"), p.pattern)
+print(re.sub(r"\d+", lambda m: str(int(m.group()) * 2), "a1 b22"), re.escape("a.b*c"))
+def up(m: re.Match) -> str:
+    return m.group(0).upper()
+print(re.sub(r"\b\w", up, "hello big world"), re.subn("l", "L", "hello"))
+for bad in ["(", "[a", "*", "a**", "(?P<n>a)(?P<n>b)", "\\", ")"]:
+    try:
+        re.compile(bad)
+        print("ok")
+    except re.error as e:
+        print("bad")
+if (k := re.match(r"(\w+)", "abc def")) is not None:
+    print(k.group(1))
+print(re.findall("^a", "a\nab\nb", re.M), re.findall("a.b", "a\nb", re.S | re.I), re.sub("x*", "-", "abxd"))

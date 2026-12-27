@@ -1,0 +1,42 @@
+# Iterables: the output is the same as in Python.
+from typing import Iterable, Iterator, Sequence, TypeVar, Collection, Mapping
+T = TypeVar("T")
+def total(xs: Iterable[int]) -> int:
+    t = 0
+    for x in xs:
+        t += x
+    return t
+def twice(xs: Iterable[int]) -> tuple[int, int]:
+    return max(xs), len(list(xs))
+def evens(xs: Iterable[int]) -> Iterator[int]:
+    for x in xs:
+        if x % 2 == 0:
+            yield x
+def count_from(n: int) -> Iterator[int]:
+    while True:
+        yield n
+        n += 1
+def take(n: int, xs: Iterable[T]) -> list[T]:
+    out: list[T] = []
+    if n == 0:
+        return out
+    for x in xs:
+        out.append(x)
+        if len(out) == n:
+            break
+    return out
+def last(xs: Sequence[T]) -> T:
+    return xs[-1]
+def size(xs: Collection[int]) -> int:
+    return len(xs)
+def show(m: Mapping[str, int]) -> str:
+    return ",".join(f"{k}={v}" for k, v in m.items())
+print(total([1, 2]), total({3, 4}), total(range(5)), total(x * x for x in range(3)), total((1, 2, 3)), total({5: 1, 6: 2}))
+print(twice([3, 4]), take(3, evens(count_from(1))), take(2, "hello"), take(2, [1.5, 2.5, 3.5]))
+print(last([1, 2]), last("abc"), last(range(4)), size({1, 2}), show({"a": 1}))
+print(list(evens(evens(range(10)))), sum(evens([1, 2, 4])))
+def pairs(xs: Iterable[T], ys: Iterable[T]) -> Iterator[tuple[T, T]]:
+    for x in xs:
+        yield x, x
+    yield from zip(ys, ys)
+print(list(pairs([1], (2, 3))))

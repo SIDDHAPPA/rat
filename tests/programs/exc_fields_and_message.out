@@ -1,0 +1,6 @@
+home
+HE 500 broken broken HttpError('broken')
+NF /y 404 no such page: /y NotFound('no such page: /y')
+404 True no such page: /q
+/q
+no such page: /q NotFound('no such page: /q')

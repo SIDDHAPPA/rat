@@ -1,0 +1,26 @@
+# Loads: the output is the same as in Python.
+import json
+a: dict[str, int] = json.loads('{"b": 1, "a": 2, "b": 3}')
+print(a, a["b"])
+def read(s: str) -> list[list[float]]:
+    return json.loads(s)
+print(read("[[1.5, 2.25], []]"))
+u: dict[str, int | str | float | list[str] | None | bool] = json.loads(' {"i": 1, "f": 1.5, "s": "x\\u00e9\\n\\ud83d\\ude00", "l": ["p", "q"], "n": null, "t": true} ')
+print(u)
+for k, v in u.items():
+    if isinstance(v, bool):
+        print(k, "bool")
+    elif isinstance(v, int):
+        print(k, v + 1)
+    elif isinstance(v, list):
+        print(k, len(v))
+for bad in ["", "[1,]", "{\"a\" 1}", "{a: 1}", "[1 2]", "[1] x", "\"abc", "[1,\n 2,\n x]", "\"\\q\"", "nul", "{\"a\": 1,}", "-", "[01]", "\"\t\""]:
+    try:
+        v2: list[int] = json.loads(bad)
+        print(v2)
+    except json.JSONDecodeError as e:
+        print("bad", e)
+try:
+    v3: list[int] = json.loads("[")
+except ValueError as e:
+    print("value error", e)

@@ -54,7 +54,7 @@ class Again:
 
     def __init__(self, xs: list[int], limit: int):
         self.first = xs
-        self.second = xs
+        self.second = xs.copy()
         self.second.append(len(xs))
         if len(xs) > limit:
             raise ValueError(f"too long {xs}")

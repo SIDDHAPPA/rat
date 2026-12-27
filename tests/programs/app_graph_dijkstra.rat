@@ -1,0 +1,47 @@
+# Graph dijkstra: the output is the same as in Python.
+import heapq
+from collections import defaultdict, deque
+import math
+
+class Graph:
+    def __init__(self) -> None:
+        self.adj: dict[str, list[tuple[str, int]]] = defaultdict(list)
+
+    def add(self, a: str, b: str, w: int) -> None:
+        self.adj[a].append((b, w))
+        self.adj[b].append((a, w))
+
+    def shortest(self, src: str) -> dict[str, float]:
+        dist = {n: math.inf for n in self.adj}
+        dist[src] = 0
+        heap = [(0.0, src)]
+        while heap:
+            d, u = heapq.heappop(heap)
+            if d > dist[u]:
+                continue
+            for v, w in self.adj[u]:
+                nd = d + w
+                if nd < dist[v]:
+                    dist[v] = nd
+                    heapq.heappush(heap, (nd, v))
+        return dist
+
+    def bfs(self, src: str) -> list[str]:
+        seen = {src}
+        q = deque([src])
+        out = []
+        while q:
+            u = q.popleft()
+            out.append(u)
+            for v, _ in self.adj[u]:
+                if v not in seen:
+                    seen.add(v)
+                    q.append(v)
+        return out
+
+g = Graph()
+for a, b, w in [("a", "b", 4), ("a", "c", 1), ("c", "b", 2), ("b", "d", 5)]:
+    g.add(a, b, w)
+d = g.shortest("a")
+print({k: int(v) for k, v in d.items()})
+print(g.bfs("a"))

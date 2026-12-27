@@ -1,0 +1,10 @@
+# Textwrap pprint time: the output is the same as in Python.
+import time
+import textwrap
+start = time.perf_counter()
+print(textwrap.dedent("""
+    a
+      b
+""").strip())
+print(textwrap.fill("the quick brown fox jumps over", 12))
+print(time.perf_counter() - start < 5)

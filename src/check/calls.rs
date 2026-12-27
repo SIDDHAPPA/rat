@@ -140,7 +140,7 @@ fn changed_by_call<'a>(expr: &'a Expr, typed: &'a Typed) -> Vec<&'a str> {
     changed_places(expr, typed).into_iter().filter_map(|p| changed_root(p, typed)).collect()
 }
 
-fn changed_places<'a>(expr: &'a Expr, typed: &'a Typed) -> Vec<&'a Expr> {
+pub fn changed_places<'a>(expr: &'a Expr, typed: &'a Typed) -> Vec<&'a Expr> {
     let ExprKind::Call { callee, args } = &expr.kind else {
         return Vec::new();
     };
@@ -153,7 +153,7 @@ fn changed_places<'a>(expr: &'a Expr, typed: &'a Typed) -> Vec<&'a Expr> {
     {
         let ty = typed.node_types.get(&recv.id);
         let is_list = matches!(ty, Some(Type::List(_)));
-        let is_dict = matches!(ty, Some(Type::Dict(_, _) | Type::HashDict(_, _)));
+        let is_dict = matches!(ty, Some(Type::Dict(_, _)));
         if !matches!(ty, Some(Type::Str)) && is_mutating_builtin_method(is_list, is_dict, method) {
             places.push(recv.as_ref());
         }
@@ -540,7 +540,7 @@ impl LostChanges<'_, '_> {
     }
 }
 
-fn pattern_names(pat: &Pattern, out: &mut HashSet<String>) {
+pub fn pattern_names(pat: &Pattern, out: &mut HashSet<String>) {
     match &pat.kind {
         PatternKind::Bind(n) => {
             out.insert(n.clone());
@@ -568,6 +568,83 @@ pub fn check_lost_changes(program: &Program, typed: &Typed, diags: &mut Vec<Diag
             check.stmt(s);
         }
     }
+}
+
+/// The fields and methods that a method uses through `self`, or None if it uses `self` as a whole.
+pub fn fields_used(f: &FnDef) -> Option<HashSet<String>> {
+    let (mut fields, mut selfs) = (HashSet::new(), 0);
+    let mut on_self = 0;
+    walk_stmts(&f.body, &mut |e| match &e.kind {
+        ExprKind::Name(n) if n == "self" => selfs += 1,
+        ExprKind::Attr { value, name } if matches!(&value.kind, ExprKind::Name(n) if n == "self") => {
+            on_self += 1;
+            fields.insert(name.clone());
+        }
+        _ => {}
+    });
+    (selfs == on_self).then_some(fields)
+}
+
+/// Finds arguments like `self.root` of `self.insert(self.root, x)` where nothing in the method uses
+/// `self.root`, so that it can change both.
+pub fn find_apart(program: &Program, typed: &Typed) -> HashSet<NodeId> {
+    let fns = bodies(program, typed);
+    let mut used: HashMap<&str, Vec<Option<HashSet<String>>>> = HashMap::new();
+    for (key, f) in &fns {
+        if let Some((_, method)) = key.split_once("::") {
+            used.entry(method).or_default().push(fields_used(f));
+        }
+    }
+    let is_field = |name: &str| typed.classes.values().any(|c| c.fields.iter().any(|f| f.name == name));
+    // Any method of the same name counts, so that it holds for subclasses too.
+    let leaves_alone = |method: &str, field: &str| {
+        let (mut seen, mut todo) = (HashSet::new(), vec![method.to_string()]);
+        while let Some(m) = todo.pop() {
+            if !seen.insert(m.clone()) {
+                continue;
+            }
+            let Some(bodies) = used.get(m.as_str()) else { return false };
+            for names in bodies {
+                let Some(names) = names else { return false };
+                if names.contains(field) {
+                    return false;
+                }
+                todo.extend(names.iter().filter(|n| !is_field(n)).cloned());
+            }
+        }
+        true
+    };
+    let mut apart = HashSet::new();
+    let mut visit = |e: &Expr| {
+        let ExprKind::Call { callee, args } = &e.kind else { return };
+        let Some(info @ CallInfo { kind: CallKind::ClassMethod { method, .. }, .. }) = typed.call_info.get(&e.id) else {
+            return;
+        };
+        let Some(modes) = call_modes(info, callee, args, typed) else { return };
+        let Some((object, _)) = modes.receiver else { return };
+        let Some((root, steps)) = place_path(object) else { return };
+        if !steps.iter().all(|s| matches!(s.kind, ExprKind::Attr { .. })) {
+            return;
+        }
+        let changed: Vec<_> = modes.args.iter().filter(|(_, m)| *m == ParamMode::BorrowMut).collect();
+        let [(arg, _)] = changed[..] else { return };
+        let Some((arg_root, arg_steps)) = place_path(arg) else { return };
+        let is_inside = arg_root == root && may_overlap(object, arg, false) && arg_steps.len() > steps.len();
+        let is_apart = is_inside
+            && matches!(&arg_steps[steps.len()].kind, ExprKind::Attr { name, .. } if leaves_alone(method, name));
+        if is_apart {
+            apart.insert(arg.id);
+        }
+    };
+    for (_, f) in &fns {
+        walk_stmts(&f.body, &mut visit);
+    }
+    for item in &program.items {
+        if let TopItem::Stmt(s) = item {
+            walk_stmts(std::slice::from_ref(s), &mut visit);
+        }
+    }
+    apart
 }
 
 /// Report programs whose in-place changes can't be expressed: one variable modified through two
@@ -624,6 +701,9 @@ pub fn check_mutation(program: &Program, typed: &Typed, diags: &mut Vec<Diagnost
                 return;
             };
             for (i, b) in places.iter().enumerate() {
+                if typed.apart_args.contains(&b.id) {
+                    continue;
+                }
                 if let Some(a) = places[..i].iter().find(|a| may_overlap(a, b, via_value)) {
                     let root = place_path(a).map(|(r, _)| r).unwrap_or("value");
                     diags.push(
@@ -982,13 +1062,7 @@ pub fn find_returns_self(program: &Program, typed: &Typed) -> HashSet<String> {
     let fns = bodies(program, typed);
     let mut found = HashSet::new();
     for (key, f) in &fns {
-        let mut returns = 0;
-        let mut only_self = typed.func_sigs.get(key).is_some_and(|s| s.is_method && s.has_self);
-        walk_returns(&f.body, &mut |value| {
-            returns += 1;
-            only_self &= matches!(value.map(|e| &e.kind), Some(ExprKind::Name(n)) if n == "self");
-        });
-        if only_self && returns > 0 {
+        if typed.func_sigs.get(key).is_some_and(|s| s.is_method && s.has_self) && only_returns_self(f) {
             found.insert(key.clone());
         }
     }
@@ -1002,6 +1076,16 @@ pub fn find_returns_self(program: &Program, typed: &Typed) -> HashSet<String> {
         })
     };
     found.iter().filter(|k| same_in_subclasses(k)).cloned().collect()
+}
+
+/// Is every `return` of `f` a `return self`?
+pub fn only_returns_self(f: &FnDef) -> bool {
+    let (mut returns, mut only_self) = (0, true);
+    walk_returns(&f.body, &mut |value| {
+        returns += 1;
+        only_self &= matches!(value.map(|e| &e.kind), Some(ExprKind::Name(n)) if n == "self");
+    });
+    only_self && returns > 0
 }
 
 fn walk_returns(stmts: &[Stmt], visit: &mut dyn FnMut(Option<&Expr>)) {

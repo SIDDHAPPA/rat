@@ -1,0 +1,10 @@
+import _ospath
+
+extern def glob_in(path: str, pattern: str) -> list[str] = "rat_os_glob"
+
+
+def glob(pathname: str, recursive: bool = False) -> list[str]:
+    if pathname.startswith("/"):
+        return glob_in("/", pathname)
+    found = glob_in(".", pathname)
+    return [p[2:] for p in found]

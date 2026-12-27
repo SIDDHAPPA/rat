@@ -1,0 +1,11 @@
+# Percent: the output is the same as in Python.
+name, n, x = "bob", 5, 3.14159
+print("%s has %d items at %.2f%%" % (name, n, x))
+print("%5d|%-5d|%05d|%+d" % (n, n, n, n))
+print("%10s|%-10s|%.2s" % (name, name, name))
+print("%s" % name, "%d" % n, "%r" % name, "%x %X %o" % (255, 255, 8), "%e" % x, "%8.3f" % x)
+print("%(a)s-%(b)03d" % {"a": "z", "b": 7})
+p = (1, "q")
+print("%d/%s" % p)
+print("%s %s" % ([1, 2], {"a": 1}), "%c" % "x", "100%%" % ())
+print("Total: %6.2f" % (x * 2) + "!")

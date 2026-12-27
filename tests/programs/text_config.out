@@ -1,0 +1,3 @@
+[Item(name='pen', price=1.5, tags=['a']), Item(name='ink', price=2.25, tags=[])]
+[{"name": "pen", "price": 1.5, "tags": ["a"]}, {"name": "ink", "price": 2.25, "tags": []}]
+[{"name":"pen","price":1.5,"tags":["a"]},{"name":"ink","price":2.25,"tags":[]}]

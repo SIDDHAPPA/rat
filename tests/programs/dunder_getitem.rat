@@ -1,0 +1,16 @@
+# Getitem: the output is the same as in Python.
+class Grid:
+    def __init__(self) -> None:
+        self.cells: list[int] = [1, 2, 3]
+    def __getitem__(self, i: int) -> int:
+        return self.cells[i]
+    def __setitem__(self, i: int, v: int) -> None:
+        self.cells[i] = v
+    def __contains__(self, v: int) -> bool:
+        return v in self.cells
+    def __len__(self) -> int:
+        return len(self.cells)
+g = Grid()
+g[0] = 5
+g[1] += 1
+print(g[0], g[1], 3 in g, 9 in g, len(g))

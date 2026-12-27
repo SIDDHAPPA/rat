@@ -1,0 +1,11 @@
+# Csv json like: the output is the same as in Python.
+import json
+rows = [r.split(",") for r in "id,name,score\n1,Ann,9.5\n2,Bob,7.25".split("\n")]
+head, body = rows[0], rows[1:]
+recs = [dict(zip(head, r)) for r in body]
+print(recs)
+total = sum(float(r["score"]) for r in recs)
+print(f"avg={total / len(recs):.3f}")
+data = {"a": [1, 2], "b": [3]}
+print(json.dumps(data))
+print(json.dumps({"x": 1, "y": 2}, indent=2))

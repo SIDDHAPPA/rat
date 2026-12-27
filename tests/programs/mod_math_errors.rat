@@ -1,0 +1,11 @@
+# Math errors: the output is the same as in Python.
+import math
+for x in [-1.0, 0.0]:
+    try:
+        print(math.log2(x))
+    except ValueError as e:
+        print("bad", e)
+try:
+    math.factorial(-1)
+except ValueError as e:
+    print(e)

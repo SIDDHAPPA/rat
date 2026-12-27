@@ -119,7 +119,7 @@ impl Lifter<'_> {
     }
 
     fn lift(&mut self, class: &str, type_params: &[TypeParam], mut f: FnDef) -> Option<FnDef> {
-        if f.name.starts_with("__") && f.name.ends_with("__") {
+        if f.name.starts_with("__") && f.name.ends_with("__") && (f.is_async || f.name != "__iter__") {
             let what = if f.is_async { "be `async`" } else { "have a `yield`" };
             self.error(format!("`{}` can't {}", f.name, what), f.name_span);
             return None;

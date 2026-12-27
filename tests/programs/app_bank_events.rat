@@ -1,0 +1,29 @@
+# Bank events: the output is the same as in Python.
+from typing import Callable, Protocol
+class Event:
+    def __init__(self, name: str, amount: float) -> None:
+        self.name = name
+        self.amount = amount
+Handler = Callable[[Event], None]
+class Bus:
+    def __init__(self) -> None:
+        self.handlers: dict[str, list[Handler]] = {}
+    def on(self, name: str, h: Handler) -> None:
+        self.handlers.setdefault(name, []).append(h)
+    def emit(self, e: Event) -> int:
+        hs = self.handlers.get(e.name, [])
+        for h in hs:
+            h(e)
+        return len(hs)
+total = 0.0
+log = []
+def add(e: Event) -> None:
+    global total
+    total += e.amount
+def note(e: Event) -> None:
+    log.append(f"{e.name}={e.amount:g}")
+bus = Bus()
+bus.on("in", add)
+bus.on("in", note)
+bus.on("out", lambda e: note(e))
+print(bus.emit(Event("in", 5)), bus.emit(Event("out", 2.5)), bus.emit(Event("x", 1)), total, log)

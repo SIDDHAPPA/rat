@@ -1,0 +1,2 @@
+`is` only works with `None`, enum members and `bool`s in Rat
+5:7

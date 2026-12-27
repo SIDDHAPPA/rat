@@ -3,10 +3,15 @@ pub mod builtins;
 pub mod callables;
 pub mod calls;
 pub mod changes;
+mod aliases;
+pub mod copies;
+pub mod hashable;
 pub mod infer;
+pub use infer::is_json;
 pub mod modes;
 pub mod moves;
 pub mod rewrite;
+pub mod text_methods;
 
 use crate::scope::original_names;
 use crate::ast::{BinOp, CrateSpec, Expr, ExprKind, NodeId, Program, Stmt, TypeParam};
@@ -18,7 +23,35 @@ pub const TOPLEVEL_ID: NodeId = NodeId(u32::MAX);
 /// Where `Typed::locals` has the top-level variables that functions use too.
 pub const GLOBALS_ID: NodeId = NodeId(u32::MAX - 1);
 
+/// The class above a built-in exception class. The runtime uses this function too.
+pub fn builtin_exception_base(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "BaseException" => return None,
+        "Exception" | "KeyboardInterrupt" => "BaseException",
+        "FileNotFoundError" | "PermissionError" | "FileExistsError" | "IsADirectoryError" | "NotADirectoryError"
+        | "ConnectionError" | "TimeoutError" | "InterruptedError" | "BlockingIOError" => "OSError",
+        "BrokenPipeError" | "ConnectionAbortedError" | "ConnectionRefusedError" | "ConnectionResetError" => {
+            "ConnectionError"
+        }
+        "RecursionError" | "NotImplementedError" => "RuntimeError",
+        "ZeroDivisionError" | "OverflowError" | "FloatingPointError" => "ArithmeticError",
+        "IndexError" | "KeyError" => "LookupError",
+        "UnicodeError" => "ValueError",
+        "ModuleNotFoundError" => "ImportError",
+        "UnboundLocalError" => "NameError",
+        "DeprecationWarning" | "RuntimeWarning" | "UserWarning" => "Warning",
+        n if is_exception(n) => "Exception",
+        _ => return None,
+    })
+}
+
+/// Is `name` an exception class of Python?
+pub fn is_exception(name: &str) -> bool {
+    BUILTIN_EXCEPTIONS.contains(&name)
+}
+
 pub const BUILTIN_EXCEPTIONS: &[&str] = &[
+    "BaseException",
     "Exception",
     "ArithmeticError",
     "ZeroDivisionError",
@@ -38,6 +71,33 @@ pub const BUILTIN_EXCEPTIONS: &[&str] = &[
     "FileNotFoundError",
     "EOFError",
     "StopIteration",
+    "AttributeError",
+    "BlockingIOError",
+    "BrokenPipeError",
+    "BufferError",
+    "ConnectionError",
+    "ConnectionAbortedError",
+    "ConnectionRefusedError",
+    "ConnectionResetError",
+    "FileExistsError",
+    "FloatingPointError",
+    "ImportError",
+    "InterruptedError",
+    "IsADirectoryError",
+    "KeyboardInterrupt",
+    "MemoryError",
+    "ModuleNotFoundError",
+    "NotADirectoryError",
+    "PermissionError",
+    "SyntaxError",
+    "SystemError",
+    "TimeoutError",
+    "UnboundLocalError",
+    "UnicodeError",
+    "Warning",
+    "DeprecationWarning",
+    "RuntimeWarning",
+    "UserWarning",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +112,8 @@ pub struct ParamInfo {
     pub name: String,
     pub ty: Type,
     pub default: Option<Expr>,
+    /// Does it take anything that can be looped over, like an `Iterable`?
+    pub takes_items: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -92,6 +154,7 @@ pub struct ClassInfo {
     pub fields: Vec<FieldInfo>,
     pub methods: Vec<String>,
     pub has_init: bool,
+    pub is_frozen: bool,
     pub has_str: bool,
 }
 
@@ -239,8 +302,17 @@ pub struct Typed {
     pub property_reads: HashMap<NodeId, String>,
     /// `a += b` on classes: the assignment it stands for.
     pub operator_stmts: HashMap<NodeId, Stmt>,
+    /// Arguments `self.root` of `self.insert(self.root)`, where the method doesn't use `self.root`.
+    pub apart_args: HashSet<NodeId>,
+    /// Lambdas that are gone right after the call that gets them. They can borrow what they use,
+    /// if true.
+    pub direct_lambdas: HashMap<NodeId, bool>,
+    /// Statements to put before others.
+    pub stmts_before: HashMap<NodeId, Vec<Stmt>>,
     /// Calls of `__iadd__` and the like that stand for `a += b`.
     pub in_place_calls: Vec<(NodeId, Span)>,
+    /// The `x` of `with x as y` where `y` is `x` itself.
+    pub with_self: HashSet<NodeId>,
     /// The parsed template of each `"...".format(...)` call.
     pub formats: HashMap<NodeId, Vec<FormatPart>>,
 }
@@ -267,6 +339,7 @@ pub fn operator_methods(op: BinOp) -> Option<(&'static str, &'static str)> {
         BinOp::BitAnd => ("__and__", "__rand__"),
         BinOp::Shl => ("__lshift__", "__rlshift__"),
         BinOp::Shr => ("__rshift__", "__rrshift__"),
+        BinOp::MatMul => ("__matmul__", "__rmatmul__"),
         BinOp::Or | BinOp::And => return None,
     })
 }
@@ -340,7 +413,7 @@ impl Typed {
 
     /// Can `isinstance(x, target)` be true for an `x` of type `ty`, and must it be?
     pub fn instance_of(&self, ty: &Type, target: &str) -> (bool, bool) {
-        let is_it = |c: &str| self.is_subtype(c, target) || self.implements(c, target);
+        let is_it = |c: &str| self.is_subtype(c, target) || self.implements(c, target) || self.is_exception_below(c, target);
         let all_of = |classes: Vec<&String>| {
             let some = classes.iter().any(|c| is_it(c));
             (some, some && classes.iter().all(|c| is_it(c)))
@@ -357,6 +430,10 @@ impl Typed {
                 let each: Vec<_> = ts.iter().map(|t| self.instance_of(t, target)).collect();
                 (each.iter().any(|e| e.0), each.iter().all(|e| e.1))
             }
+            Type::Exception => {
+                let is_one = is_exception(target) || self.exception_base(target).is_some();
+                (is_one, target == "BaseException")
+            }
             t => (t.is_builtin(target), t.is_builtin(target)),
         }
     }
@@ -371,6 +448,7 @@ impl Typed {
             .or_else(|| {
                 find(&|m| matches!((m, got), (Type::Protocol(p), Type::Class(c)) if self.implements(c, p)))
             })
+            .or_else(|| find(&|m| *m == Type::Exception && self.is_raisable(got)))
             .or_else(|| find(&|m| *m == Type::Float && *got == Type::Int))
             .or_else(|| {
                 let kind = got.builtin_name().filter(|_| got.has_unresolved_var())?;
@@ -431,6 +509,29 @@ impl Typed {
         }
     }
 
+    /// Can values of the class or enum `ty` be dict keys?
+    pub fn is_hashable(&self, ty: &Type) -> bool {
+        match ty {
+            Type::Enum(e, args) => {
+                args.is_empty() && self.enums.get(e).is_some_and(|e| e.variants.iter().all(|v| v.fields.is_empty()))
+            }
+            Type::Class(c) => {
+                let is_alone = self.class_bases.get(c).is_none_or(|b| b.is_none())
+                    && self.class_descendants.get(c).is_none_or(|d| d.is_empty());
+                let is_key = |t: &Type| t.is_valid_dict_key(&|t| self.is_hashable(t));
+                let is_frozen = self.classes.get(c).is_some_and(|c| c.is_frozen && c.fields.iter().all(|f| is_key(&f.ty)));
+                is_alone && (self.has_own_hash(c) || is_frozen && !self.has_method(c, "__eq__"))
+            }
+            _ => false,
+        }
+    }
+
+    /// Does the class define `__eq__` and a `__hash__` that only reads the object?
+    pub fn has_own_hash(&self, class: &str) -> bool {
+        let sig = self.func_sigs.get(&format!("{}::__hash__", class));
+        self.has_method(class, "__eq__") && sig.is_some_and(|s| !s.self_mut && s.params.is_empty())
+    }
+
     pub fn has_method(&self, type_name: &str, method: &str) -> bool {
         self.methods_of(type_name).iter().any(|m| m == method)
     }
@@ -469,6 +570,38 @@ impl Typed {
             ExprKind::Attr { value, .. } | ExprKind::Index { value, .. } => self.place_root(value),
             ExprKind::Call { .. } => self.place_root(self.returned_receiver(expr)?),
             _ => None,
+        }
+    }
+
+    /// Is `name` an exception class without fields and methods?
+    pub fn is_plain_exception(&self, name: &str) -> bool {
+        !self.classes.contains_key(name) && (is_exception(name) || self.exception_base(name).is_some())
+    }
+
+    fn exception_base(&self, name: &str) -> Option<&str> {
+        self.user_exceptions.iter().find(|(n, _)| n == name).map(|(_, base)| base.as_str())
+    }
+
+    /// Can a value of the type `ty` be raised?
+    pub fn is_raisable(&self, ty: &Type) -> bool {
+        match ty {
+            Type::Exception => true,
+            Type::Class(c) => self.exception_base(c).is_some(),
+            _ => false,
+        }
+    }
+
+    /// Is `name` the exception class `target`, or below it?
+    pub fn is_exception_below(&self, name: &str, target: &str) -> bool {
+        let mut at = name;
+        loop {
+            if at == target {
+                return true;
+            }
+            at = match self.exception_base(at).or_else(|| builtin_exception_base(at)) {
+                Some(base) => base,
+                None => return false,
+            };
         }
     }
 
@@ -511,10 +644,31 @@ fn check_unique_items(program: &Program) -> Result<(), Vec<Diagnostic>> {
 }
 
 pub fn check(program: &mut Program) -> Result<Typed, Vec<Diagnostic>> {
-    check_program(program).map_err(|mut diags| {
+    hashable::mark(program);
+    let result = check_unique_items(program).and_then(|()| crate::fields::set_types(program)).and_then(|()| {
+        let original = program.clone();
+        let mut plan = aliases::Plan::new();
+        check_program(program, &mut plan).or_else(|diags| {
+            if plan.is_empty() {
+                return Err(diags);
+            }
+            // Changes would be lost, but not if some names stand for the places they come from.
+            let mut again = original;
+            aliases::apply(&mut again, &plan);
+            match check_program(&mut again, &mut aliases::Plan::new()) {
+                Ok(typed) => {
+                    *program = again;
+                    Ok(typed)
+                }
+                Err(left) if left.iter().all(|d| diags.contains(d)) => Err(left),
+                Err(_) => Err(diags),
+            }
+        })
+    });
+    result.map_err(|mut diags| {
         for d in &mut diags {
-            d.message = original_names(&d.message);
-            d.help = d.help.take().map(|h| original_names(&h));
+            d.message = crate::modules::show_module_names(&original_names(&d.message));
+            d.help = d.help.take().map(|h| crate::modules::show_module_names(&original_names(&h)));
         }
         // The value of a constant is checked where it is and again for the functions that read it.
         let mut seen = HashSet::new();
@@ -523,8 +677,8 @@ pub fn check(program: &mut Program) -> Result<Typed, Vec<Diagnostic>> {
     })
 }
 
-fn check_program(program: &mut Program) -> Result<Typed, Vec<Diagnostic>> {
-    check_unique_items(program)?;
+/// `plan` gets what `aliases` can do about changes that would be lost.
+fn check_program(program: &mut Program, plan: &mut aliases::Plan) -> Result<Typed, Vec<Diagnostic>> {
     let mut typed = infer::infer_program(program)?;
     rewrite::apply_operators(program, &typed);
     let program = &*program;
@@ -534,6 +688,10 @@ fn check_program(program: &mut Program) -> Result<Typed, Vec<Diagnostic>> {
     typed.callables = Some(callables::trace(program, &typed));
     modes::analyze_modes(program, &mut typed);
     calls::check_lost_changes(program, &typed, &mut lost_changes);
+    copies::check_copies(program, &typed, &mut lost_changes);
+    if !lost_changes.is_empty() {
+        *plan = aliases::plan(program, &typed);
+    }
     typed.callables = None;
     typed.unclear_params.clear();
     modes::analyze_modes(program, &mut typed);
@@ -564,6 +722,7 @@ fn check_program(program: &mut Program) -> Result<Typed, Vec<Diagnostic>> {
             );
         }
     }
+    typed.apart_args = calls::find_apart(program, &typed);
     calls::check_mutation(program, &typed, &mut diags);
     diags.extend(lost_changes);
     calls::check_async_changes(program, &typed, &mut diags);

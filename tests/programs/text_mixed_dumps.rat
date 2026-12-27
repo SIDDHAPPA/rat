@@ -1,0 +1,9 @@
+# Mixed dumps: the output is the same as in Python.
+import json
+name = "Ann"
+tags = ["a", "b"]
+counts = {"x": 1}
+print(json.dumps({"name": name, "age": 3, "h": 1.5, "tags": tags, "c": counts, "none": None, "sub": {"k": 1, "z": "s"}, "l": [1, "a", None, 2.0], "e": [], "f": {}}, indent=2))
+print(json.dumps([{"id": 1, "n": "a"}, {"id": 2, "n": None}]))
+people = [("Ann", 3), ("Bob", 4)]
+print(json.dumps([{"name": n, "age": a} for n, a in people]))

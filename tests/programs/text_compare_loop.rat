@@ -1,0 +1,21 @@
+from collections import defaultdict
+g = defaultdict(list)
+g[1].append(2)
+print(g[1] == g[2], g[1] != [2], [2] == g[1], len(g))
+xs = ["a", "b"]
+
+
+def pop() -> str:
+    return xs.pop()
+print(xs[-1] == pop(), xs)
+s = "abc"
+for c in s:
+    s += c
+print(s, "a" == "a", "a" < s, s > "b", s[0] == "a", "a" == s[0], s[1:] == "bcabc", s == s[::-1])
+for i, c in enumerate("héy", 1):
+    print(i, c)
+o: str | None = "x"
+print(o == "x", "x" == o, None == o, o in ("x", "y"), "x" in xs)
+print([c for c in "aé"], [(i, c) for i, c in enumerate("ab")], (1, "a") == (1, "a"), xs == ["a"])
+t = "q" if s == "" else "r"
+print(t, max("a", "b") == "b", "a" <= "a" <= "b", "{x}" == "{" + "x}")

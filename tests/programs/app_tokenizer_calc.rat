@@ -1,0 +1,92 @@
+# Tokenizer calc: the output is the same as in Python.
+from enum import Enum
+from typing import Union
+
+class Kind(Enum):
+    NUM = 1
+    OP = 2
+    LP = 3
+    RP = 4
+
+class Token:
+    def __init__(self, kind: Kind, text: str) -> None:
+        self.kind = kind
+        self.text = text
+    def __repr__(self) -> str:
+        return f"Token({self.kind}, {self.text!r})"
+
+def tokenize(src: str) -> list[Token]:
+    out: list[Token] = []
+    i = 0
+    while i < len(src):
+        c = src[i]
+        if c.isspace():
+            i += 1
+        elif c.isdigit() or c == ".":
+            j = i
+            while j < len(src) and (src[j].isdigit() or src[j] == "."):
+                j += 1
+            out.append(Token(Kind.NUM, src[i:j]))
+            i = j
+        elif c in "+-*/":
+            out.append(Token(Kind.OP, c))
+            i += 1
+        elif c == "(":
+            out.append(Token(Kind.LP, c))
+            i += 1
+        elif c == ")":
+            out.append(Token(Kind.RP, c))
+            i += 1
+        else:
+            raise SyntaxError(f"bad char {c!r} at {i}")
+    return out
+
+class Parser:
+    def __init__(self, tokens: list[Token]) -> None:
+        self.tokens = tokens
+        self.pos = 0
+
+    def peek(self) -> str:
+        return self.tokens[self.pos].text if self.pos < len(self.tokens) else ""
+
+    def take(self) -> Token:
+        t = self.tokens[self.pos]
+        self.pos += 1
+        return t
+
+    def expr(self) -> float:
+        v = self.term()
+        while self.peek() in ("+", "-"):
+            if self.take().text == "+":
+                v += self.term()
+            else:
+                v -= self.term()
+        return v
+
+    def term(self) -> float:
+        v = self.factor()
+        while self.peek() in ("*", "/"):
+            op = self.take().text
+            r = self.factor()
+            v = v * r if op == "*" else v / r
+        return v
+
+    def factor(self) -> float:
+        t = self.take()
+        if t.kind == Kind.NUM:
+            return float(t.text)
+        if t.kind == Kind.LP:
+            v = self.expr()
+            self.take()
+            return v
+        if t.text == "-":
+            return -self.factor()
+        raise ValueError(f"unexpected {t}")
+
+for s in ["1 + 2 * 3", "(1+2)*3", "-4 / (2 - 2)", "2 * $", "* 3", "10 / 4 - 1.5"]:
+    try:
+        print(s, "=", Parser(tokenize(s)).expr())
+    except ZeroDivisionError as e:
+        print(s, "zero", e)
+    except (SyntaxError, ValueError) as e:
+        print(s, type(e).__name__, e)

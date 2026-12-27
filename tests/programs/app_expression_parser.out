@@ -1,0 +1,7 @@
+1 + 2 * 3 = 7.0
+(1+2)*3 - 4/2 = 7.0
+-(2.5)*2 = -5.0
+math: division by zero
+error: expected ) at 2 2
+error: bad char '$' at 2 2
+error: unexpected OP:* at 1 1

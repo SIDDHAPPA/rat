@@ -1,0 +1,6 @@
+# Enum value: the output is the same as in Python.
+from enum import Enum
+class C(Enum):
+    RED = 1
+    GREEN = "g"
+print(C.RED.value, C.GREEN.value)

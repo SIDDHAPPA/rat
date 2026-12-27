@@ -1,0 +1,19 @@
+# Operator: the output is the same as in Python.
+import operator
+from typing import Callable
+from operator import itemgetter, attrgetter, mul
+from functools import reduce
+d = {"a": 3, "b": 1}
+print(sorted(d.items(), key=itemgetter(1)), max(d.items(), key=operator.itemgetter(1))[0], reduce(mul, [1, 2, 3, 4]), reduce(operator.add, ["a", "b"]))
+class P:
+    def __init__(self, n: str, a: int) -> None:
+        self.n = n
+        self.a = a
+ps = [P("x", 3), P("y", 1), P("a", 1)]
+print([p.n for p in sorted(ps, key=attrgetter("a"))], [p.n for p in sorted(ps, key=attrgetter("a", "n"))])
+rows = [{"k": 2}, {"k": 1}]
+print(sorted(rows, key=itemgetter("k")), operator.add(1, 2), operator.neg(5))
+OPS: dict[str, Callable[[int, int], int]] = {"+": operator.add, "-": operator.sub, "*": operator.mul}
+def ev(a: int, op: str, b: int) -> int:
+    return OPS[op](a, b)
+print(ev(6, "-", 2), ev(6, "*", 2))

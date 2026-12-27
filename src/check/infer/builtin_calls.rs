@@ -1,13 +1,57 @@
 //! Checking built-in functions and the methods of built-in types.
 
 use super::*;
-use crate::parser::{AT_LEAST, EXACTLY, MERGE, NO_NAMES, SET_SLICE, SHOW_REPR, SHOW_STR, UNPACK};
+use crate::check::text_methods::{text_method, Arg, TextMethod, TEXT_METHODS};
+use crate::parser::{AT_LEAST, COLUMNS, EXACTLY, FORMAT, JSON_DUMPS, JSON_LOADS, MERGE, NO_NAMES, SET_SLICE, SHOW_REPR, SHOW_STR, TYPE_NAME, UNPACK};
+
+/// Rust can compare and copy tuples of up to 12 items.
+const MOST_ZIPPED: usize = 12;
 
 impl<'a> Checker<'a> {
     /// Checks an argument that is stored in or looked up in a container of `want` items.
     pub(super) fn check_item_arg(&mut self, arg: &CallArg, want: &Type) {
         let got = self.check_stored(&arg.value, Some(want));
         self.check_assign_compat(want, &got, &arg.value, None);
+    }
+
+    /// The type of a value for `json.dumps`, whose parts can have several types:
+    /// `{"name": "Ann", "age": 3}`. Of several `values`, it is one that fits all.
+    pub(super) fn json_type(&mut self, values: &[&Expr]) -> Option<Type> {
+        let (mut keys, mut dict_values, mut items) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut has_dict, mut has_list) = (false, false);
+        let mut types = Vec::new();
+        for e in values {
+            match &e.kind {
+                ExprKind::Dict(entries) => {
+                    has_dict = true;
+                    for (k, v) in entries {
+                        let key = self.check_expr(k, None, false);
+                        keys.push(self.store.deep_resolve(&key));
+                        dict_values.push(v);
+                    }
+                }
+                ExprKind::List(list) => {
+                    has_list = true;
+                    items.extend(list);
+                }
+                _ => {
+                    let ty = self.check_expr(e, None, false);
+                    let ty = self.store.deep_resolve(&ty);
+                    if ty.has_unresolved_var() || ty == Type::Unknown {
+                        return None;
+                    }
+                    types.push(ty);
+                }
+            }
+        }
+        if has_dict {
+            let key = keys.into_iter().next().unwrap_or(Type::Str);
+            types.push(Type::Dict(Box::new(key), Box::new(self.json_type(&dict_values)?)));
+        }
+        if has_list {
+            types.push(Type::List(Box::new(self.json_type(&items)?)));
+        }
+        Some(if types.is_empty() { Type::Int } else { Type::union(types) })
     }
 
     /// `"{} is {}".format(a, b)`
@@ -75,7 +119,7 @@ impl<'a> Checker<'a> {
         let (kind, known) = match recv_ty {
             Type::List(_) => ("list", LIST_METHODS),
             Type::Str => ("str", STR_METHODS),
-            Type::Dict(_, _) | Type::HashDict(_, _) => ("dict", DICT_METHODS),
+            Type::Dict(_, _) => ("dict", DICT_METHODS),
             _ => ("set", SET_METHODS),
         };
         if method == SET_SLICE && kind != "list" {
@@ -88,13 +132,20 @@ impl<'a> Checker<'a> {
             );
             return Type::Unknown;
         }
+        if let Some(m) = text_method(method, args).filter(|_| kind == "str") {
+            return self.check_text_method(call_id, method, &m, args, span);
+        }
         if !known.contains(&method) && method != SET_SLICE {
             for a in args {
                 self.check_expr(&a.value, None, false);
             }
+            let mut all = known.to_vec();
+            if kind == "str" {
+                all.extend(TEXT_METHODS);
+            }
             self.diags.push(
                 Diagnostic::new(format!("`{}` has no method `{}`", kind, method), span)
-                    .with_help(format!("supported {} methods: {}", kind, known.join(", "))),
+                    .with_help(format!("supported {} methods: {}", kind, all.join(", "))),
             );
             return Type::Unknown;
         }
@@ -119,14 +170,18 @@ impl<'a> Checker<'a> {
             ("str", "replace") => (&["", ""], 2),
             ("str", "split") => (&["sep"], 0),
             ("str", "strip" | "lstrip" | "rstrip") => (&[""], 0),
-            ("list", SET_SLICE) => (&["", "", ""], 3),
+            ("list", SET_SLICE) => (&["", "", "", ""], 3),
             ("dict", "get") => (&["", ""], 1),
-            ("dict", "pop" | "update") => (&[""], 1),
+            ("dict", "pop") => (&["", ""], 1),
+            ("dict", "setdefault") => (&["", ""], 2),
+            ("dict", "move_to_end") => (&["", "last"], 1),
+            ("dict", "popitem") => (&["last"], 0),
+            ("dict", "update") => (&[""], 1),
             (
                 "set",
-                "add" | "remove" | "discard" | "union" | "intersection" | "difference" | "issubset"
-                | "issuperset",
+                "add" | "remove" | "discard",
             ) => (&[""], 1),
+            ("set", _) if SET_WITH_ITEMS.contains(&method) => (&[""], 1),
             _ => (&[], 0),
         };
         let map = self.match_builtin_args(method, params, required, args, span);
@@ -230,7 +285,7 @@ impl<'a> Checker<'a> {
                     _ => Type::Str,
                 }
             }
-            Type::Dict(k, v) | Type::HashDict(k, v) => match method {
+            Type::Dict(k, v) => match method {
                 "get" => {
                     if !ok {
                         return Type::Unknown;
@@ -261,7 +316,7 @@ impl<'a> Checker<'a> {
                     if ok {
                         let ty = self.check_expr(&args[0].value, Some(recv_ty), false);
                         let ty = self.store.deep_resolve(&ty);
-                        if !matches!(ty, Type::Dict(..) | Type::HashDict(..) | Type::Unknown) {
+                        if !matches!(ty, Type::Dict(..) | Type::Unknown) {
                             let message = format!("`update` needs a dict, not `{}`", ty.display());
                             self.diags.push(Diagnostic::new(message, args[0].value.span));
                         } else {
@@ -270,11 +325,33 @@ impl<'a> Checker<'a> {
                     }
                     Type::None
                 }
-                "pop" => {
+                "pop" | "setdefault" => {
                     if ok {
                         self.check_item_arg(&args[0], k);
+                        if let Some(d) = args.get(1) {
+                            if method == "pop" && matches!(d.value.kind, ExprKind::None) {
+                                self.check_expr(&d.value, None, false);
+                                let val = self.store.deep_resolve(v);
+                                return match val {
+                                    Type::Optional(_) => val,
+                                    _ => Type::Optional(Box::new(val)),
+                                };
+                            }
+                            self.check_item_arg(d, v);
+                        }
                     }
                     self.store.resolve(v)
+                }
+                "popitem" => {
+                    self.check_typed_args("`popitem` argument `last`", args, Type::Bool);
+                    Type::Tuple(vec![self.store.resolve(k), self.store.resolve(v)])
+                }
+                "move_to_end" => {
+                    if ok {
+                        self.check_item_arg(&args[0], k);
+                        self.check_typed_args("`move_to_end` argument `last`", &args[1..], Type::Bool);
+                    }
+                    Type::None
                 }
                 "copy" => recv_ty.clone(),
                 _ => Type::None,
@@ -286,15 +363,9 @@ impl<'a> Checker<'a> {
                         let item = self.store.deep_resolve(elem);
                         if method == "add"
                             && !matches!(item, Type::Unknown | Type::Var(_))
-                            && !item.is_valid_dict_key()
+                            && !self.is_key(&item)
                         {
-                            self.diags.push(Diagnostic::new(
-                                format!(
-                                    "set item must be `int`, `str`, `bool`, or a tuple of keys, not `{}`",
-                                    item.display()
-                                ),
-                                args[0].value.span,
-                            ));
+                            self.push_bad_key("set item", &item, args[0].value.span);
                         }
                     }
                     Type::None
@@ -323,7 +394,9 @@ impl<'a> Checker<'a> {
                             self.diags.push(d);
                         }
                     }
-                    if method.starts_with("is") {
+                    if method.ends_with("update") {
+                        Type::None
+                    } else if method.starts_with("is") {
                         Type::Bool
                     } else {
                         recv_ty.clone()
@@ -332,6 +405,45 @@ impl<'a> Checker<'a> {
             },
             _ => Type::Unknown,
         }
+    }
+
+    fn check_text_method(&mut self, call_id: NodeId, method: &str, m: &TextMethod, args: &[CallArg], span: Span) -> Type {
+        let names: Vec<&str> = m.params.iter().map(|(name, ..)| *name).collect();
+        let required = m.params.iter().filter(|(.., default)| default.is_none()).count();
+        let Some(map) = self.match_builtin_args(method, &names, required, args, span) else {
+            args.iter().for_each(|a| {
+                self.check_expr(&a.value, None, false);
+            });
+            return (m.ret)();
+        };
+        for ((_, arg, _), given) in m.params.iter().zip(&map) {
+            let Some(a) = given.and_then(|i| args.get(i)) else { continue };
+            let is_none = matches!(a.value.kind, ExprKind::None);
+            let want = match arg {
+                Arg::Str => Type::Str,
+                Arg::StrOrNone | Arg::IntOrNone if is_none => {
+                    self.check_expr(&a.value, None, false);
+                    continue;
+                }
+                Arg::StrOrNone => Type::Str,
+                Arg::Int | Arg::IntOrNone => Type::Int,
+                Arg::Bool => Type::Bool,
+                Arg::Many => match &a.value.kind {
+                    ExprKind::Tuple(items) => {
+                        self.check_expr(&a.value, None, false);
+                        let items: Vec<CallArg> =
+                            items.iter().map(|v| CallArg { name: None, value: v.clone(), span: v.span }).collect();
+                        self.check_typed_args(&format!("`{}` argument", method), &items, Type::Str);
+                        continue;
+                    }
+                    _ => Type::Str,
+                },
+            };
+            self.check_typed_args(&format!("`{}` argument", method), std::slice::from_ref(a), want);
+        }
+        let kind = CallKind::BuiltinMethod { method: method.to_string() };
+        self.typed.call_info.insert(call_id, CallInfo { kind, arg_map: map });
+        (m.ret)()
     }
 
     /// Checks arguments that must all be a `want`.
@@ -366,7 +478,7 @@ impl<'a> Checker<'a> {
             if *ty == Type::Unknown {
                 return Type::Unknown;
             }
-            if !matches!(ty, Type::Dict(..) | Type::HashDict(..)) {
+            if !matches!(ty, Type::Dict(..)) {
                 self.diags.push(Diagnostic::new(format!("`**` needs a dict here, not `{}`", ty.display()), span));
                 return Type::Unknown;
             }
@@ -397,7 +509,7 @@ impl<'a> Checker<'a> {
                 (any && !sortable).then(|| ty.clone())
             }
             Type::Set(_)
-            | Type::Dict(_, _) | Type::HashDict(_, _)
+            | Type::Dict(_, _)
             | Type::Fn(_, _)
             | Type::File
             | Type::Mutex(_)
@@ -588,17 +700,35 @@ impl<'a> Checker<'a> {
         let name = match name {
             SHOW_REPR => "repr",
             SHOW_STR => "str",
+            "format" => FORMAT,
             _ => name,
         };
+        if let Some(ty) = self.check_default(call_id, name, args, span) {
+            return ty;
+        }
+        if let Some(ty) = self.check_special_function(call_id, name, args, span) {
+            return ty;
+        }
+        let wanted = if name == JSON_LOADS { self.wanted_result.take() } else { None };
         let orders = matches!(name, "sorted" | "min" | "max");
         let tys: Vec<Type> = args
             .iter()
-            .map(|a| {
+            .enumerate()
+            .map(|(i, a)| {
                 if orders && a.name.as_deref() == Some("key") {
                     // Checked once the type of the items is known.
                     return Type::Unknown;
                 }
-                let t = self.check_expr(&a.value, None, false);
+                self.mixes = name == JSON_DUMPS && i == 0;
+                let mut t = self.check_expr(&a.value, None, false);
+                self.mixes = false;
+                let goes_over = ["all", "any", "dict", "enumerate", "list", "max", "min", "reversed", "set", "sorted", "sum", "zip"];
+                if goes_over.contains(&name) {
+                    t = self.as_iterable(&a.value, t);
+                } else if name == "bool" {
+                    let found = self.store.deep_resolve(&t);
+                    t = self.as_condition(&a.value, &found).unwrap_or(t);
+                }
                 self.store.deep_resolve(&t)
             })
             .collect();
@@ -632,6 +762,8 @@ impl<'a> Checker<'a> {
                     Some(kw @ ("sep" | "end")) => {
                         self.check_arg_type(&format!("`print` argument `{}`", kw), a, t, Type::Str)
                     }
+                    Some("file") => self.check_arg_type("`print` argument `file`", a, t, Type::File),
+                    Some("flush") => self.check_arg_type("`print` argument `flush`", a, t, Type::Bool),
                     Some(kw) => self.push_no_keyword(name, kw, a.span),
                 }
             }
@@ -664,10 +796,13 @@ impl<'a> Checker<'a> {
             "sum" => (&["", "start"], 1),
             "sorted" => (&["", "*key", "*reverse"], 1),
             "enumerate" => (&["", "start"], 1),
-            "zip" => (&["", ""], 2),
+            "zip" => (&[""; MOST_ZIPPED][..args.len().clamp(2, MOST_ZIPPED)], 2),
+            COLUMNS | JSON_LOADS => (&[""], 1),
+            JSON_DUMPS => (&["", "", "", "", "", ""], 6),
             "round" => (&["", "ndigits"], 1),
             "repr" => (&[""], 1),
-            "ord" | "chr" | "bin" | "oct" | "hex" => (&[""], 1),
+            "ord" | "chr" | "bin" | "oct" | "hex" | "hash" => (&[""], 1),
+            FORMAT => (&["", ""], 1),
             "pow" => (&["", "", ""], 2),
             "divmod" | AT_LEAST | EXACTLY | MERGE | UNPACK => (&["", ""], 2),
             NO_NAMES => (&["", "", ""], 3),
@@ -705,7 +840,7 @@ impl<'a> Checker<'a> {
                     Type::Str | Type::Range | Type::Tuple(_) | Type::Unknown | Type::Var(_) => {}
                     Type::List(_)
                     | Type::Set(_)
-                    | Type::Dict(_, _) | Type::HashDict(_, _)
+                    | Type::Dict(_, _)
                     | Type::DictKeys(_)
                     | Type::DictValues(_)
                     | Type::DictItems(_, _) => {}
@@ -725,11 +860,21 @@ impl<'a> Checker<'a> {
             }
             "iter" => {
                 let (a, t) = first.unwrap();
+                if self.has_special(&t, "__iter__") {
+                    let object = self.copy_expr(&a.value);
+                    let call = self.method_call(object, "__iter__", Vec::new(), span);
+                    return self.put_instead(call_id, call);
+                }
                 Type::Gen(Box::new(self.iter_item(&t, a.value.span)))
             }
             "next" => {
                 let (a, t) = first.unwrap();
                 let is_lazy = matches!(a.value.kind, ExprKind::Generator { .. });
+                if args.len() == 1 && self.defines_method(&t, "__next__") {
+                    let object = self.copy_expr(&a.value);
+                    let call = self.method_call(object, "__next__", Vec::new(), span);
+                    return self.put_instead(call_id, call);
+                }
                 let item = match t {
                     Type::Gen(t) => *t,
                     Type::List(t) if is_lazy => *t,
@@ -809,10 +954,39 @@ impl<'a> Checker<'a> {
                 }
                 Type::Bool
             }
+            FORMAT => {
+                let (a, t) = first.unwrap();
+                if !matches!(t, Type::Int | Type::Float | Type::Bool | Type::Str | Type::Unknown) {
+                    let message = format!("a format spec from a variable needs a number or `str`, not `{}`", t.display());
+                    self.diags.push(Diagnostic::new(message, a.value.span).with_help("write `str(...)` around it"));
+                }
+                if let Some((a, t)) = arg(1).filter(|(_, t)| !matches!(t, Type::Str | Type::Unknown)) {
+                    self.diags.push(Diagnostic::new(format!("a format spec is a `str`, not `{}`", t.display()), a.value.span));
+                }
+                Type::Str
+            }
+            "hash" => {
+                let (a, t) = first.unwrap();
+                fn has_hash(typed: &Typed, t: &Type) -> bool {
+                    match t {
+                        Type::Float | Type::None | Type::Unknown => true,
+                        Type::Optional(t) => has_hash(typed, t),
+                        Type::Tuple(ts) => ts.iter().all(|t| has_hash(typed, t)),
+                        t => t.is_valid_dict_key(&|t| typed.is_hashable(t)),
+                    }
+                }
+                if !has_hash(&self.typed, &t) {
+                    bad_type(self, "a value that can't change, such as a number, `str` or tuple of these", a, &t);
+                }
+                Type::Int
+            }
             "sum" => {
                 let (a, t) = first.unwrap();
                 let item = self.iter_item(&t, a.value.span);
                 let start = arg(1);
+                if let Some((sa, st @ (Type::List(_) | Type::Class(_)))) = &start {
+                    return self.check_sum_of(call_id, (a, &item), (sa, st), span);
+                }
                 if let Some((sa, st)) = &start {
                     if !matches!(st, Type::Int | Type::Float | Type::Bool | Type::Unknown) {
                         self.diags.push(Diagnostic::new(
@@ -891,6 +1065,67 @@ impl<'a> Checker<'a> {
                 }
                 Type::Enumerate(Box::new(item))
             }
+            JSON_DUMPS => {
+                let (a, t) = first.unwrap();
+                if let Some(part) = not_json(&t, false) {
+                    let message = format!("`json.dumps` can't write `{}`", part.display());
+                    self.diags.push(Diagnostic::new(message, a.value.span).with_help(match part {
+                        Type::Class(_) | Type::GenericClass(..) => "write its fields as a dict: `json.dumps({\"name\": x.name})`",
+                        Type::Set(_) => "make a list of it: `json.dumps(sorted(x))`",
+                        _ => "it writes `int`, `float`, `bool`, `str`, `None`, and lists, tuples and dicts of these",
+                    }));
+                }
+                let (indent, t) = arg(1).unwrap();
+                if !matches!(t.not_none(), Type::Int | Type::Str | Type::None | Type::Unknown) {
+                    self.diags.push(Diagnostic::new(format!("`indent` needs `int` or `str`, not `{}`", t.display()), indent.value.span));
+                }
+                for (i, want) in [(2, Type::Bool), (3, Type::Bool), (4, Type::Str), (5, Type::Str)] {
+                    let (a, t) = arg(i).unwrap();
+                    if t != want && t != Type::Unknown && !(i > 3 && t == Type::None) {
+                        let message = format!("`json.dumps` needs `{}` here, not `{}`", want.display(), t.display());
+                        self.diags.push(Diagnostic::new(message, a.value.span));
+                    }
+                }
+                Type::Str
+            }
+            JSON_LOADS => {
+                let (a, t) = first.unwrap();
+                if t != Type::Str && t != Type::Unknown {
+                    self.diags.push(Diagnostic::new(format!("`json.loads` needs `str`, not `{}`", t.display()), a.value.span));
+                }
+                let wanted = wanted.map(|t| self.store.deep_resolve(&t));
+                match wanted.filter(|t| !t.has_unresolved_var() && *t != Type::Unknown) {
+                    None => {
+                        self.diags.push(
+                            Diagnostic::new("the type of the value that `json` reads must be written", span)
+                                .with_help("store it first: `data: dict[str, int] = json.loads(text)`; for values of several types, write `dict[str, int | str]`"),
+                        );
+                        Type::Unknown
+                    }
+                    Some(t) => {
+                        if let Some(part) = not_json(&t, true) {
+                            self.diags.push(
+                                Diagnostic::new(format!("`json` can't read a `{}`", part.display()), span)
+                                    .with_help("it reads `int`, `float`, `bool`, `str`, `None`, lists, and dicts with `str` keys"),
+                            );
+                        }
+                        t
+                    }
+                }
+            }
+            COLUMNS => {
+                let (a, t) = first.unwrap();
+                let rows = self.iter_item(&t, a.value.span);
+                let item = match self.store.deep_resolve(&rows) {
+                    Type::Tuple(ts) => self.tuple_as_items(&ts, a.value.span),
+                    t => self.iter_item(&t, a.value.span),
+                };
+                Type::List(Box::new(Type::List(Box::new(item))))
+            }
+            "zip" if args.len() > 2 => {
+                let items = args.iter().zip(&tys).map(|(a, t)| self.iter_item(t, a.value.span)).collect();
+                Type::List(Box::new(Type::Tuple(items)))
+            }
             "zip" => {
                 let (a, at) = first.unwrap();
                 let (b, bt) = arg(1).unwrap();
@@ -914,21 +1149,15 @@ impl<'a> Checker<'a> {
                     Type::Tuple(ts) => self.tuple_as_items(&ts, a.value.span),
                     _ => self.iter_item(&t, a.value.span),
                 };
-                if !matches!(item, Type::Unknown | Type::Var(_)) && !item.is_valid_dict_key() {
-                    self.diags.push(Diagnostic::new(
-                        format!(
-                            "set item must be `int`, `str`, `bool`, or a tuple of keys, not `{}`",
-                            item.display()
-                        ),
-                        args[0].span,
-                    ));
+                if !matches!(item, Type::Unknown | Type::Var(_)) && !self.is_key(&item) {
+                    self.push_bad_key("set item", &item, args[0].span);
                 }
                 Type::Set(Box::new(item))
             }
             "dict" | "hashdict" => {
                 let (k, v) = match first {
                     None => (self.store.fresh_var(), self.store.fresh_var()),
-                    Some((_, Type::Dict(k, v) | Type::HashDict(k, v))) => (*k, *v),
+                    Some((_, Type::Dict(k, v))) => (*k, *v),
                     Some((a, t)) => match self.iter_item(&t, a.value.span) {
                         Type::Tuple(kv) if kv.len() == 2 => (kv[0].clone(), kv[1].clone()),
                         Type::Unknown => return Type::Unknown,
@@ -938,16 +1167,10 @@ impl<'a> Checker<'a> {
                         }
                     },
                 };
-                if !matches!(k, Type::Unknown | Type::Var(_)) && !k.is_valid_dict_key() {
-                    self.diags.push(Diagnostic::new(
-                        format!(
-                            "dict key must be `int`, `str`, `bool`, or a tuple of keys, not `{}`",
-                            k.display()
-                        ),
-                        args[0].span,
-                    ));
+                if !matches!(k, Type::Unknown | Type::Var(_)) && !self.is_key(&k) {
+                    self.push_bad_key("dict key", &k, args[0].span);
                 }
-                dict_type(name == "hashdict", k, v)
+                Type::Dict(Box::new(k), Box::new(v))
             }
             "open" => {
                 let (a, t) = first.unwrap();
@@ -963,6 +1186,7 @@ impl<'a> Checker<'a> {
                 (Some(item), ExprKind::Int(count)) => Type::Tuple(vec![item; *count as usize]),
                 _ => Type::Unknown,
             },
+            TYPE_NAME => Type::Str,
             MERGE => self.merged_dict((args[0].value.span, &tys[0]), (args[1].value.span, &tys[1])),
             "ord" => {
                 self.check_arg_type("`ord` argument", args.first().unwrap(), &tys[0], Type::Str);
@@ -1044,7 +1268,8 @@ impl<'a> Checker<'a> {
         };
         let ret = self.store.fresh_var();
         let hint = Type::Fn(vec![item.clone()], Box::new(ret.clone()));
-        let ft = self.check_expr(&key.value, Some(&hint), false);
+        // `xs.sort` changes `xs` while the key may read it.
+        let ft = self.check_direct(&key.value, &hint, what != "sort");
         if let Err((want, got)) = self.compat(&hint, &ft) {
             self.diags.push(
                 Diagnostic::new(
@@ -1131,4 +1356,25 @@ impl<'a> Checker<'a> {
             }
         }
     }
+}
+
+/// The part of `t` that JSON can't hold, or can't give back if it `reads`.
+fn not_json(t: &Type, reads: bool) -> Option<&Type> {
+    match t {
+        Type::Int | Type::Float | Type::Bool | Type::Str | Type::None | Type::Unknown | Type::Var(_) => None,
+        Type::Optional(t) | Type::List(t) => not_json(t, reads),
+        Type::Tuple(ts) if !reads && (1..=8).contains(&ts.len()) => ts.iter().find_map(|t| not_json(t, reads)),
+        Type::Union(ts) => ts.iter().find_map(|t| not_json(t, reads)),
+        Type::Dict(k, v) => match &**k {
+            Type::Str | Type::Unknown | Type::Var(_) => not_json(v, reads),
+            Type::Int | Type::Float | Type::Bool if !reads => not_json(v, reads),
+            _ => Some(t),
+        },
+        t => Some(t),
+    }
+}
+
+/// Can `json.dumps` write a value of this type?
+pub fn is_json(t: &Type) -> bool {
+    not_json(t, false).is_none()
 }

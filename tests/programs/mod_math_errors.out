@@ -1,0 +1,3 @@
+bad expected a positive input, got -1.0
+bad expected a positive input, got 0.0
+factorial() not defined for negative values

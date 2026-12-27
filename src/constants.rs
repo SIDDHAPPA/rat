@@ -21,7 +21,8 @@ const FN_PREFIX: &str = "__rat_const_";
 const PURE_BUILTINS: &[&str] = &[
     "len", "range", "str", "int", "float", "bool", "abs", "min", "max", "sum", "any", "all",
     "sorted", "reversed", "enumerate", "zip", "list", "set", "dict", "hashdict", "round",
-    "repr", "divmod", "ord", "chr", "bin", "oct", "hex", "pow", crate::parser::AT_LEAST, crate::parser::MERGE, crate::parser::SHOW_REPR, crate::parser::SHOW_STR,
+    "repr", "divmod", "ord", "chr", "bin", "oct", "hex", "pow", "hash", crate::parser::AT_LEAST, crate::parser::COLUMNS, crate::parser::FORMAT, crate::parser::JSON_DUMPS, crate::parser::MERGE, crate::parser::SHOW_REPR, crate::parser::SHOW_STR,
+    crate::parser::TYPE_NAME,
 ];
 
 #[derive(Clone)]

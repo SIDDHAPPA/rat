@@ -1,0 +1,4 @@
+# Raw strings: the output is the same as in Python.
+print(r"a\n\d\"b", r'\'', R"x\\", rf"{1+1}\d{3}", fr'\w{"a"}', r"""a\
+b""", len("\a\b\f\v\101\0"), "\101\60")
+print(repr("\a\b\f\v"))

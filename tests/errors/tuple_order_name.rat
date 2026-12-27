@@ -1,0 +1,7 @@
+class N:
+    v: int
+
+
+a = N(1)
+b = N(2)
+a, a.v, b = b, 3, a

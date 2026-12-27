@@ -1,0 +1,4 @@
+# Pads: the output is the same as in Python.
+for s in ["ab", "abc", "", "-5", "+12", "héllo"]:
+    for w in [0, 3, 6, 7]:
+        print([s.center(w), s.center(w, "*"), s.ljust(w, "."), s.rjust(w), s.zfill(w)])

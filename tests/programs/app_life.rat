@@ -1,0 +1,22 @@
+# Life: the output is the same as in Python.
+import itertools
+import random
+Cell = tuple[int, int]
+def step(alive: set[Cell]) -> set[Cell]:
+    count: dict[Cell, int] = {}
+    for x, y in alive:
+        for dx, dy in itertools.product((-1, 0, 1), repeat=2):
+            if dx or dy:
+                p = (x + dx, y + dy)
+                count[p] = count.get(p, 0) + 1
+    return {p for p, n in count.items() if n == 3 or (n == 2 and p in alive)}
+def show(alive: set[Cell], w: int, h: int) -> str:
+    return "\n".join("".join("#" if (x, y) in alive else "." for x in range(w)) for y in range(h))
+g = {(1, 0), (2, 1), (0, 2), (1, 2), (2, 2)}
+for _ in range(4):
+    g = step(g)
+print(show(g, 5, 5))
+random.seed(1)
+xs = list(range(10))
+random.shuffle(xs)
+assert sorted(xs) == list(range(10)), "lost"

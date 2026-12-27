@@ -1,0 +1,6 @@
+# Nested default: the output is the same as in Python.
+from collections import defaultdict
+g: defaultdict[str, defaultdict[str, int]] = defaultdict(lambda: defaultdict(int))
+g["a"]["b"] += 1
+g["a"]["c"] += 2
+print(g["a"]["b"], len(g), len(g["a"]))

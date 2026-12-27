@@ -1,4 +1,5 @@
 mod builtin_calls;
+pub use builtin_calls::is_json;
 mod calls;
 mod decls;
 mod enums;
@@ -6,11 +7,13 @@ mod exprs;
 mod facts;
 mod functions;
 mod helpers;
+mod methods;
 mod operators;
 mod star;
 mod stmts;
 mod system;
 
+use crate::fields::{common_type, Value};
 use crate::ast::*;
 use crate::check::builtins::*;
 use crate::check::changes::{field_path, is_inside, set_by_functions, Changes};
@@ -67,6 +70,12 @@ struct Checker<'a> {
     store: TypeStore,
     typed: Typed,
     fn_defs: HashMap<String, &'a FnDef>,
+    /// Arguments for parameters that take anything with items.
+    item_args: HashSet<NodeId>,
+    /// Can lists and dicts have items of several types here, without saying so?
+    mixes: bool,
+    /// Set for the lambda that is checked next, as in `Typed::direct_lambdas`.
+    is_direct: Option<bool>,
     fn_state: HashMap<String, VisitState>,
     lambda_spans: HashMap<NodeId, Span>,
     diags: Vec<Diagnostic>,
@@ -121,28 +130,70 @@ struct Checker<'a> {
     pending_defaults: Vec<(NodeId, Type)>,
     /// Functions where storing a variable forgets what `isinstance` said about it.
     widened_fns: HashSet<NodeId>,
+    none_first: NoneFirst,
+    /// Variables that turned out to belong in `none_first`.
+    found_none_first: NoneFirst,
     /// The names of all `@property`s, and of class variables that are read from objects.
     property_names: HashSet<String>,
     /// Functions with errors of their own, and the errors of the functions checked meanwhile.
     failed_fns: HashSet<NodeId>,
     nested_errors: usize,
+    /// The types of fields that aren't known yet, see `fields`.
+    found_fields: HashMap<String, Type>,
+}
+
+/// What `values` tell about the types of the fields that get them, and the errors on the way.
+pub fn found_types(program: &Program, values: &[Value]) -> (HashMap<String, Type>, Vec<Diagnostic>) {
+    let checker = check_all(program, &HashSet::new(), &NoneFirst::new());
+    let mut types: HashMap<String, Vec<Type>> = HashMap::new();
+    for v in values {
+        let ty = checker.typed.node_types.get(&v.expr).map_or(Type::Unknown, |t| checker.store.deep_resolve(t));
+        let ty = match (v.item, ty) {
+            (None, ty) => ty,
+            (Some(i), Type::Tuple(ts)) => ts.get(i).cloned().unwrap_or(Type::Unknown),
+            (Some(_), Type::List(t)) => *t,
+            _ => Type::Unknown,
+        };
+        types.entry(v.field.clone()).or_default().push(ty);
+    }
+    for (field, ty) in &checker.found_fields {
+        types.entry(field.clone()).or_default().push(checker.store.deep_resolve(ty));
+    }
+    let known = types.into_iter().filter_map(|(field, ts)| {
+        let is_none = ts.contains(&Type::None);
+        Some((field, common_type(&ts).or(is_none.then_some(Type::None))?))
+    });
+    (known.collect(), checker.diags)
 }
 
 /// After `isinstance(x, B)`, `ys = [x]` could mean a list of `B` or of the declared type of `x`.
 /// `B` is tried first. Functions where that is an error are checked again with the declared type.
+/// Variables that start as None and later get a value of the given type. The key is the place
+/// (file, line and column) of the first assignment.
+type NoneFirst = HashMap<(usize, usize, usize), Type>;
+
 pub fn infer_program(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
     let mut widened = HashSet::new();
+    let mut none_first = HashMap::new();
     let mut first_errors = None;
     loop {
-        let (result, failed) = infer_with(program, &widened);
+        let (result, failed, found) = infer_with(program, &widened, &none_first);
         let diags = match result {
             Ok(typed) => return Ok(typed),
             Err(diags) => first_errors.get_or_insert(diags),
         };
-        let count = widened.len();
+        let count = widened.len() + none_first.len();
         widened.extend(failed);
-        if widened.len() == count {
+        // The first type that a variable gets after None is the one it can have.
+        let is_new = found.keys().any(|k| !none_first.contains_key(k));
+        found.into_iter().for_each(|(k, t)| {
+            none_first.entry(k).or_insert(t);
+        });
+        if widened.len() + none_first.len() == count {
             return Err(std::mem::take(diags));
+        }
+        if is_new {
+            first_errors = None;
         }
     }
 }
@@ -151,7 +202,17 @@ pub fn infer_program(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
 fn infer_with(
     program: &Program,
     widened: &HashSet<NodeId>,
-) -> (Result<Typed, Vec<Diagnostic>>, HashSet<NodeId>) {
+    none_first: &NoneFirst,
+) -> (Result<Typed, Vec<Diagnostic>>, HashSet<NodeId>, NoneFirst) {
+    let mut checker = check_all(program, widened, none_first);
+    let mut found = std::mem::take(&mut checker.found_none_first);
+    found.values_mut().for_each(|t| *t = checker.store.deep_resolve(t));
+    found.retain(|_, t| !t.has_unresolved_var());
+    let (result, failed) = finish(checker);
+    (result, failed, found)
+}
+
+fn check_all<'a>(program: &'a Program, widened: &HashSet<NodeId>, none_first: &NoneFirst) -> Checker<'a> {
     let mut checker = Checker {
         program,
         store: TypeStore::new(),
@@ -188,10 +249,17 @@ fn infer_with(
             operator_calls: HashMap::new(),
             property_reads: HashMap::new(),
             operator_stmts: HashMap::new(),
+            apart_args: HashSet::new(),
+            direct_lambdas: HashMap::new(),
+            stmts_before: HashMap::new(),
             in_place_calls: Vec::new(),
+            with_self: HashSet::new(),
             formats: HashMap::new(),
         },
         fn_defs: HashMap::new(),
+        item_args: HashSet::new(),
+        is_direct: None,
+        mixes: false,
         fn_state: HashMap::new(),
         lambda_spans: HashMap::new(),
         diags: Vec::new(),
@@ -228,12 +296,15 @@ fn infer_with(
         wanted_result: None,
         pending_defaults: Vec::new(),
         widened_fns: widened.clone(),
+        none_first: none_first.clone(),
+        found_none_first: HashMap::new(),
         property_names: crate::constants::functions(program)
             .filter_map(|f| [GET, CLASS_GET].iter().find_map(|p| f.name.strip_prefix(p)))
             .map(str::to_string)
             .collect(),
         failed_fns: HashSet::new(),
         nested_errors: 0,
+        found_fields: HashMap::new(),
     };
 
     checker.collect_imports();
@@ -288,7 +359,10 @@ fn infer_with(
         checker.finalize_locals(TOPLEVEL_ID);
     }
     checker.finalize_globals();
+    checker
+}
 
+fn finish(mut checker: Checker) -> (Result<Typed, Vec<Diagnostic>>, HashSet<NodeId>) {
     // Deep-resolve every node type and signature type.
     let resolved_nodes: HashMap<NodeId, Type> = checker
         .typed

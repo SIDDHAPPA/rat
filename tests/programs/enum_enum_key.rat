@@ -1,0 +1,8 @@
+# Enum key: the output is the same as in Python.
+from enum import Enum
+class C(Enum):
+    RED = 1
+    GREEN = 2
+d = {C.RED: "r"}
+s = {C.RED, C.GREEN}
+print(d[C.RED], C.GREEN in s, d)

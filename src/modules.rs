@@ -1,4 +1,6 @@
 use crate::ast::*;
+use crate::library_calls::Known;
+use crate::check::builtins::{MATH_CONSTANTS, MATH_FUNCTIONS, OS_FUNCTIONS, SYS_FUNCTIONS};
 use crate::constants;
 use crate::diagnostics::{Diagnostic, SourceMap};
 use crate::lexer::{lex, set_file};
@@ -41,7 +43,7 @@ pub fn load_project(
     let mut main_from: HashMap<String, String> = HashMap::new(); // local_name -> mod_prefix__orig
     let mut kept_main_items: Vec<TopItem> = Vec::new();
 
-    for item in split_package_imports(main_prog.items, &base_dir) {
+    for item in split_package_imports(split_std_imports(main_prog.items), &base_dir) {
         match item {
             TopItem::Import(imp) => match &imp {
                 ImportStmt::Import {
@@ -134,10 +136,50 @@ pub fn load_project(
     merged_items.extend(kept_main_items);
 
     let mut program = Program { items: merged_items, next_id };
+    pick_variants(&mut program);
+    drop_unused(&mut program, &map);
     match members::resolve(&mut program) {
         Ok(()) => Ok((program, map)),
         Err(diags) => Err((diags, map)),
     }
+}
+
+/// Takes out what the program doesn't use of the bundled modules, so that it compiles faster.
+fn drop_unused(program: &mut Program, map: &SourceMap) {
+    let is_bundled = |span: &crate::diagnostics::Span| map.get(span.file).0.starts_with('<');
+    let mut waiting: HashMap<String, TopItem> = HashMap::new();
+    let mut order: Vec<Result<TopItem, String>> = Vec::new();
+    for item in std::mem::take(&mut program.items) {
+        let name = match &item {
+            TopItem::Func(f) if is_bundled(&f.span) => f.name.clone(),
+            TopItem::ExternFunc(f) if is_bundled(&f.span) => f.name.clone(),
+            // The program may see an exception that it doesn't name.
+            TopItem::Class(c) if is_bundled(&c.span) && c.base.is_none() => c.name.clone(),
+            _ => {
+                order.push(Ok(item));
+                continue;
+            }
+        };
+        waiting.insert(name.clone(), item);
+        order.push(Err(name));
+    }
+    // A name counts wherever it stands in the code.
+    let names_in = |item: &TopItem| -> Vec<String> {
+        let text = format!("{:?}", item);
+        let words = text.split(|c: char| !c.is_alphanumeric() && c != '_');
+        let is_json = |w: &str| w == crate::parser::JSON_DUMPS || w == crate::parser::JSON_LOADS;
+        let words = words.filter(|w| w.contains("__"));
+        words.map(|w| if is_json(w) { "json__dumps".to_string() } else { w.to_string() }).collect()
+    };
+    let mut todo: Vec<String> = order.iter().flatten().flat_map(&names_in).collect();
+    let mut used: HashMap<String, TopItem> = HashMap::new();
+    while let Some(name) = todo.pop() {
+        if let Some(item) = waiting.remove(&name) {
+            todo.extend(names_in(&item));
+            used.insert(name, item);
+        }
+    }
+    program.items = order.into_iter().filter_map(|i| i.map_or_else(|name| used.remove(&name), Some)).collect();
 }
 
 trait DiagFileExt {
@@ -160,6 +202,39 @@ fn resolve_crate_spec_path(spec: &mut CrateSpec, dir: &Path) {
     }
 }
 
+/// The modules of Python's standard library that are written in Rat. A file of the program with
+/// the same name comes first.
+fn bundled_module(name: &str) -> Option<&'static str> {
+    Some(match name {
+        MORE_MATH => include_str!("std/_math.rat"),
+        MORE_OS => include_str!("std/_os.rat"),
+        MORE_SYS => include_str!("std/_sys.rat"),
+        OS_PATH => include_str!("std/_ospath.rat"),
+        "asyncio" => include_str!("std/asyncio.rat"),
+        "bisect" => include_str!("std/bisect.rat"),
+        "collections" => include_str!("std/collections.rat"),
+        "copy" => include_str!("std/copy.rat"),
+        "csv" => include_str!("std/csv.rat"),
+        "dataclasses" => include_str!("std/dataclasses.rat"),
+        "datetime" => include_str!("std/datetime.rat"),
+        "functools" => include_str!("std/functools.rat"),
+        "glob" => include_str!("std/glob.rat"),
+        "heapq" => include_str!("std/heapq.rat"),
+        "itertools" => include_str!("std/itertools.rat"),
+        "json" => include_str!("std/json.rat"),
+        "logging" => include_str!("std/logging.rat"),
+        "operator" => include_str!("std/operator.rat"),
+        "pathlib" => include_str!("std/pathlib.rat"),
+        "random" => include_str!("std/random.rat"),
+        "re" => include_str!("std/re.rat"),
+        "statistics" => include_str!("std/statistics.rat"),
+        "string" => include_str!("std/string.rat"),
+        "textwrap" => include_str!("std/textwrap.rat"),
+        "time" => include_str!("std/time.rat"),
+        _ => return None,
+    })
+}
+
 fn module_to_path(base_dir: &Path, module: &str) -> PathBuf {
     let mut p = base_dir.to_path_buf();
     for seg in module.split('.') {
@@ -167,6 +242,251 @@ fn module_to_path(base_dir: &Path, module: &str) -> PathBuf {
     }
     p.set_extension("rat");
     p
+}
+
+/// The modules that a program can import, for messages.
+/// Writes `functools__reduce` as `functools.reduce`, and `_os__getcwd` as `os.getcwd`.
+pub fn show_module_names(text: &str) -> String {
+    let mut out = text.to_string();
+    let hidden = [(MORE_MATH, "math"), (MORE_OS, "os"), (MORE_SYS, "sys"), (OS_PATH, "os.path")];
+    for (module, shown) in hidden.into_iter().chain(BUNDLED.into_iter().map(|m| (m, m))) {
+        for joint in ["__", "."] {
+            let name = format!("`{}{}", module, joint);
+            if (joint == "__" || module != shown) && out.contains(&name) {
+                out = out.replace(&name, &format!("`{}.", shown));
+            }
+        }
+    }
+    out
+}
+
+const BUNDLED: [&str; 27] = [
+    "asyncio", "bisect", "collections", "copy", "csv", "dataclasses", "datetime", "enum", "functools", "glob", "heapq",
+    "itertools", "json", "logging", "math", "operator", "os", "pathlib", "random", "re", "statistics", "string", "sys", "textwrap",
+    "time", "typing", "abc",
+];
+
+/// The bundled module with the functions of `math` that aren't built in.
+const MORE_MATH: &str = "_math";
+/// The same for `os`, and the module `os.path`.
+const MORE_OS: &str = "_os";
+const OS_PATH: &str = "_ospath";
+const MORE_SYS: &str = "_sys";
+
+fn is_builtin_sys(name: &str) -> bool {
+    name == "argv" || SYS_FUNCTIONS.contains(&name)
+}
+
+/// Is `name` the full name of something in a bundled module?
+pub fn is_bundled_name(name: &str) -> bool {
+    name.split_once("__").is_some_and(|(module, _)| bundled_module(module).is_some())
+}
+
+fn is_builtin_math(name: &str) -> bool {
+    MATH_FUNCTIONS.contains(&name) || MATH_CONSTANTS.contains(&name)
+}
+
+/// Adds imports of `MORE_MATH`, `MORE_OS` and `OS_PATH` to each import of `math` and `os`.
+fn split_std_imports(items: Vec<TopItem>) -> Vec<TopItem> {
+    let mut out = Vec::new();
+    for item in items {
+        match item {
+            TopItem::Import(ImportStmt::Import { module, alias, span }) if module == "math" => {
+                let local = Some(alias.clone().unwrap_or_else(|| module.clone()));
+                let more = ImportStmt::Import { module: MORE_MATH.to_string(), alias: local, span };
+                out.push(TopItem::Import(ImportStmt::Import { module, alias, span }));
+                out.push(TopItem::Import(more));
+            }
+            TopItem::Import(ImportStmt::FromImport { module, names, span }) if module == "math" => {
+                let (names, more): (Vec<_>, Vec<_>) = names.into_iter().partition(|(n, _)| is_builtin_math(n));
+                if !more.is_empty() {
+                    let module = MORE_MATH.to_string();
+                    out.push(TopItem::Import(ImportStmt::FromImport { module, names: more, span }));
+                }
+                if !names.is_empty() {
+                    out.push(TopItem::Import(ImportStmt::FromImport { module, names, span }));
+                }
+            }
+            TopItem::Import(ImportStmt::Import { module, alias, span }) if module == "sys" => {
+                let local = Some(alias.clone().unwrap_or_else(|| module.clone()));
+                out.push(TopItem::Import(ImportStmt::Import { module: MORE_SYS.to_string(), alias: local, span }));
+                out.push(TopItem::Import(ImportStmt::Import { module, alias, span }));
+            }
+            TopItem::Import(ImportStmt::FromImport { module, names, span }) if module == "sys" => {
+                let (names, more): (Vec<_>, Vec<_>) = names.into_iter().partition(|(n, _)| is_builtin_sys(n));
+                for (module, names) in [(MORE_SYS, more), ("sys", names)] {
+                    if !names.is_empty() {
+                        out.push(TopItem::Import(ImportStmt::FromImport { module: module.to_string(), names, span }));
+                    }
+                }
+            }
+            TopItem::Import(ImportStmt::Import { module, alias, span })
+                if module == "os" || module == "os.path" && alias.is_none() =>
+            {
+                let local = alias.clone().unwrap_or_else(|| "os".to_string());
+                for (part, name) in [(MORE_OS, local.clone()), (OS_PATH, format!("{}.path", local))] {
+                    out.push(TopItem::Import(ImportStmt::Import { module: part.to_string(), alias: Some(name), span }));
+                }
+                out.push(TopItem::Import(ImportStmt::Import { module: "os".to_string(), alias, span }));
+            }
+            TopItem::Import(ImportStmt::Import { module, alias, span }) if module == "os.path" => {
+                out.push(TopItem::Import(ImportStmt::Import { module: OS_PATH.to_string(), alias, span }));
+            }
+            TopItem::Import(ImportStmt::FromImport { module, names, span }) if module == "os.path" => {
+                out.push(TopItem::Import(ImportStmt::FromImport { module: OS_PATH.to_string(), names, span }));
+            }
+            TopItem::Import(ImportStmt::FromImport { module, names, span }) if module == "os" => {
+                let (path, names): (Vec<_>, Vec<_>) = names.into_iter().partition(|(n, _)| n == "path");
+                for (name, alias) in path {
+                    let alias = Some(alias.unwrap_or(name));
+                    out.push(TopItem::Import(ImportStmt::Import { module: OS_PATH.to_string(), alias, span }));
+                }
+                let (names, more): (Vec<_>, Vec<_>) = names.into_iter().partition(|(n, _)| OS_FUNCTIONS.contains(&n.as_str()));
+                for (module, names) in [(MORE_OS, more), ("os", names)] {
+                    if !names.is_empty() {
+                        out.push(TopItem::Import(ImportStmt::FromImport { module: module.to_string(), names, span }));
+                    }
+                }
+            }
+            item => out.push(item),
+        }
+    }
+    out
+}
+
+/// The bundled function for a call that Python's function of that name handles too, but with
+/// another type: `combinations(xs, 2)` gives pairs. Changes `args` to fit.
+fn pick_variant(name: &str, args: &mut Vec<CallArg>, fresh: &mut dyn FnMut() -> NodeId) -> Option<String> {
+    let by_size = |args: &mut Vec<CallArg>| match args.as_slice() {
+        [_, CallArg { value: Expr { kind: ExprKind::Int(n @ (2 | 3)), .. }, .. }] => {
+            let n = *n;
+            args.pop();
+            Some(format!("{}{}", name, n))
+        }
+        _ => None,
+    };
+    let is_plain = args.iter().all(|a| a.name.is_none());
+    match name {
+        "itertools__combinations" | "itertools__permutations" | "itertools__combinations_with_replacement" => by_size(args),
+        "itertools__product" => match args.as_mut_slice() {
+            [xs, CallArg { name: Some(n), value: Expr { kind: ExprKind::Int(2), .. }, .. }] if n == "repeat" => {
+                let mut again = xs.clone();
+                fn refresh(e: &mut Expr, fresh: &mut dyn FnMut() -> NodeId, is_plain: &mut bool) {
+                    e.id = fresh();
+                    *is_plain &= matches!(e.kind, ExprKind::Name(_) | ExprKind::Int(_) | ExprKind::Str(_) | ExprKind::Bool(_)
+                        | ExprKind::Float(_) | ExprKind::List(_) | ExprKind::Tuple(_) | ExprKind::Unary { .. });
+                    e.children_mut().into_iter().for_each(|c| refresh(c, fresh, is_plain));
+                }
+                let mut is_plain = true;
+                refresh(&mut again.value, fresh, &mut is_plain);
+                is_plain.then(|| args[1] = again).map(|()| "itertools__product2".to_string())
+            }
+            [_, _] | [_, _, _] if is_plain => Some(format!("{}{}", name, args.len())),
+            _ => None,
+        },
+        "collections__defaultdict" => {
+            let [first, rest @ ..] = args.as_slice() else { return None };
+            let ExprKind::Name(ty) = &first.value.kind else { return None };
+            let (ty, span) = (ty.clone(), first.span);
+            let made = match ty.as_str() {
+                "int" => ExprKind::Int(0),
+                "float" => ExprKind::Float(0.0),
+                "bool" => ExprKind::Bool(false),
+                "str" => ExprKind::Str(String::new()),
+                "list" => ExprKind::List(Vec::new()),
+                "dict" => ExprKind::Dict(Vec::new()),
+                "set" => {
+                    let callee = Box::new(Expr { id: fresh(), kind: ExprKind::Name(ty.clone()), span });
+                    ExprKind::Call { callee, args: Vec::new() }
+                }
+                _ => return None,
+            };
+            let mut arg = |kind| CallArg { name: None, value: Expr { id: fresh(), kind, span }, span };
+            let shown = arg(ExprKind::Str(format!("<class '{}'>", ty)));
+            let body = Box::new(arg(made).value);
+            let mut new = vec![arg(ExprKind::Lambda { params: Vec::new(), body }), shown];
+            new.extend(rest.iter().cloned());
+            *args = new;
+            None
+        }
+        // A `dict` keeps its order.
+        "collections__OrderedDict" => Some("dict".to_string()),
+        "itertools__repeat" if args.len() == 1 => Some("itertools__repeat_forever".to_string()),
+        "itertools__islice" if args.len() == 2 => Some("itertools__islice_to".to_string()),
+        "itertools__accumulate" if args.len() == 2 => Some("itertools__accumulate_with".to_string()),
+        "itertools__chain__from_iterable" => Some("itertools__chain_from_iterable".to_string()),
+        "functools__reduce" if args.len() == 3 => Some("functools__reduce_from".to_string()),
+        _ => None,
+    }
+}
+
+fn pick_variants(program: &mut Program) {
+    fn in_expr(e: &mut Expr, known: &Known, fresh: &mut dyn FnMut() -> NodeId) {
+        e.children_mut().into_iter().for_each(|c| in_expr(c, known, fresh));
+        crate::library_calls::rewrite(e, known, fresh);
+        if let ExprKind::Call { callee, args } = &mut e.kind {
+            let name = match &callee.kind {
+                ExprKind::Name(n) => n.clone(),
+                ExprKind::Attr { value, name } => match &value.kind {
+                    ExprKind::Name(n) if n == "itertools__chain" => format!("{}__{}", n, name),
+                    _ => return,
+                },
+                _ => return,
+            };
+            if let Some(variant) = pick_variant(&name, args, fresh) {
+                callee.kind = ExprKind::Name(variant);
+            }
+        }
+    }
+    fn in_block(stmts: &mut [Stmt], known: &Known, fresh: &mut dyn FnMut() -> NodeId) {
+        for s in stmts {
+            s.own_exprs_mut().into_iter().for_each(|e| in_expr(e, known, fresh));
+            // `d: dict[str, int] = defaultdict(int)` has the type of what it holds.
+            if let StmtKind::Assign { ann: Some(TypeAnn { kind: TypeAnnKind::Generic(n, args), .. }), value, .. } = &mut s.kind {
+                let made = match &value.kind {
+                    ExprKind::Call { callee, .. } => match &callee.kind {
+                        ExprKind::Name(f) => f.as_str(),
+                        _ => "",
+                    },
+                    _ => "",
+                };
+                if matches!(n.as_str(), "dict" | "Dict") && args.len() == 2 {
+                    match made {
+                        "collections__defaultdict" => *n = made.to_string(),
+                        "collections__Counter" => {
+                            *n = made.to_string();
+                            args.pop();
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            s.blocks_mut().into_iter().for_each(|b| in_block(b, known, fresh));
+        }
+    }
+    fn in_fn(f: &mut FnDef, known: &Known, fresh: &mut dyn FnMut() -> NodeId) {
+        f.params.iter_mut().filter_map(|p| p.default.as_mut()).for_each(|d| in_expr(d, known, fresh));
+        in_block(&mut f.body, known, fresh);
+    }
+    let known = Known::new(program);
+    let mut next_id = program.next_id;
+    let mut fresh = || {
+        next_id += 1;
+        NodeId(next_id - 1)
+    };
+    for item in &mut program.items {
+        match item {
+            TopItem::Func(f) => in_fn(f, &known, &mut fresh),
+            TopItem::Class(ClassDef { methods, fields, .. }) => {
+                fields.iter_mut().filter_map(|f| f.default.as_mut()).for_each(|d| in_expr(d, &known, &mut fresh));
+                methods.iter_mut().for_each(|m| in_fn(m, &known, &mut fresh));
+            }
+            TopItem::Enum(EnumDef { methods, .. }) => methods.iter_mut().for_each(|m| in_fn(m, &known, &mut fresh)),
+            TopItem::Stmt(s) => in_block(std::slice::from_mut(s), &known, &mut fresh),
+            _ => {}
+        }
+    }
+    program.next_id = next_id;
 }
 
 /// Turns `from pkg import util` into `import pkg.util as util` if `pkg` is a folder.
@@ -204,6 +524,9 @@ fn split_module<'n>(
 ) -> Option<(String, &'n str)> {
     name.rmatch_indices('.')
         .find_map(|(i, _)| Some((aliases.get(&name[..i])?.clone(), &name[i + 1..])))
+        .filter(|(prefix, rest)| prefix != MORE_MATH || !is_builtin_math(rest))
+        .filter(|(prefix, rest)| prefix != MORE_SYS || !is_builtin_sys(rest))
+        .filter(|(prefix, rest)| prefix != MORE_OS || !OS_FUNCTIONS.contains(rest))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -228,8 +551,12 @@ fn load_module(
         ));
         return;
     }
-    let path = module_to_path(base_dir, module);
-    let src = match fs::read_to_string(&path) {
+    let mut path = module_to_path(base_dir, module);
+    let bundled = if path.exists() { None } else { bundled_module(module) };
+    if bundled.is_some() {
+        path = PathBuf::from(format!("<{}>", module));
+    }
+    let src = match bundled.map_or_else(|| fs::read_to_string(&path), |src| Ok(src.to_string())) {
         Ok(s) => s,
         Err(_) => {
             diags.push(Diagnostic::new(
@@ -239,7 +566,11 @@ fn load_module(
                     path.display()
                 ),
                 imp_span,
-            ));
+            )
+            .with_help(format!(
+                "Python's own packages don't work in Rat. It has these modules: {}",
+                BUNDLED.join(", ")
+            )));
             return;
         }
     };
@@ -271,7 +602,8 @@ fn load_module(
     let mut own_items: Vec<TopItem> = Vec::new();
     let mut own_names: HashMap<String, String> = HashMap::new();
 
-    for item in split_package_imports(prog.items, base_dir) {
+    let items = if matches!(module, MORE_MATH | MORE_OS | MORE_SYS | OS_PATH) { prog.items } else { split_std_imports(prog.items) };
+    for item in split_package_imports(items, base_dir) {
         match item {
             TopItem::Import(imp) => match &imp {
                 ImportStmt::Import {
@@ -380,6 +712,8 @@ fn load_module(
         own_names.entry(n.clone()).or_insert_with(|| format!("{}__{}", prefix, n));
     }
 
+    own_names.insert("__name__".to_string(), format!("{}____name__", prefix));
+
     // Rename top-level definitions and internal references inside the module.
     for item in &mut own_items {
         match item {
@@ -430,7 +764,7 @@ fn rewrite_type_name(
         return format!("{}__{}", prefix, rest.replace('.', "__"));
     }
     if let Some(m) = from.get(name) {
-        return m.clone();
+        return if m == "collections__OrderedDict" { "dict".to_string() } else { m.clone() };
     }
     if let Some(m) = own.get(name) {
         return m.clone();
@@ -950,7 +1284,7 @@ fn rewrite_expr(
         }
         ExprKind::Call { callee, args } => {
             rewrite_expr(callee, shadowed, own, from, aliases);
-            for a in args {
+            for a in args.iter_mut() {
                 rewrite_expr(&mut a.value, shadowed, own, from, aliases);
             }
         }

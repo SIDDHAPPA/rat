@@ -1,0 +1,9 @@
+# Own TimeoutError: the output is the same as in Python.
+class TimeoutError(Exception):
+    pass
+try:
+    raise TimeoutError("mine")
+except OSError:
+    print("os")
+except TimeoutError as e:
+    print("t", e)

@@ -1,0 +1,30 @@
+# Csv report: the output is the same as in Python.
+import csv
+from collections import defaultdict
+with open("tmp_c.csv", "w", newline="", encoding="utf-8") as f:
+    w = csv.writer(f)
+    w.writerow(["name", "dept", "salary"])
+    w.writerow(["Ann, B", "Eng", 120])
+    w.writerows([["Bob \"x\"", "Ops", 80.5], ["Cid\nD", "Eng", None], ["", "Eng", True]])
+    f.writelines(["Zed,Eng,1\n", "\n"])
+print(repr(open("tmp_c.csv").read()))
+by = defaultdict(list)
+with open("tmp_c.csv", newline="") as f:
+    r = csv.DictReader(f)
+    print(r.fieldnames)
+    for row in r:
+        by[row["dept"]].append(row["name"])
+print(dict(by))
+with open("tmp_c.csv", newline="") as f:
+    rows = csv.reader(f)
+    head = next(rows)
+    print(head, [x for x in rows])
+with open("tmp_c.csv", "w", newline="") as f:
+    d = csv.DictWriter(f, fieldnames=["a", "b"])
+    d.writeheader()
+    d.writerow({"a": 1, "b": "x"})
+    d.writerow({"a": 2.5})
+print(repr(open("tmp_c.csv").read()))
+print(list(csv.reader(["a;b;'c;d'", "", "1;2;3"], delimiter=";", quotechar="'")))
+import os
+os.remove("tmp_c.csv")

@@ -15,6 +15,8 @@ use crate::diagnostics::SourceMap;
 use crate::types::{escape_rust_ident, escape_rust_type_name, unmangle_display, Type};
 use std::collections::{HashMap, HashSet};
 
+use crate::check::hashable::HASHABLE;
+
 const PRELUDE: &str = include_str!("../runtime/prelude.rs");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +50,10 @@ pub struct Codegen<'a> {
     /// A variable that is still needed after an exception, so it isn't moved in a way that Rust
     /// can see.
     pub kept_var: Option<String>,
+    /// Variables of loops over the characters of a text, which keep their memory.
+    pub char_vars: HashSet<String>,
+    /// Variables that were moved out of, so they may hold nothing.
+    pub moved_vars: HashSet<String>,
     pub guarded: Option<giving::Guarded>,
     pub waiting: Vec<giving::Waiting>,
     /// A sort or reversal, and the variable for the old order of its list.
@@ -79,6 +85,8 @@ pub struct FnCtx {
     pub yields: Option<Type>,
     pub in_lambda: bool,
     pub ret_ty: Type,
+    /// In a method that gives `self` itself, not a copy.
+    pub gives_self: bool,
 }
 
 impl FnCtx {
@@ -93,6 +101,7 @@ impl FnCtx {
             yields: None,
             in_lambda: false,
             ret_ty: Type::None,
+            gives_self: false,
         }
     }
 
@@ -130,6 +139,7 @@ impl FnCtx {
             },
             in_lambda: false,
             ret_ty: if sig.is_generator { Type::None } else { sig.ret.clone() },
+            gives_self: false,
         }
     }
 }
@@ -176,6 +186,8 @@ pub fn generate_with_mode(
         lent_raw: None,
         ready_args: HashMap::new(),
         kept_var: None,
+        char_vars: HashSet::new(),
+        moved_vars: HashSet::new(),
         guarded: None,
         waiting: Vec::new(),
         noted_order: None,
@@ -195,7 +207,29 @@ pub fn generate_with_mode(
     // Long expressions become deeply nested macros.
     cg.line("#![recursion_limit = \"8192\"]");
     cg.out.push_str(PRELUDE);
-    let uses_rust = |i: &TopItem| matches!(i, TopItem::RustUse { .. } | TopItem::ExternFunc(_) | TopItem::CrateDep { .. });
+    let uses = |modules: &str| {
+        let is_in = |name: &str| modules.split(' ').any(|m| name.starts_with(m));
+        program.items.iter().any(|i| match i {
+            TopItem::Func(f) => is_in(&f.name),
+            TopItem::ExternFunc(f) => is_in(&f.name),
+            _ => false,
+        })
+    };
+    for (module, code) in [
+        ("datetime__", include_str!("../runtime/datetime.rs")),
+        ("json__", include_str!("../runtime/json.rs")),
+        ("_os__ _ospath__ glob__ pathlib__", include_str!("../runtime/os.rs")),
+        ("re__", include_str!("../runtime/re.rs")),
+        ("statistics__", include_str!("../runtime/statistics.rs")),
+    ] {
+        if uses(module) {
+            cg.out.push_str(code);
+        }
+    }
+    let uses_rust = |i: &TopItem| match i {
+        TopItem::ExternFunc(f) => !crate::modules::is_bundled_name(&f.name),
+        i => matches!(i, TopItem::RustUse { .. } | TopItem::CrateDep { .. }),
+    };
     let uses_rust = program.items.iter().any(uses_rust);
     cg.line(&format!("const RAT_USES_RUST_CODE: bool = {};", uses_rust));
     cg.out.push('\n');
@@ -216,6 +250,18 @@ pub fn generate_with_mode(
     if !emitted_uses.is_empty() {
         cg.out.push('\n');
     }
+
+    cg.line("fn rat_builtin_exc_parent(kind: &str) -> Option<&'static str> {");
+    cg.line("    Some(match kind {");
+    for name in crate::check::BUILTIN_EXCEPTIONS {
+        if let Some(base) = crate::check::builtin_exception_base(name) {
+            cg.line(&format!("        {:?} => {:?},", name, base));
+        }
+    }
+    cg.line("        _ => return None,");
+    cg.line("    })");
+    cg.line("}");
+    cg.out.push('\n');
 
     // Emit user exception hierarchy lookup.
     cg.line("fn rat_user_exc_parent(kind: &str) -> Option<&'static str> {");
@@ -546,7 +592,23 @@ impl<'a> Codegen<'a> {
         if !ops.iter().any(|m| !matches!(*m, "__eq__" | "__ne__")) {
             traits.push("PartialOrd");
         }
+        if self.is_key_type(type_name) {
+            // With `__hash__`, `emit_compare_impls` adds both.
+            if !self.typed.has_own_hash(type_name) {
+                traits.extend(["Eq", "Hash"]);
+            }
+        }
         format!("#[derive({})]", traits.join(", "))
+    }
+
+    fn is_key_type(&self, name: &str) -> bool {
+        let ty = match self.typed.enums.contains_key(name) {
+            true => Type::Enum(name.to_string(), Vec::new()),
+            false => Type::Class(name.to_string()),
+        };
+        let has_params = self.typed.enums.get(name).is_some_and(|e| !e.type_params.is_empty());
+        let has_eq = self.typed.has_method(name, "__eq__") && !self.typed.has_own_hash(name);
+        !has_params && self.typed.is_hashable(&ty) && !has_eq
     }
 
     /// Makes Rust's operators call the user's `__eq__`, `__lt__`, ...
@@ -626,6 +688,25 @@ impl<'a> Codegen<'a> {
                 }
             }
             lines.push("}".to_string());
+        }
+        if self.is_key_type(type_name) && self.typed.has_own_hash(type_name) {
+            lines.push(format!("impl Eq for {} {{}}", rust_type));
+            lines.push(format!("impl std::hash::Hash for {} {{", rust_type));
+            lines.push("    fn hash<H: std::hash::Hasher>(&self, h: &mut H) { h.write_i64(self.__hash__()); }".to_string());
+            lines.push("}".to_string());
+            // Any order will do for a set, if only equal values are the same.
+            lines.push(format!("impl Ord for {} {{", rust_type));
+            lines.push("    fn cmp(&self, o: &Self) -> std::cmp::Ordering {".to_string());
+            lines.push("        if self == o { return std::cmp::Ordering::Equal; }".to_string());
+            lines.push("        let by_text = || format!(\"{:?}\", self).cmp(&format!(\"{:?}\", o));".to_string());
+            lines.push("        self.__hash__().cmp(&o.__hash__()).then_with(by_text)".to_string());
+            lines.push("    }".to_string());
+            lines.push("}".to_string());
+        } else if self.is_key_type(type_name) {
+            lines.push(format!(
+                "impl Ord for {} {{ fn cmp(&self, o: &Self) -> std::cmp::Ordering {{ self.partial_cmp(o).unwrap_or(std::cmp::Ordering::Equal) }} }}",
+                rust_type
+            ));
         }
         for l in &lines {
             self.line(l);
@@ -745,6 +826,20 @@ impl RatShow for RatUnion {{
         );
         for l in code.lines().filter(|l| !l.is_empty()) {
             self.line(l);
+        }
+        if self.typed.func_sigs.contains_key("json__dumps") {
+            self.line("impl RatJson for RatUnion {");
+            self.line("    fn write_json(&self, w: &mut RatJsonWriter) {");
+            self.line("        match self {");
+            for (v, t) in &members {
+                if crate::check::is_json(t) {
+                    self.line(&format!("            Self::{}(x) => x.write_json(w),", v));
+                }
+            }
+            self.line("            _ => {}");
+            self.line("        }");
+            self.line("    }");
+            self.line("}");
         }
         self.out.push('\n');
     }
@@ -911,6 +1006,32 @@ impl RatShow for RatUnion {{
         self.line("}");
         self.out.push('\n');
 
+        if self.typed.is_raisable(&Type::Class(cname.to_string())) {
+            let arms: String = variants
+                .iter()
+                .map(|v| format!("            {}::{}(__rat_o) => __rat_o.rat_exc(),\n", enum_name, escape_rust_type_name(v)))
+                .collect();
+            let tests: String = variants
+                .iter()
+                .map(|v| format!("        if let Some(o) = exc.data.get::<{}>() {{ return o.into(); }}\n", escape_rust_type_name(v)))
+                .collect();
+            self.line(&format!(
+                "impl RatIntoExc for {0} {{
+    fn rat_exc(self) -> RatException {{
+        match self {{
+{1}        }}
+    }}
+}}
+impl {0} {{
+    fn rat_of(exc: &RatException) -> Self {{
+{2}        Self::default()
+    }}
+}}
+",
+                enum_name, arms, tests
+            ));
+        }
+
         // From<VariantStruct> for CDyn
         for v in &variants {
             let rv = escape_rust_type_name(v);
@@ -1061,7 +1182,12 @@ impl RatShow for RatUnion {{
         let bounds: Vec<String> = tps
             .iter()
             .map(|tp| {
-                if let Some((b, _)) = &tp.bound {
+                if let Some((HASHABLE, _)) = tp.bound.as_ref().map(|(b, s)| (b.as_str(), s)) {
+                    format!(
+                        "{}: Clone + Default + PartialEq + PartialOrd + RatShow + std::fmt::Debug + Send + Sync + 'static + std::hash::Hash + Eq + Ord",
+                        tp.name
+                    )
+                } else if let Some((b, _)) = &tp.bound {
                     format!(
                         "{}: Clone + Default + PartialEq + PartialOrd + RatShow + std::fmt::Debug + Send + Sync + 'static + {}_Trait",
                         tp.name,
@@ -1436,6 +1562,8 @@ impl RatShow for RatUnion {{
         self.line("fn rat_repr(&self) -> String {");
         self.indent += 1;
         let disp_ename = crate::types::unmangle_display(&e.name);
+        // Python shows these as `<Color.RED: 1>` inside a list.
+        let has_values = e.variants.iter().all(|v| v.value.as_ref().and_then(crate::enums::shown).is_some());
         if self.typed.has_method(&e.name, "__repr__") {
             self.line("return self.__repr__();");
         }
@@ -1444,11 +1572,12 @@ impl RatShow for RatUnion {{
         for v in &einfo.variants {
             let rv = escape_rust_ident(&v.name);
             if v.fields.is_empty() {
-                self.line(&format!(
-                    "Self::{} => {:?}.to_string(),",
-                    rv,
-                    format!("{}.{}", disp_ename, v.name)
-                ));
+                let value = e.variants.iter().find(|d| d.name == v.name).and_then(|d| crate::enums::shown(d.value.as_ref()?));
+                let text = match value {
+                    Some(value) if has_values => format!("<{}.{}: {}>", disp_ename, v.name, value),
+                    _ => format!("{}.{}", disp_ename, v.name),
+                };
+                self.line(&format!("Self::{} => {:?}.to_string(),", rv, text));
             } else {
                 let binds: Vec<String> = (0..v.fields.len())
                     .map(|i| format!("__f{}", i))
@@ -1481,6 +1610,12 @@ impl RatShow for RatUnion {{
         self.line("}");
         if einfo.has_str {
             self.line("fn rat_str(&self) -> String { self.__str__() }");
+        } else if has_values && !self.typed.has_method(&e.name, "__repr__") {
+            let arms = e.variants.iter().map(|v| {
+                format!("Self::{} => {:?}.to_string(),", escape_rust_ident(&v.name), format!("{}.{}", disp_ename, v.name))
+            });
+            let arms = arms.collect::<Vec<_>>().join(" ");
+            self.line(&format!("fn rat_str(&self) -> String {{ match self {{ {} }} }}", arms));
         }
         self.indent -= 1;
         self.line("}");
@@ -1531,6 +1666,27 @@ impl RatShow for RatUnion {{
         self.out.push('\n');
 
         self.emit_compare_impls(&c.name, &format!("{}{}", cname, tp_use), &tp_decl);
+
+        if c.exc_base.is_some() {
+            self.line(&format!(
+                "impl RatIntoExc for {cname} {{
+    fn rat_exc(self) -> RatException {{
+        let mut exc = RatException::new({name:?}, self.rat_str());
+        exc.shown = Some(self.rat_repr());
+        exc.data = RatExcData::new(self);
+        exc
+    }}
+}}
+impl {cname} {{
+    fn rat_of(exc: &RatException) -> Self {{
+        exc.data.get::<Self>().unwrap_or_default()
+    }}
+}}
+",
+                cname = cname,
+                name = c.name
+            ));
+        }
 
         // RatShow impl.
         let disp_name = crate::types::unmangle_display(&c.name);
@@ -1637,6 +1793,8 @@ impl RatShow for RatUnion {{
     fn emit_func(&mut self, f: &FnDef, sig_key: &str, class_name: Option<&str>) {
         let sig = self.typed.func_sigs.get(sig_key).unwrap();
         let mut ctx = FnCtx::from_sig(sig);
+        // These run for each `d[k]`, so they can't copy the dict.
+        ctx.gives_self = matches!(sig_key, "collections__defaultdict::slot" | "collections__Counter::slot");
         let lent = self.version.as_ref().map(|(_, param)| *param);
         if let Some(param) = lent {
             ctx.param_modes.insert(sig.params[param].name.clone(), ParamMode::BorrowMut);
@@ -1694,7 +1852,10 @@ impl RatShow for RatUnion {{
         let ret_str = if sig.is_async {
             format!(" -> RatTask<{}>", self.rt(&sig.ret))
         } else if self.returns_err {
-            format!(" -> Result<{}, RatPayload>", self.rt(&sig.ret))
+            let place = if ctx.gives_self { "&mut Self".to_string() } else { self.rt(&sig.ret) };
+            format!(" -> Result<{}, RatPayload>", place)
+        } else if ctx.gives_self {
+            " -> &mut Self".to_string()
         } else if sig.ret == Type::None {
             String::new()
         } else {
@@ -1776,6 +1937,8 @@ impl RatShow for RatUnion {{
         self.indent -= 1;
         self.line("}");
         self.rebound_params.clear();
+        self.char_vars.clear();
+        self.moved_vars.clear();
         self.stored_params.clear();
         if self.raising.fns.contains(sig_key) && !self.returns_err {
             self.returns_err = true;

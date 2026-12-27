@@ -1,0 +1,43 @@
+# None first: the output is the same as in Python.
+best = None
+for x in [3, 9, 2]:
+    if best is None or x > best:
+        best = x
+print(best)
+def longest(ws: list[str]) -> str:
+    b = None
+    for w in ws:
+        if b is None or len(w) > len(b):
+            b = w
+    return b or ""
+print(longest(["a", "ccc", "bb"]), repr(longest([])))
+def mm(xs: list[float]):
+    lo = hi = None
+    for x in xs:
+        lo = x if lo is None else min(lo, x)
+        hi = x if hi is None else max(hi, x)
+    return lo, hi
+print(mm([1.5, 0.5, 2.0]), mm([]))
+def first(xs: list[int]) -> None:
+    r = None
+    for x in xs:
+        if x > 2:
+            r = x
+            break
+    print(r)
+    if r:
+        print(r + 1)
+first([1, 5]); first([1])
+c = None
+if len("a") == 1:
+    c = {"a": [1]}
+print(c)
+class N:
+    def __init__(self, v: int, nxt: "N | None" = None):
+        self.v: int = v
+        self.nxt: "N | None" = nxt
+def rev(h: N | None) -> N | None:
+    prev, cur = None, h
+    while cur:
+        cur.nxt, prev, cur = prev, cur, cur.nxt
+    return prev

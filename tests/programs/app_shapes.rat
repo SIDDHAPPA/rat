@@ -1,0 +1,24 @@
+# Shapes: the output is the same as in Python.
+from abc import ABC, abstractmethod
+import math
+class Shape(ABC):
+    @abstractmethod
+    def area(self) -> float: ...
+    def __str__(self) -> str:
+        return f"{type(self).__name__}({self.area():.2f})"
+    def __lt__(self, o: "Shape") -> bool:
+        return self.area() < o.area()
+class Circle(Shape):
+    def __init__(self, r: float):
+        self.r = r
+    def area(self) -> float:
+        return math.pi * self.r ** 2
+class Sq(Shape):
+    def __init__(self, a: float):
+        self.a = a
+    def area(self) -> float:
+        return self.a ** 2
+shapes: list[Shape] = [Sq(3), Circle(1), Sq(1.5)]
+for s in sorted(shapes):
+    print(s)
+print(max(shapes, key=lambda s: s.area()), sum(s.area() for s in shapes if isinstance(s, Sq)))

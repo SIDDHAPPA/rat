@@ -1,0 +1,12 @@
+# Generic: the output is the same as in Python.
+class Box[T]:
+    def __init__(self, v: T) -> None:
+        self.v = v
+        self.all: list[T] = [v]
+    def put(self, v: T) -> None:
+        self.all.append(v)
+        self.v = v
+b = Box(3)
+b.put(4)
+s = Box("q")
+print(b.v, b.all, s.v)

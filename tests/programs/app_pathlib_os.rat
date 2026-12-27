@@ -1,0 +1,12 @@
+# Pathlib os: the output is the same as in Python.
+import os
+from pathlib import Path
+p = Path("tmp_dir_x")
+p.mkdir(exist_ok=True)
+f = p / "a.txt"
+f.write_text("hello\nworld\n")
+print(f.read_text().splitlines(), f.name, f.suffix, f.stem, f.exists(), f.parent)
+print(os.path.join("a", "b"), os.path.basename("/x/y.txt"), os.path.splitext("y.tar.gz"), os.path.dirname("/x/y.txt"))
+print(sorted(os.listdir("tmp_dir_x")), os.path.isfile("tmp_dir_x/a.txt"), os.path.isdir("tmp_dir_x"))
+f.unlink()
+p.rmdir()

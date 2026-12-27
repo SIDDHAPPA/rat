@@ -1,0 +1,2 @@
+`functools.partial` only works with a function made with `def` in Rat
+4:5

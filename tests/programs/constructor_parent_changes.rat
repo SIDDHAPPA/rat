@@ -1,4 +1,6 @@
 # Parent classes that change, or may not store, what the child gives them.
+import copy
+
 class Base:
     val: int
     next: Base | None = None
@@ -12,7 +14,7 @@ class Base:
         if val % 4 == 1:
             self.next = next
         elif val % 4 == 2:
-            self.other = next
+            self.other = copy.deepcopy(next)
             return
         if val == 9:
             raise ValueError("base")
