@@ -18,9 +18,11 @@
 use crate::ast::*;
 use crate::check::changes::{field_path, is_inside};
 use crate::check::builtins::is_mutating_builtin_method;
+use crate::check::calls::may_use_global;
 use crate::check::modes::{collect_pat_rebound, is_init};
 use crate::check::{AttrKind, CallKind, ParamMode};
 use crate::codegen::Codegen;
+use crate::scope::is_global;
 use crate::types::Type;
 use std::collections::{HashMap, HashSet};
 
@@ -130,10 +132,13 @@ pub fn version_suffix(param: usize) -> String {
 
 struct Finder<'c, 'a> {
     cg: &'c Codegen<'a>,
+    program: &'a Program,
     fns: HashMap<String, &'a FnDef>,
     /// Functions with exceptions that can be caught. Then the program goes on, and may see what
     /// was moved before the exception.
     caught: HashSet<String>,
+    /// Can other tasks see global variables while they are changed?
+    has_tasks: bool,
     found: Giving,
 }
 
@@ -440,16 +445,18 @@ pub fn find_giving<'a>(cg: &Codegen<'a>, program: &'a Program) -> Giving {
         })
         .collect();
     let bodies: Vec<(String, &FnDef)> = fns.iter().map(|(k, f)| (k.clone(), *f)).collect();
-    let mut finder = Finder { cg, fns, caught: find_caught(cg, program), found: Giving::default() };
+    let has_tasks = cg.typed.func_sigs.values().any(|s| s.is_async)
+        || cg.typed.call_info.values().any(|c| matches!(c.kind, CallKind::Spawn(_)));
+    let mut finder = Finder { cg, program, fns, caught: find_caught(cg, program), has_tasks, found: Giving::default() };
     let inits: Vec<String> = finder.fns.keys().filter(|k| is_init_key(k)).cloned().collect();
     for key in inits {
         finder.stored_params(&key);
     }
-    finder.block(&script, None, false, false);
+    finder.block(&script, &[], None, false, false);
     for (key, f) in bodies {
         let body: Vec<&Stmt> = f.body.iter().collect();
         let caught = finder.caught.contains(&key);
-        finder.block(&body, Some(&key), caught, false);
+        finder.block(&body, &[], Some(&key), caught, false);
     }
     finder.found
 }
@@ -459,32 +466,76 @@ impl<'a> Finder<'_, 'a> {
     /// `caught` says if the program can go on after an exception here, and then see what was
     /// moved before it.
     /// `in_try` says if that can happen in the function itself, which then also sees its variables.
-    fn block(&mut self, stmts: &[&'a Stmt], key: Option<&str>, caught: bool, in_try: bool) {
+    /// `after` are the statements that run after `stmts`, if that is certain.
+    fn block(&mut self, stmts: &[&'a Stmt], after: &[&'a Stmt], key: Option<&str>, caught: bool, in_try: bool) {
         for (i, s) in stmts.iter().enumerate() {
+            let next = || stmts[i + 1..].iter().chain(after).copied().collect::<Vec<_>>();
             if let StmtKind::Assign { target, value, .. } = &s.kind {
-                let is_seen = |var: &str| in_try || caught && !self.is_local(var, key);
-                if self.is_replaced_next(target, value, &stmts[i + 1..], key, &is_seen) {
+                let is_quiet = self.is_quiet(value);
+                if self.is_replaced_next(target, value, &next(), key, caught, in_try) {
                     self.found.everywhere.taken.insert(value.id);
+                } else if let Some(part) = self.part_replaced_next(target, value, &next(), key, caught, in_try) {
+                    self.found.everywhere.taken.insert(part);
                 } else if self.is_replaceable(target, key) {
                     let path = field_path(target);
                     // `t = Tree(t.items)` ends the life of `t.items` too.
                     let is_target = |p: &str| path.as_ref().is_some_and(|t| p == t || is_inside(p, t));
-                    if let Some(part) = self.constructor_part(value, &is_target, caught) {
+                    let is_free = |p: &str| is_target(p) && (is_quiet || !is_global(root_of(p)));
+                    if let Some(part) = self.constructor_part(value, &is_free, caught) {
                         self.found.everywhere.taken.insert(part);
                     } else if let Some(p) = self
                         .given_param(value, &is_target)
-                        .or_else(|| self.lent_to_constructor(value, &is_target))
+                        .or_else(|| self.lent_to_constructor(value, &is_free))
                     {
                         self.found.everywhere.calls.insert(value.id, p);
                     }
                 }
             }
             let in_try = in_try || waits(self.cg, s);
+            // `if self.head is not None: n.next = self.head` goes on after the `if`.
+            let after = if matches!(s.kind, StmtKind::If { .. }) { next() } else { Vec::new() };
             for b in s.blocks() {
                 let b: Vec<&Stmt> = b.iter().collect();
-                self.block(&b, key, caught || in_try, in_try);
+                self.block(&b, &after, key, caught || in_try, in_try);
             }
         }
+    }
+
+    /// Does working out `e` run no other code of the program? That could read a global variable.
+    fn is_quiet(&self, e: &Expr) -> bool {
+        fn is_plain(ty: &Type) -> bool {
+            match ty {
+                Type::Int | Type::Float | Type::Bool | Type::Str | Type::None => true,
+                Type::List(t) | Type::Set(t) | Type::Optional(t) => is_plain(t),
+                Type::Dict(k, v) | Type::HashDict(k, v) => is_plain(k) && is_plain(v),
+                Type::Tuple(ts) | Type::Union(ts) => ts.iter().all(is_plain),
+                _ => false,
+            }
+        }
+        let has_plain_parts = |e: &Expr| e.children().into_iter().all(|c| is_plain(&self.cg.node_type(c)));
+        let mut ok = true;
+        e.walk(&mut |e| {
+            ok &= match &e.kind {
+                ExprKind::Name(_) | ExprKind::Attr { .. } => true,
+                ExprKind::Lambda { .. } | ExprKind::Await(_) => false,
+                ExprKind::Call { callee, args } => {
+                    let is_method_ok = match &callee.kind {
+                        ExprKind::Attr { value, .. } => is_plain(&self.cg.node_type(value)),
+                        _ => true,
+                    };
+                    match self.cg.typed.call_info.get(&e.id).map(|c| &c.kind) {
+                        Some(CallKind::ClassFieldInit(_)) => true,
+                        Some(CallKind::ClassInit(_)) => self.is_safe_constructor(e),
+                        Some(CallKind::Builtin(_) | CallKind::BuiltinMethod { .. } | CallKind::MathFn(_)) => {
+                            is_method_ok && args.iter().all(|a| is_plain(&self.cg.node_type(&a.value)))
+                        }
+                        _ => false,
+                    }
+                }
+                _ => has_plain_parts(e),
+            }
+        });
+        ok
     }
 
     /// `rest = cur.next` where one of the next statements is `cur.next = other`.
@@ -494,26 +545,75 @@ impl<'a> Finder<'_, 'a> {
         value: &Expr,
         next: &[&Stmt],
         key: Option<&str>,
-        is_seen: &dyn Fn(&str) -> bool,
+        caught: bool,
+        in_try: bool,
     ) -> bool {
-        let (Some(to), Some(from)) = (field_path(target), field_path(value)) else {
+        field_path(value).is_some_and(|from| {
+            self.can_take(value) && self.is_path_replaced(target, &from, next, key, caught, in_try)
+        })
+    }
+
+    /// `n = Node(v, self.head)` where one of the next statements is `self.head = n`. Gives the
+    /// argument that can be moved.
+    fn part_replaced_next(
+        &self,
+        target: &Expr,
+        value: &Expr,
+        next: &[&Stmt],
+        key: Option<&str>,
+        caught: bool,
+        in_try: bool,
+    ) -> Option<NodeId> {
+        let ExprKind::Call { args, .. } = &value.kind else {
+            return None;
+        };
+        let is_quiet = self.is_quiet(value);
+        let mut parts = args.iter().filter_map(|a| field_path(&a.value).filter(|_| self.can_take(&a.value)));
+        parts.find_map(|from| {
+            let is_free = (is_quiet || !is_global(root_of(&from)))
+                && self.is_path_replaced(target, &from, next, key, caught, in_try);
+            is_free.then(|| self.constructor_part(value, &|p| p == from, caught || in_try)).flatten()
+        })
+    }
+
+    /// Is `from` given a new value in one of the next statements after an assignment to `target`,
+    /// before anything can notice that its value was moved?
+    fn is_path_replaced(
+        &self,
+        target: &Expr,
+        from: &str,
+        next: &[&Stmt],
+        key: Option<&str>,
+        caught: bool,
+        in_try: bool,
+    ) -> bool {
+        let Some(to) = field_path(target) else {
             return false;
         };
-        if !self.can_take(value) || root_of(&to) == root_of(&from) {
+        let var = root_of(from);
+        if root_of(&to) == var {
             return false;
         }
-        let var = root_of(&from);
-        let is_seen = is_seen(var);
+        let is_seen = in_try || caught && !self.is_local(var, key);
+        let is_free = |e: &Expr| {
+            !touches(e, from) && (!is_global(var) || self.is_quiet(e)) && (!is_seen || self.is_safe(e))
+        };
         let leaves = |s: &Stmt| matches!(s.kind, StmtKind::Return(_) | StmtKind::Break | StmtKind::Continue);
         for s in next {
             match &s.kind {
-                StmtKind::Assign { target, value, .. } if field_path(target).as_ref() == Some(&from) => {
-                    return self.is_replaceable(target, key)
-                        && !reads(value, var)
-                        && (!is_seen || self.is_safe(value));
+                StmtKind::Assign { target, value, .. } if field_path(target).as_deref() == Some(from) => {
+                    return self.is_replaceable(target, key) && is_free(value);
                 }
                 // This has nothing to do with it.
-                _ if !stmts_read(std::slice::from_ref(*s), var)
+                StmtKind::Assign { target, value, .. }
+                    if field_path(target).is_some_and(|p| !overlaps(&p, from)) && is_free(value) => {}
+                StmtKind::AugAssign { target, value, .. }
+                    if !is_seen
+                        && field_path(target).is_some_and(|p| !overlaps(&p, from))
+                        && is_free(value)
+                        && self.cg.node_type(target).is_copy() => {}
+                _ if !is_global(var)
+                    && !stmts_read(std::slice::from_ref(*s), var)
                     && !any_stmt(std::slice::from_ref(*s), &leaves)
                     && (!is_seen || matches!(&s.kind, StmtKind::Assign { target, value, .. }
                         if field_path(target).is_some() && self.is_safe(value))) => {}
@@ -539,7 +639,7 @@ impl<'a> Finder<'_, 'a> {
 
     fn is_local(&self, var: &str, key: Option<&str>) -> bool {
         let sig = key.and_then(|k| self.cg.typed.func_sigs.get(k));
-        var != "self" && sig.is_some_and(|s| !s.params.iter().any(|p| p.name == var))
+        var != "self" && !is_global(var) && sig.is_some_and(|s| !s.params.iter().any(|p| p.name == var))
     }
 
     /// Is `e` just `path`, which holds an object or None? Then `if path:` is false only for None.
@@ -677,7 +777,7 @@ impl<'a> Finder<'_, 'a> {
         };
         is_place
             && has_default
-            && field_path(e).is_some()
+            && field_path(e).is_some_and(|p| !self.has_tasks || !is_global(root_of(&p)))
             && !self.cg.gives_unboxed(e)
             && !typed.is_specific(&e.id)
     }
@@ -762,13 +862,25 @@ impl<'a> Finder<'_, 'a> {
         if sig.is_async || sig.is_generator || !self.fns.contains_key(&key) {
             return None;
         }
-        let mut given = info.arg_map.iter().enumerate().filter_map(|(pi, ai)| {
-            let arg = &args[(*ai)?].value;
-            let fits = sig.param_modes[pi] == ParamMode::BorrowMut && matches(&field_path(arg)?);
-            fits.then_some((pi, arg))
-        });
-        let (pi, arg) = given.next()?;
-        if given.next().is_some()
+        let given = |mode: ParamMode| {
+            info.arg_map.iter().enumerate().filter_map(move |(pi, ai)| {
+                let arg = &args[(*ai)?].value;
+                (sig.param_modes[pi] == mode && matches(&field_path(arg)?)).then_some((pi, arg))
+            })
+        };
+        let mut changed = given(ParamMode::BorrowMut);
+        let Some((pi, arg)) = changed.next() else {
+            // `h = push(h, 1)` where `push` only stores `h` in its result.
+            let found = given(ParamMode::Borrow).find(|(pi, arg)| {
+                let root = field_path(arg).map(|p| root_of(&p).to_string()).unwrap_or_default();
+                self.can_take(arg)
+                    && Codegen::fits(&sig.params[*pi].ty, &self.cg.declared_type(arg))
+                    && !(is_global(&root) && may_use_global(self.program, typed, &key, &root))
+                    && self.has_version(&key, *pi)
+            });
+            return found.map(|(pi, _)| pi);
+        };
+        if changed.next().is_some()
             || !self.can_take(arg)
             || (!Codegen::fits(&sig.params[pi].ty, &self.cg.declared_type(arg))
                 && !Codegen::fits(&sig.params[pi].ty, &self.cg.node_type(arg)))

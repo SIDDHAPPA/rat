@@ -490,6 +490,7 @@ fn rat_collects_output() -> bool {
 
 /// Writes what `print` has collected, before anything else that others can notice.
 fn rat_flush() {
+    rat_flush_files();
     let mut out = rat_lock(&RAT_OUTPUT);
     if out.text.is_empty() {
         return;
@@ -516,12 +517,10 @@ fn rat_print(parts: &[String], sep: &str, end: &str) {
         out.write_all(end.as_bytes())
     }
     let result = if rat_collects_output() {
-        const FULL: usize = 1 << 16;
-        const SOON: std::time::Duration = std::time::Duration::from_millis(100);
         let mut out = rat_lock(&RAT_OUTPUT);
         let _ = write_to(&mut out.text, parts, sep, end);
         // A program that prints now and then shows it right away.
-        if out.text.len() >= FULL || out.written_at.is_none_or(|t| t.elapsed() >= SOON) {
+        if out.text.len() >= RAT_FULL || out.written_at.is_none_or(|t| t.elapsed() >= RAT_SOON) {
             out.write()
         } else {
             Ok(())
@@ -3228,9 +3227,77 @@ impl<Args, R> RatFn<Args, R> {
     }
 }
 
+/// Collected output is written when there is this much of it, or after this time.
+const RAT_FULL: usize = 1 << 16;
+const RAT_SOON: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// An open file, and what was written to it but isn't on the disk yet.
+struct RatOpenFile {
+    file: std::fs::File,
+    path: String,
+    text: Vec<u8>,
+    written_at: Option<std::time::Instant>,
+    /// Is output collected and written in big pieces? Only for normal files.
+    collects: bool,
+}
+
+type RatFileSlot = std::sync::Mutex<Option<RatOpenFile>>;
+
+/// The files that may have collected output.
+static RAT_FILES: std::sync::Mutex<Vec<std::sync::Weak<RatFileSlot>>> = std::sync::Mutex::new(Vec::new());
+
+impl RatOpenFile {
+    fn write(&mut self, s: &str) -> std::io::Result<()> {
+        use std::io::Write;
+        if !self.collects {
+            return self.file.write_all(s.as_bytes());
+        }
+        self.text.extend_from_slice(s.as_bytes());
+        if self.text.len() >= RAT_FULL || self.written_at.is_none_or(|t| t.elapsed() >= RAT_SOON) {
+            return self.flush();
+        }
+        Ok(())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        use std::io::Write;
+        if self.text.is_empty() {
+            return Ok(());
+        }
+        self.written_at = Some(std::time::Instant::now());
+        let result = self.file.write_all(&self.text);
+        self.text.clear();
+        result
+    }
+
+    /// For when no code is left that could catch an exception.
+    fn flush_or_report(&mut self) {
+        if let Err(e) = self.flush() {
+            let exc = rat_exc_from_payload(rat_io_err(e, &self.path));
+            eprintln!("RatError: {}: {}", exc.kind, exc.msg);
+        }
+    }
+}
+
+impl Drop for RatOpenFile {
+    fn drop(&mut self) {
+        self.flush_or_report();
+    }
+}
+
+/// Writes what is collected for all open files, before anything else can look at them.
+fn rat_flush_files() {
+    let files: Vec<_> = rat_lock(&RAT_FILES).iter().filter_map(|f| f.upgrade()).collect();
+    for f in files {
+        if let Some(file) = rat_lock(&f).as_mut() {
+            file.flush_or_report();
+        }
+    }
+}
+
 #[derive(Clone)]
 struct RatFile {
-    inner: std::sync::Arc<std::sync::Mutex<Option<std::fs::File>>>,
+    inner: std::sync::Arc<RatFileSlot>,
     path: String,
 }
 
@@ -3306,24 +3373,32 @@ fn rat_open_or(path: &str, mode: &str) -> Result<RatFile, RatPayload> {
         }
         _ => return Err(rat_payload("ValueError", format!("invalid mode: {}", rat_repr_str(mode)))),
     }
+    rat_flush_files();
     let file = match opts.open(path) {
         Ok(f) => f,
         Err(e) => return Err(rat_io_err(e, path)),
     };
-    Ok(RatFile {
-        inner: std::sync::Arc::new(std::sync::Mutex::new(Some(file))),
-        path: path.to_string(),
-    })
+    // Rust code of the program may look at the file at any time.
+    let collects = !mode.starts_with('r') || mode.contains('+');
+    let collects = collects && !RAT_USES_RUST_CODE && file.metadata().is_ok_and(|m| m.is_file());
+    let open = RatOpenFile { file, path: path.to_string(), text: Vec::new(), written_at: None, collects };
+    let inner = std::sync::Arc::new(std::sync::Mutex::new(Some(open)));
+    if collects {
+        let mut files = rat_lock(&RAT_FILES);
+        files.retain(|f| f.strong_count() > 0);
+        files.push(std::sync::Arc::downgrade(&inner));
+    }
+    Ok(RatFile { inner, path: path.to_string() })
 }
 
 fn rat_file_read(f: &RatFile) -> String {
     use std::io::Read;
     let mut guard = f.inner.lock().unwrap_or_else(|e| e.into_inner());
     let Some(file) = guard.as_mut() else {
-        rat_raise("ValueError", "I/O operation on closed file".to_string());
+        rat_raise("ValueError", "I/O operation on closed file.".to_string());
     };
     let mut buf = String::new();
-    if let Err(e) = file.read_to_string(&mut buf) {
+    if let Err(e) = file.flush().and_then(|_| file.file.read_to_string(&mut buf)) {
         std::panic::resume_unwind(rat_io_err(e, &f.path));
     }
     buf
@@ -3352,12 +3427,15 @@ fn rat_file_readline(f: &RatFile) -> String {
     use std::io::Read;
     let mut guard = f.inner.lock().unwrap_or_else(|e| e.into_inner());
     let Some(file) = guard.as_mut() else {
-        rat_raise("ValueError", "I/O operation on closed file".to_string());
+        rat_raise("ValueError", "I/O operation on closed file.".to_string());
     };
+    if let Err(e) = file.flush() {
+        std::panic::resume_unwind(rat_io_err(e, &f.path));
+    }
     let mut bytes = Vec::new();
     let mut b = [0u8; 1];
     loop {
-        match file.read(&mut b) {
+        match file.file.read(&mut b) {
             Ok(0) => break,
             Ok(_) => {
                 bytes.push(b[0]);
@@ -3372,20 +3450,21 @@ fn rat_file_readline(f: &RatFile) -> String {
 }
 
 fn rat_file_write(f: &RatFile, s: &str) -> i64 {
-    use std::io::Write;
     let mut guard = f.inner.lock().unwrap_or_else(|e| e.into_inner());
     let Some(file) = guard.as_mut() else {
-        rat_raise("ValueError", "I/O operation on closed file".to_string());
+        rat_raise("ValueError", "I/O operation on closed file.".to_string());
     };
-    if let Err(e) = file.write_all(s.as_bytes()) {
+    if let Err(e) = file.write(s) {
         std::panic::resume_unwind(rat_io_err(e, &f.path));
     }
     s.chars().count() as i64
 }
 
 fn rat_file_close(f: &RatFile) {
-    let mut guard = f.inner.lock().unwrap_or_else(|e| e.into_inner());
-    *guard = None;
+    let file = rat_lock(&f.inner).take();
+    if let Some(Err(e)) = file.map(|mut file| file.flush()) {
+        std::panic::resume_unwind(rat_io_err(e, &f.path));
+    }
 }
 
 fn rat_sys_argv() -> Vec<String> {
@@ -3401,6 +3480,7 @@ fn rat_os_getenv(key: &str) -> Option<String> {
 }
 
 fn rat_os_exists(path: &str) -> bool {
+    rat_flush_files();
     std::path::Path::new(path).exists()
 }
 
@@ -3409,6 +3489,7 @@ fn rat_os_read_text(path: &str) -> String {
 }
 
 fn rat_os_read_text_or(path: &str) -> Result<String, RatPayload> {
+    rat_flush_files();
     std::fs::read_to_string(path).map_err(|e| rat_io_err(e, path))
 }
 
@@ -3417,6 +3498,7 @@ fn rat_os_write_text(path: &str, content: &str) {
 }
 
 fn rat_os_write_text_or(path: &str, content: &str) -> Result<(), RatPayload> {
+    rat_flush_files();
     std::fs::write(path, content).map_err(|e| rat_io_err(e, path))
 }
 
@@ -3425,6 +3507,7 @@ fn rat_os_remove(path: &str) {
 }
 
 fn rat_os_remove_or(path: &str) -> Result<(), RatPayload> {
+    rat_flush_files();
     std::fs::remove_file(path).map_err(|e| rat_io_err(e, path))
 }
 

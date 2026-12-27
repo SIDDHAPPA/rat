@@ -1,0 +1,150 @@
+# Adding to the front of a list must not copy the list, however it is written.
+class Node:
+    v: int
+    next: Node | None = None
+
+
+class Stack:
+    head: Node | None = None
+    size: int = 0
+
+    def push_if(self, v: int) -> None:
+        n = Node(v)
+        if self.head is not None:
+            n.next = self.head
+        self.head = n
+
+    def push_true(self, v: int) -> None:
+        n = Node(v)
+        if self.head:
+            n.next = self.head
+        self.size += 1
+        self.head = n
+
+    def push_else(self, v: int) -> None:
+        n = Node(v)
+        if self.head is None:
+            self.head = n
+        else:
+            n.next = self.head
+            self.head = n
+
+    def push_new(self, v: int) -> None:
+        n = Node(v, self.head)
+        self.size += 1
+        self.head = n
+
+    # Here `head` is still needed, so it is copied.
+    def push_odd(self, v: int) -> None:
+        n = Node(v)
+        if self.head:
+            n.next = self.head
+        self.size = length(self.head)
+        if v % 2 == 1:
+            self.head = n
+
+    def push_fails(self, v: int) -> None:
+        n = Node(v)
+        if self.head:
+            n.next = self.head
+        self.size += 10 // (v - 3)
+        self.head = n
+
+
+def length(node: Node | None) -> int:
+    n = 0
+    cur = node
+    while cur:
+        n += 1
+        cur = cur.next
+    return n
+
+
+def show(node: Node | None) -> str:
+    out: list[str] = []
+    cur = node
+    while cur:
+        out.append(str(cur.v))
+        cur = cur.next
+    return " ".join(out)
+
+
+def push(head: Node | None, v: int) -> Node:
+    n = Node(v)
+    if head:
+        n.next = head
+    return n
+
+
+# Functions read these.
+top: Node | None = None
+other: Node | None = Node(1)
+
+
+def count() -> int:
+    return length(top)
+
+
+def push_top(v: int) -> None:
+    global top
+    top = Node(v, top)
+
+
+def push_and_count(head: Node | None, v: int) -> Node:
+    return Node(v + length(other), head)
+
+
+def push_shared() -> None:
+    mine: Node | None = Node(5, Node(6))
+
+    def mine_length() -> int:
+        return length(mine)
+
+    n = Node(4)
+    n.next = mine
+    before = mine_length()
+    mine = n
+    print(before, mine_length())
+
+
+def main() -> None:
+    s = Stack()
+    for i in range(20000):
+        s.push_if(i)
+        s.push_true(i)
+        s.push_else(i)
+        s.push_new(i)
+    print(length(s.head), s.size)
+    h: Node | None = None
+    for i in range(50000):
+        h = push(h, i)
+    print(length(h))
+    s = Stack()
+    for i in range(5):
+        s.push_odd(i)
+        print(show(s.head), s.size)
+        try:
+            s.push_fails(i)
+        except ZeroDivisionError as e:
+            print(e)
+        print(show(s.head), s.size)
+    push_shared()
+
+
+main()
+for i in range(20000):
+    top = Node(i, top)
+    n = Node(i)
+    if top:
+        n.next = top
+    top = n
+    top = push(top, i)
+    push_top(i)
+print(count())
+n = Node(2)
+n.next = other
+size = length(other)
+other = n
+print(size, show(other))
+other = push_and_count(other, 3)
+print(show(other))

@@ -1,0 +1,51 @@
+# What `write` collects must be there when anything looks at the file.
+import os
+
+path = "/tmp/rat_file_writes_test.txt"
+
+
+def left_open() -> None:
+    f = open(path, "w")
+    for i in range(3):
+        f.write(f"line {i}\n")
+
+
+def early() -> int:
+    with open(path, "a") as f:
+        f.write("a")
+        f.write("b\n")
+        return 1
+    return 0
+
+
+f = open(path, "w")
+for i in range(50000):
+    f.write(str(i))
+    f.write("\n")
+f.close()
+print(sum(int(line) for line in open(path).readlines()))
+left_open()
+print(open(path).readlines())
+print(early(), open(path).readlines())
+try:
+    with open(path, "w") as g:
+        g.write("one\n")
+        g.write("two\n")
+        raise ValueError("stop")
+except ValueError as e:
+    print(e, open(path).readlines())
+with open(path, "w+") as g:
+    g.write("x\n")
+    g.write("y\n")
+    print(repr(g.read()))
+try:
+    f.write("late")
+except ValueError as e:
+    print(e)
+f.close()
+try:
+    open(path).write("no")
+except OSError:
+    print("not writable")
+os.remove(path)
+print(os.path.exists(path))

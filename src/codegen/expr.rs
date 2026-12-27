@@ -42,6 +42,11 @@ impl<'a> Codegen<'a> {
         }
     }
 
+    /// Takes the value out of a global variable, which can be used again right after it.
+    fn take_global(place: &str) -> String {
+        format!("{{ let __rat_v = std::mem::take({}); __rat_v }}", place)
+    }
+
     /// Where a new value of the variable `name` goes.
     pub fn bind_place(&self, name: &str) -> String {
         let rname = escape_rust_ident(name);
@@ -760,7 +765,13 @@ impl<'a> Codegen<'a> {
                 let is_stored = self.stored_params.contains_key(n);
                 let is_moved = self.typed.moved_nodes.contains(&expr.id) && !is_stored;
                 if is_moved || self.is_taken(expr) {
-                    let v = if !self.is_taken(expr) && self.kept_var.as_ref() != Some(n) { p } else { format!("std::mem::take(&mut {})", p) };
+                    let v = if is_global(n) {
+                        Self::take_global(&format!("&mut {}", self.emit_mut_place_name(n, ctx)))
+                    } else if !self.is_taken(expr) && self.kept_var.as_ref() != Some(n) {
+                        p
+                    } else {
+                        format!("std::mem::take(&mut {})", p)
+                    };
                     return match (self.typed.narrowed.contains(&expr.id), &ty) {
                         (false, _) => v,
                         (true, Type::Class(_) | Type::GenericClass(_, _)) => format!("(*({}).unwrap())", v),
@@ -811,7 +822,10 @@ impl<'a> Codegen<'a> {
                     self.lent_raw = Some(expr.id);
                     let place = self.emit_mut_ref(expr, ctx);
                     self.lent_raw = None;
-                    let v = format!("std::mem::take({})", place);
+                    let v = match self.typed.place_root(expr).is_some_and(is_global) {
+                        true => Self::take_global(&place),
+                        false => format!("std::mem::take({})", place),
+                    };
                     return match (self.typed.narrowed.contains(&expr.id), &ty) {
                         (false, _) => v,
                         (true, Type::Class(_) | Type::GenericClass(_, _)) => {
@@ -1768,10 +1782,11 @@ impl<'a> Codegen<'a> {
         let Some(sig) = self.typed.func_sigs.get(&key) else {
             return object.into_iter().collect();
         };
-        let given = sig.param_modes.iter().zip(&info.arg_map);
+        let lent = self.given_param(call_id);
+        let given = sig.param_modes.iter().zip(&info.arg_map).enumerate();
         let mut out: Vec<&Expr> = given
-            .filter(|(mode, _)| **mode == ParamMode::BorrowMut)
-            .filter_map(|(_, i)| i.map(|i| &args[i].value))
+            .filter(|(pi, (mode, _))| **mode == ParamMode::BorrowMut || lent == Some(*pi))
+            .filter_map(|(_, (_, i))| i.map(|i| &args[i].value))
             .collect();
         out.extend(object.filter(|_| sig.self_mut));
         out
@@ -1903,7 +1918,10 @@ impl<'a> Codegen<'a> {
         match &cinfo.kind {
             CallKind::UserFn(fname) => {
                 let sig = self.typed.func_sigs.get(fname).unwrap();
-                let modes = lent_modes(sig);
+                let mut modes = lent_modes(sig);
+                if let Some(param) = self.given_param(call_id) {
+                    modes[param] = ParamMode::BorrowMut;
+                }
                 self.lent_raw = self.given_arg(call_id, &cinfo.arg_map, args);
                 let mut call_args =
                     self.emit_mapped_args(&sig.params, &modes, &cinfo.arg_map, args, None, ctx);

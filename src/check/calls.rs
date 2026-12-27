@@ -777,6 +777,28 @@ fn call_graph(program: &Program, typed: &Typed) -> HashMap<String, HashSet<Strin
     edges
 }
 
+/// May the function `start`, or one that it calls, use the global variable `name`?
+pub fn may_use_global(program: &Program, typed: &Typed, start: &str, name: &str) -> bool {
+    let fns = bodies(program, typed);
+    let edges = call_graph(program, typed);
+    let mut seen: HashSet<&str> = HashSet::from([start]);
+    let mut todo = vec![start];
+    while let Some(k) = todo.pop() {
+        if k == DYNAMIC || k == SHOW {
+            return true;
+        }
+        for (_, f) in fns.iter().filter(|(key, _)| key == k) {
+            let mut found = false;
+            walk_stmts(&f.body, &mut |e| found |= matches!(&e.kind, ExprKind::Name(n) if n == name));
+            if found {
+                return true;
+            }
+        }
+        todo.extend(edges.get(k).into_iter().flatten().map(|n| n.as_str()).filter(|n| seen.insert(n)));
+    }
+    false
+}
+
 /// Reports calls that change a shared variable while the function called uses it by its name.
 pub fn check_shared_changes(program: &Program, typed: &Typed, diags: &mut Vec<Diagnostic>) {
     if !typed.locals.contains_key(&GLOBALS_ID) {

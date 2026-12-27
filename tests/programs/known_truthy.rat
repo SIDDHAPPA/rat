@@ -1,0 +1,33 @@
+# `if x:` where x is known not to be None.
+class Node:
+    v: int
+    next: Node | None = None
+
+
+def last(node: Node | None) -> int:
+    if node is None:
+        return -1
+    if not node:
+        return -2
+    while node.next:
+        node = node.next
+        if node and node.v > 100:
+            return 100
+    return node.v if node else 0
+
+
+n = Node(1)
+n.next = Node(3)
+if n.next:
+    print(n.next.v)
+print("yes" if n.next else "no", bool(n.next is not None))
+n.next.next = Node(7)
+while n.next and n.next.next:
+    print(n.next.next.v)
+    n.next = n.next.next
+print(last(n), last(None), last(Node(1, Node(200))))
+cur: Node | None = Node(4)
+if cur:
+    print(cur.v)
+cur = None
+print("some" if cur else "none")

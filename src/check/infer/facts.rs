@@ -397,8 +397,18 @@ impl<'a> Checker<'a> {
     }
 
     pub(super) fn check_condition(&mut self, expr: &Expr) {
-        let ty = self.check_expr(expr, None, true);
-        let rt = self.store.deep_resolve(&ty);
+        let mut ty = self.check_expr(expr, None, true);
+        let mut rt = self.store.deep_resolve(&ty);
+        // `if node:` is fine for a `Node | None`, also where it is known not to be None.
+        let path = field_path(expr).filter(|_| !is_condition_type(&rt));
+        let is_about = |(n, _): &(String, Fact)| Some(n) == path.as_ref();
+        let known: Facts = self.cur_narrowed.iter().filter(|f| is_about(f)).cloned().collect();
+        if !known.is_empty() {
+            self.cur_narrowed.retain(|f| !known.contains(f));
+            ty = self.check_expr(expr, None, true);
+            rt = self.store.deep_resolve(&ty);
+            self.cur_narrowed.extend(known);
+        }
         if !is_condition_type(&rt) {
             self.diags.push(Diagnostic::new(
                 format!("can't use `{}` as a condition", rt.display()),
