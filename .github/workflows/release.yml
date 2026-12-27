@@ -1,0 +1,77 @@
+name: Release
+
+# A pushed tag such as v1.0.0 builds the programs and publishes them as a release.
+# Started by hand, it only builds and tests them.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macos-arm64, os: macos-latest, target: aarch64-apple-darwin, native: true }
+          - { name: macos-x64, os: macos-latest, target: x86_64-apple-darwin, native: false }
+          - { name: linux-x64, os: ubuntu-latest, target: x86_64-unknown-linux-musl, native: true }
+          - { name: linux-arm64, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, native: true }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add ${{ matrix.target }}
+      - name: Check that the tag matches the version
+        if: github.ref_type == 'tag'
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - name: Build
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Package
+        run: |
+          mkdir package
+          cp target/${{ matrix.target }}/release/rat LICENSE README.md package/
+          tar czf rat-${{ matrix.name }}.tar.gz -C package rat LICENSE README.md
+      - name: Run the examples in the guide with the packaged program
+        if: matrix.native
+        run: |
+          mkdir installed
+          tar xzf rat-${{ matrix.name }}.tar.gz -C installed rat
+          installed/rat --version
+          RAT="$PWD/installed/rat" python3 docs/check_examples.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rat-${{ matrix.name }}
+          path: rat-${{ matrix.name }}.tar.gz
+          if-no-files-found: error
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: packages
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd packages && sha256sum *.tar.gz > SHA256SUMS && cat SHA256SUMS)
+          awk '/^## /{n++; next} n==1' CHANGELOG.md > notes.md
+          gh release create "$GITHUB_REF_NAME" packages/* --verify-tag --title "Rat ${GITHUB_REF_NAME#v}" --notes-file notes.md

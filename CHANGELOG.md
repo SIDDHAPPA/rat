@@ -1,0 +1,25 @@
+# Changelog
+
+## 1.0.0
+
+The first release of Rat, a compiled language with Python's syntax. Rat checks the types of your program before it runs, then turns it into a native program through Rust.
+
+**Language:** functions, closures, decorators and generators; classes with inheritance, properties and dataclasses; enums that carry data, and `match`; generics and protocols; unions and `None` checks; exceptions; modules; threads and `async`; Rust functions and crates.
+
+**Standard library:** parts of 24 of Python's modules, such as `math`, `json`, `re`, `datetime`, `collections`, `itertools` and `pathlib`.
+
+**Tools:** `rat run`, `build`, `check`, `test`, `fmt`, `emit`, and a language server for editors.
+
+**Speed:** 3 to 59 times as fast as Python in the ten [benchmark programs](https://github.com/SIDDHAPPA/rat/tree/main/benchmarks), measured on an Apple M5.
+
+### Install
+
+Rat needs [Rust](https://rustup.rs). Then see the [install steps](https://siddhappa.github.io/rat/01-getting-started.html). There are programs for macOS and Linux, each for Intel/AMD (`x64`) and ARM (`arm64`).
+
+### Good to know
+
+- Rat is its own language, and not every Python program runs in it. See the [differences from Python](https://siddhappa.github.io/rat/15-differences-from-python.html).
+- Python packages, such as `numpy`, don't work in Rat.
+- There is no ready-made program for Windows, and Rat isn't tested there.
+
+Found a problem? Please [report it](https://github.com/SIDDHAPPA/rat/issues) with your program.

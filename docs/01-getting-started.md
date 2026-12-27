@@ -2,7 +2,35 @@
 
 ## Install
 
-Rat needs the Rust compiler. Install it from [rustup.rs](https://rustup.rs), then:
+Rat needs the Rust compiler. Install it from [rustup.rs](https://rustup.rs). Then run the command for your computer.
+
+Mac with Apple silicon:
+
+```bash
+curl -fL https://github.com/SIDDHAPPA/rat/releases/latest/download/rat-macos-arm64.tar.gz | tar xz -C ~/.cargo/bin rat
+```
+
+Mac with an Intel processor:
+
+```bash
+curl -fL https://github.com/SIDDHAPPA/rat/releases/latest/download/rat-macos-x64.tar.gz | tar xz -C ~/.cargo/bin rat
+```
+
+Linux on Intel or AMD:
+
+```bash
+curl -fL https://github.com/SIDDHAPPA/rat/releases/latest/download/rat-linux-x64.tar.gz | tar xz -C ~/.cargo/bin rat
+```
+
+Linux on ARM:
+
+```bash
+curl -fL https://github.com/SIDDHAPPA/rat/releases/latest/download/rat-linux-arm64.tar.gz | tar xz -C ~/.cargo/bin rat
+```
+
+This puts `rat` next to the Rust tools, in `~/.cargo/bin`. To update Rat later, run the same command again.
+
+Or build it yourself:
 
 ```bash
 git clone https://github.com/SIDDHAPPA/rat.git
