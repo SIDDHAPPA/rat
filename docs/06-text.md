@@ -83,6 +83,7 @@ True True True True True
 
 Put `f` in front of a text to use values in it:
 
+<!-- {% raw %} -->
 ```python
 name = "Ann"
 score = 0.8537
@@ -90,6 +91,7 @@ print(f"{name} has {score}")
 print(f"{name!r} {2 + 3} {name.lower()} {{braces}}")
 print(f"{score:.2f} {score:.1%}")
 ```
+<!-- {% endraw %} -->
 
 ```text
 Ann has 0.8537

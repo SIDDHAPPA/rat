@@ -21,10 +21,10 @@ New to Rat? Read pages 1 to 5 in order. If you know Python, start with [Differen
 
 ## Look up
 
-13. [Tools and Rust interop](13-tools-and-rust.md): the `rat` command, tests, formatting, editor support, Rust crates
-14. [Standard library](14-standard-library.md)
-15. [Differences from Python](15-differences-from-python.md): and how objects are copied and shared
-16. [Language reference](16-reference.md): keywords, operators, built-in functions, exceptions, common compile errors
+- [13. Tools and Rust interop](13-tools-and-rust.md): the `rat` command, tests, formatting, editor support, Rust crates
+- [14. Standard library](14-standard-library.md)
+- [15. Differences from Python](15-differences-from-python.md): and how objects are copied and shared
+- [16. Language reference](16-reference.md): keywords, operators, built-in functions, exceptions, common compile errors
 
 ## About the examples
 
