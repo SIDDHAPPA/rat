@@ -1,5 +1,11 @@
 # Changelog
 
+## Not released yet
+
+- Rat runs on Windows, with its own download for Intel and AMD computers. `os.path`, `pathlib` and `glob` handle Windows paths as Python does, and `rat build` makes an `.exe` that runs on other computers too.
+- Texts over several lines no longer contain `\r` when the file has Windows line ends. `rat fmt` keeps such line ends.
+- `glob.glob` finds names that start with a dot only if the pattern starts with a dot, as in Python.
+
 ## 1.0.2
 
 - `math.log(x, base)`, and `math.prod` for floats.
