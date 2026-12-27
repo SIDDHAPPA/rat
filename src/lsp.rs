@@ -1,6 +1,7 @@
 use crate::parser::CHAIN_NAME;
 use crate::names;
 use crate::scope::original_names;
+use crate::types::unmangle_display;
 use crate::ast::*;
 use crate::check::{self, Typed};
 use crate::diagnostics::{Diagnostic, SourceMap, Span};
@@ -600,7 +601,7 @@ fn format_sig_hover(sig: &check::FuncSig) -> String {
     } else {
         sig.ret.display()
     };
-    format!("```rat\n{} {}({}) -> {}\n```", kw, sig.name, parts.join(", "), ret)
+    format!("```rat\n{} {}({}) -> {}\n```", kw, unmangle_display(&sig.name), parts.join(", "), ret)
 }
 
 fn find_expr_at(expr: &Expr, offset: usize) -> Option<&Expr> {
@@ -911,9 +912,9 @@ fn handle_hover(doc: &DocState, line0: usize, col0: usize) -> Json {
             if let Some(sig) = typed.func_sigs.get(n) {
                 format_sig_hover(sig)
             } else if typed.protocols.contains_key(n) {
-                format!("```rat\nclass {}(Protocol)\n```", n)
+                format!("```rat\nclass {}(Protocol)\n```", unmangle_display(n))
             } else if typed.classes.contains_key(n) {
-                format!("```rat\nclass {}\n```", n)
+                format!("```rat\nclass {}\n```", unmangle_display(n))
             } else if let Some(ty) = typed.node_types.get(&expr.id) {
                 format!("```rat\n{}: {}\n```", n, ty.display())
             } else {
@@ -1240,6 +1241,137 @@ fn completion_item(label: &str, kind: f64, detail: Option<&str>) -> Json {
     Json::obj(fields)
 }
 
+/// The names in the standard modules, as in docs/14-standard-library.md.
+const STD_NAMES: &[(&str, &str)] = &[
+    ("asyncio", "gather run sleep"),
+    ("bisect", "bisect bisect_left bisect_right insort insort_left insort_right"),
+    ("collections", "Counter OrderedDict defaultdict deque"),
+    ("copy", "copy deepcopy"),
+    ("csv", "DictReader DictWriter reader writer"),
+    ("dataclasses", "asdict astuple dataclass field replace"),
+    ("datetime", "date datetime timedelta"),
+    ("functools", "cache lru_cache partial reduce wraps"),
+    ("glob", "glob"),
+    ("heapq", "heapify heappop heappush heappushpop heapreplace nlargest nsmallest"),
+    (
+        "itertools",
+        "accumulate chain combinations combinations_with_replacement compress count cycle \
+         dropwhile filterfalse islice pairwise permutations product repeat takewhile",
+    ),
+    ("json", "JSONDecodeError dump dumps load loads"),
+    (
+        "logging",
+        "CRITICAL DEBUG ERROR INFO WARNING basicConfig critical debug error exception \
+         getLogger info log warning",
+    ),
+    (
+        "math",
+        "acos asin atan atan2 cbrt ceil comb cos cosh degrees e exp expm1 fabs factorial floor \
+         fmod gcd hypot inf isclose isfinite isinf isnan isqrt lcm log log10 log1p log2 nan \
+         perm pi pow prod radians sin sinh sqrt tan tanh tau trunc",
+    ),
+    (
+        "operator",
+        "add and_ attrgetter concat contains eq floordiv ge getitem gt itemgetter le lt mod \
+         mul ne neg not_ or_ pow sub truediv truth xor",
+    ),
+    (
+        "os",
+        "chdir cpu_count environ getcwd getenv getpid linesep listdir makedirs mkdir name path \
+         read_text remove rename replace rmdir sep unlink walk write_text",
+    ),
+    (
+        "os.path",
+        "abspath basename dirname exists expanduser getmtime getsize isabs isdir isfile join \
+         normpath realpath relpath split splitext",
+    ),
+    ("pathlib", "Path"),
+    ("random", "choice choices expovariate gauss randint random randrange sample seed shuffle uniform"),
+    (
+        "re",
+        "DOTALL I IGNORECASE M MULTILINE S VERBOSE X compile escape findall finditer fullmatch \
+         match search split sub subn",
+    ),
+    (
+        "statistics",
+        "fmean geometric_mean mean median median_high median_low mode multimode pstdev \
+         pvariance stdev variance",
+    ),
+    ("string", "ascii_letters ascii_lowercase ascii_uppercase digits hexdigits octdigits punctuation"),
+    (
+        "sys",
+        "argv byteorder exit getrecursionlimit maxsize platform setrecursionlimit stderr stdin \
+         stdout",
+    ),
+    ("textwrap", "dedent fill indent shorten wrap"),
+    ("time", "monotonic monotonic_ns perf_counter perf_counter_ns sleep time time_ns"),
+];
+
+/// The document with the unfinished line `line0` replaced, so that the rest of it can be checked.
+fn without_line(doc: &DocState, uri: &str, line0: usize) -> DocState {
+    let lines: Vec<&str> = doc.src.split('\n').collect();
+    let line = lines.get(line0).copied().unwrap_or("");
+    let width = |l: &str| l.len() - l.trim_start().len();
+    let indent = &line[..width(line)];
+    let next = lines.iter().skip(line0 + 1).find(|l| !l.trim().is_empty());
+    let starts_block = next.is_some_and(|l| width(l) > indent.len());
+    // `pass` can leave a function without a result, and `raise` can't.
+    let fillers: &[&str] = if starts_block { &["if True:"] } else { &["pass", "raise Exception()"] };
+    let mut best = None;
+    for filler in fillers {
+        let filled = format!("{}{}", indent, filler);
+        let mut patched = lines.clone();
+        if let Some(l) = patched.get_mut(line0) {
+            *l = &filled;
+        }
+        let state = analyze_doc(&patched.join("\n"), &uri_to_path(uri));
+        if state.typed.is_some() {
+            return state;
+        }
+        best.get_or_insert(state);
+    }
+    best.expect("there is at least one filler")
+}
+
+/// The names that the imports of `src` make, each with the name it has in the merged program.
+/// The last value tells whether it is a module.
+fn imported_names(src: &str) -> Vec<(String, String, bool)> {
+    let program = lexer::lex(src).ok().and_then(|toks| parser::parse_with(toks, 0, 0).ok());
+    let mut found = Vec::new();
+    for item in program.into_iter().flat_map(|p| p.items) {
+        match item {
+            TopItem::Import(ImportStmt::Import { module, alias, .. }) => {
+                let prefix = module.replace('.', "__");
+                found.push((alias.unwrap_or(module), prefix, true));
+            }
+            TopItem::Import(ImportStmt::FromImport { module, names, .. }) => {
+                let prefix = module.replace('.', "__");
+                for (name, alias) in names {
+                    let target = format!("{}__{}", prefix, name);
+                    found.push((alias.unwrap_or(name), target, false));
+                }
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// The kind and the description of a function, class, enum or protocol.
+fn describe_definition(typed: &Typed, name: &str) -> Option<(f64, String)> {
+    if let Some(sig) = typed.func_sigs.get(name) {
+        Some((3.0, sig.ret.display()))
+    } else if typed.enums.contains_key(name) {
+        Some((13.0, "enum".to_string()))
+    } else if typed.protocols.contains_key(name) {
+        Some((8.0, "Protocol".to_string()))
+    } else if typed.classes.contains_key(name) {
+        Some((7.0, "class".to_string()))
+    } else {
+        None
+    }
+}
+
 fn handle_completion(doc: &DocState, uri: &str, line0: usize, col0: usize) -> Json {
     let lines: Vec<&str> = doc.src.split('\n').collect();
     let cur_line = lines.get(line0).copied().unwrap_or("");
@@ -1280,35 +1412,66 @@ fn handle_completion(doc: &DocState, uri: &str, line0: usize, col0: usize) -> Js
                 // `a.b.<cursor>`: `b` is a field, not a variable or module.
                 let is_chained = before_dot[..before_dot.len() - recv_name.len()].ends_with('.');
 
+                let whole;
+                let filled = if doc.typed.is_some() {
+                    doc
+                } else {
+                    whole = without_line(doc, uri, line0);
+                    &whole
+                };
+                let module_of = |local_name: &str| {
+                    let mut imports = imported_names(&filled.src).into_iter();
+                    imports.find(|(local, _, is_module)| *is_module && *local == local_name)
+                };
+                let module = if is_chained { None } else { module_of(&recv_name) };
+                let std_module = match &module {
+                    Some((_, name, _)) => Some(name.as_str()),
+                    None => {
+                        let of_os = before_dot.strip_suffix(".path").and_then(|b| {
+                            module_of(b.rsplit(|c: char| !c.is_alphanumeric() && c != '_').next()?)
+                        });
+                        of_os.filter(|(_, name, _)| name == "os").map(|_| "os.path")
+                    }
+                };
+                if let Some((name, names)) = STD_NAMES.iter().find(|(name, _)| Some(*name) == std_module) {
+                    for member in names.split(' ').filter(|n| n.starts_with(partial)) {
+                        let kind = match member {
+                            "path" => 9.0,
+                            "pi" | "e" | "tau" | "inf" | "nan" => 21.0,
+                            _ if *name == "string" => 21.0,
+                            _ if member.chars().all(|c| c.is_ascii_uppercase()) => 21.0,
+                            _ if member.starts_with(|c: char| c.is_ascii_uppercase()) => 7.0,
+                            _ => 3.0,
+                        };
+                        items.push(completion_item(member, kind, Some(name)));
+                    }
+                    return Json::Arr(items);
+                }
+                if let (Some((_, prefix, _)), Some(typed)) = (module, &filled.typed) {
+                    let prefix = format!("{}__", prefix);
+                    let keys = typed.func_sigs.keys().chain(typed.classes.keys());
+                    let keys = keys.chain(typed.enums.keys()).chain(typed.protocols.keys());
+                    let mut seen = HashSet::new();
+                    for key in keys {
+                        let Some(name) = key.strip_prefix(&prefix) else { continue };
+                        if name.starts_with(partial)
+                            && !name.starts_with('_')
+                            && !name.contains("__")
+                            && !name.contains("::")
+                            && seen.insert(name)
+                        {
+                            if let Some((kind, detail)) = describe_definition(typed, key) {
+                                items.push(completion_item(name, kind, Some(&detail)));
+                            }
+                        }
+                    }
+                    if !items.is_empty() {
+                        return Json::Arr(items);
+                    }
+                }
+
                 if let Some(typed) = &sem.typed {
-                    // Built-in module completions.
-                    if !is_chained && typed.imports.math_alias.as_deref() == Some(recv_name.as_str()) {
-                        for f in crate::check::builtins::MATH_FUNCTIONS {
-                            if f.starts_with(partial) {
-                                items.push(completion_item(f, 3.0, Some("math")));
-                            }
-                        }
-                        for c in crate::check::builtins::MATH_CONSTANTS {
-                            if c.starts_with(partial) {
-                                items.push(completion_item(c, 21.0, Some("float")));
-                            }
-                        }
-                    } else if !is_chained && typed.imports.os_alias.as_deref() == Some(recv_name.as_str()) {
-                        for f in crate::check::builtins::OS_FUNCTIONS {
-                            if f.starts_with(partial) {
-                                items.push(completion_item(f, 3.0, Some("os")));
-                            }
-                        }
-                    } else if !is_chained && typed.imports.sys_alias.as_deref() == Some(recv_name.as_str()) {
-                        if "argv".starts_with(partial) {
-                            items.push(completion_item("argv", 6.0, Some("list[str]")));
-                        }
-                        for f in crate::check::builtins::SYS_FUNCTIONS {
-                            if f.starts_with(partial) {
-                                items.push(completion_item(f, 3.0, Some("sys")));
-                            }
-                        }
-                    } else if let Some(ei) = typed.enums.get(&recv_name).filter(|_| !is_chained) {
+                    if let Some(ei) = typed.enums.get(&recv_name).filter(|_| !is_chained) {
                         for v in &ei.variants {
                             if v.name.starts_with(partial) {
                                 items.push(completion_item(&v.name, 20.0, Some(&ei.name)));
@@ -1422,44 +1585,60 @@ fn handle_completion(doc: &DocState, uri: &str, line0: usize, col0: usize) -> Js
         .chars()
         .rev()
         .collect();
+    let whole;
+    let (doc, cursor) = if doc.typed.is_some() {
+        (doc, cursor)
+    } else {
+        whole = without_line(doc, uri, line0);
+        let indent = cur_line.len() - cur_line.trim_start().len();
+        (&whole, line_start + indent)
+    };
     let mut seen = HashSet::new();
-    if let Some(typed) = &doc.typed {
-        if let Some(program) = &doc.raw_program {
-            let enc = find_enclosing(program, cursor);
+    if let Some(program) = &doc.raw_program {
+        let enc = find_enclosing(program, cursor);
+        if let Some(typed) = &doc.typed {
             for (name, ty) in enc.params(typed) {
                 if name.starts_with(&partial) && seen.insert(name.clone()) {
                     items.push(completion_item(&name, 6.0, Some(&ty.display())));
                 }
             }
-            let fid = enc.func.map(|f| f.id).unwrap_or(crate::check::TOPLEVEL_ID);
-            if let Some(locals) = typed.locals.get(&fid) {
-                for (name, ty) in locals {
+            // A function also sees the variables at the top level.
+            let own = enc.func.map(|f| f.id);
+            for fid in own.into_iter().chain([crate::check::TOPLEVEL_ID]) {
+                for (name, ty) in typed.locals.get(&fid).into_iter().flatten() {
                     let name = &original_names(name);
-                    if name.starts_with(&partial) && seen.insert(name.clone()) {
+                    let is_hidden = name.contains("__");
+                    if !is_hidden && name.starts_with(&partial) && seen.insert(name.clone()) {
                         items.push(completion_item(name, 6.0, Some(&ty.display())));
                     }
                 }
             }
         }
-        for (k, sig) in &typed.func_sigs {
-            if !k.contains("::") && !k.starts_with("__rat_") && k.starts_with(&partial) && seen.insert(k.clone()) {
-                items.push(completion_item(k, 3.0, Some(&sig.ret.display())));
+        // These are known even if there is a mistake somewhere else.
+        for item in &program.items {
+            let (name, span, kind) = match item {
+                TopItem::Func(f) => (&f.name, f.name_span, 3.0),
+                TopItem::ExternFunc(f) => (&f.name, f.name_span, 3.0),
+                TopItem::Class(c) => (&c.name, c.span, 7.0),
+                TopItem::Enum(e) => (&e.name, e.name_span, 13.0),
+                _ => continue,
+            };
+            if span.file == 0 && name.starts_with(&partial) && seen.insert(name.clone()) {
+                let known = doc.typed.as_ref().and_then(|t| describe_definition(t, name));
+                let (kind, detail) = known.map_or((kind, None), |(k, d)| (k, Some(d)));
+                items.push(completion_item(name, kind, detail.as_deref()));
             }
         }
-        for cn in typed.classes.keys() {
-            if cn.starts_with(&partial) && seen.insert(cn.clone()) {
-                items.push(completion_item(cn, 7.0, Some("class")));
-            }
-        }
-        for en in typed.enums.keys() {
-            if en.starts_with(&partial) && seen.insert(en.clone()) {
-                items.push(completion_item(en, 13.0, Some("enum")));
-            }
-        }
-        for pn in typed.protocols.keys() {
-            if pn.starts_with(&partial) && seen.insert(pn.clone()) {
-                items.push(completion_item(pn, 8.0, Some("Protocol")));
-            }
+    }
+    for (local, target, is_module) in imported_names(&doc.src) {
+        if local.starts_with(&partial) && seen.insert(local.clone()) {
+            let known = doc.typed.as_ref().and_then(|t| describe_definition(t, &target));
+            let (kind, detail) = match known {
+                _ if is_module => (9.0, "module".to_string()),
+                Some(known) => known,
+                None => (6.0, format!("from {}", unmangle_display(&target))),
+            };
+            items.push(completion_item(&local, kind, Some(&detail)));
         }
     }
     for b in crate::check::builtins::BUILTIN_NAMES {

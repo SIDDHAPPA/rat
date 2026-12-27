@@ -1,0 +1,16 @@
+use std::cmp::max as rust_max
+extern def rust_max(a: int, b: int) -> int
+type Row = list[int]
+@cache
+def add(a: int, b: float = 1.5) -> str:
+    """Adds
+    # not a comment"""
+    return f"{a:>4} {b!r} {{raw}} {d['k'][1:2]}"  # note
+match = 3
+match v:
+    case Shape.Circle(r) if r > 0x1F:
+        pass
+    case -1 | None:
+        s = 'it\'s' + r"\d+"
+x = "open
+y = LIMIT

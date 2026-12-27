@@ -240,3 +240,52 @@ fn return_type_hint_sits_before_the_header_colon() {
     let multi = ask("def h(\n    a: int,\n):\n    return a\n", "inlayHint", range);
     assert!(multi.contains("\"line\":2"), "{multi}");
 }
+
+/// The answer to a completion request at the end of `src`.
+fn complete_at_end(src: &str) -> String {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rat"))
+        .arg("lsp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("failed to spawn rat lsp");
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let uri = concat!("file://", env!("CARGO_MANIFEST_DIR"), "/editors/vscode/test/files/main.rat");
+    let text = src.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n");
+    send(&mut stdin, &format!(
+        r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"{uri}","languageId":"rat","version":1,"text":"{text}"}}}}}}"#
+    ));
+    recv(&mut stdout);
+    let line = src.matches('\n').count();
+    let column = src.rsplit('\n').next().unwrap().len();
+    send(&mut stdin, &format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"textDocument/completion","params":{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":{line},"character":{column}}}}}}}"#
+    ));
+    let answer = recv(&mut stdout);
+    drop(stdin);
+    child.wait().unwrap();
+    answer
+}
+
+#[test]
+fn completion_on_unfinished_lines() {
+    let base = "from shop import price\nimport shop\nimport json\nimport os\n\nclass Cart:\n    size: int\n\ncount = price(\"tea\")\n";
+    for (typed, wanted) in [
+        ("pri", "price"),
+        ("cou", "count"),
+        ("Ca", "Cart"),
+        ("if cou", "count"),
+        ("print(cou", "count"),
+        ("def f(alpha: int) -> int:\n    loc = 1\n    return al", "alpha"),
+        ("def f(alpha: int) -> int:\n    loc = 1\n    return lo", "loc"),
+        ("shop.pr", "price"),
+        ("json.du", "dumps"),
+        ("os.path.jo", "join"),
+        ("x = Cart(1)\nx.si", "size"),
+    ] {
+        let answer = complete_at_end(&format!("{base}{typed}"));
+        assert!(answer.contains(&format!("\"label\":\"{wanted}\"")), "{typed}: {answer}");
+        assert!(!answer.contains("shop__"), "{typed}: {answer}");
+    }
+}

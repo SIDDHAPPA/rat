@@ -1,0 +1,13 @@
+from shop import price
+
+
+class Cart:
+    items: list[str]
+
+    def total(self) -> int:
+        return sum([price(i) for i in self.items])
+
+
+cart = Cart(["tea", "milk"])
+count = cart.total()
+print(f"é {count:>4} {{x}}", r"\d")
