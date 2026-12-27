@@ -1,0 +1,7 @@
+def base(**kw: float) -> float:
+    return sum(kw.values()) + kw.get("a", 0.0)
+def mid(scale: float, **kw: float) -> float:
+    return scale * base(**kw)
+def top(**kw: float) -> float:
+    return mid(2.0, **kw) + mid(1.0, a=1.0, **{"b": 2.0})
+print(top(a=1.5, c=2.5), top())

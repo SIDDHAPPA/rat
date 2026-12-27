@@ -1,0 +1,15 @@
+class P:
+    n = 5
+    v: int
+    def __init__(self, v: int) -> None:
+        self.v = v
+    @staticmethod
+    def add(a: int, b: int) -> int:
+        return a + b
+    @classmethod
+    def make(cls) -> "P":
+        return cls(cls.n)
+    def go(self) -> int:
+        return self.add(self.v, 1)
+p = P(2)
+print(p.add(1, 2), p.make().v, p.go(), P.add(3, 4))

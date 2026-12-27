@@ -1,0 +1,16 @@
+class T:
+    total: ClassVar[int] = 0
+    seen: ClassVar[list[str]] = []
+    name: str
+    def __init__(self, name: str) -> None:
+        self.name = name
+        T.total += 1
+        T.seen.append(name)
+    def dup(self) -> "T":
+        return T(self.name * 2)
+ts = [T(c) for c in "ab"]
+ts.extend([t.dup() for t in ts])
+print(T.total, T.seen, [t.name for t in ts])
+for s in T.seen:
+    T.total -= 1
+print(T.total, ts[0].total)

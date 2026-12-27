@@ -927,6 +927,14 @@ impl<K, V> Default for RatHashDict<K, V> {
     }
 }
 
+impl<K: std::hash::Hash + Eq, V> Extend<(K, V)> for RatHashDict<K, V> {
+    fn extend<I: IntoIterator<Item = (K, V)>>(&mut self, items: I) {
+        for (k, v) in items {
+            self.insert(k, v);
+        }
+    }
+}
+
 impl<K: std::hash::Hash + Eq, V> FromIterator<(K, V)> for RatHashDict<K, V> {
     fn from_iter<I: IntoIterator<Item = (K, V)>>(items: I) -> Self {
         let mut d = Self::new();
@@ -1295,6 +1303,77 @@ fn rat_list_insert<T>(xs: &mut Vec<T>, idx: i64, val: T) {
     xs.insert(pos, val);
 }
 
+/// `xs[start:stop] = items`
+fn rat_set_slice<T>(xs: &mut Vec<T>, items: Vec<T>, start: i64, stop: i64) {
+    let len = xs.len() as i64;
+    let place = |i: i64| (if i < 0 { i + len } else { i }).clamp(0, len) as usize;
+    let start = place(start);
+    xs.splice(start..place(stop).max(start), items);
+}
+
+fn rat_ord(s: &str) -> i64 {
+    rat_ok(rat_ord_or(s))
+}
+
+fn rat_ord_or(s: &str) -> Result<i64, RatPayload> {
+    let mut chars = s.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) => Ok(c as i64),
+        _ => {
+            let text = format!("ord() expected a character, but string of length {} found", s.chars().count());
+            Err(rat_payload("TypeError", text))
+        }
+    }
+}
+
+fn rat_chr(n: i64) -> String {
+    rat_ok(rat_chr_or(n))
+}
+
+fn rat_chr_or(n: i64) -> Result<String, RatPayload> {
+    match u32::try_from(n).ok().and_then(char::from_u32) {
+        Some(c) => Ok(c.to_string()),
+        None => Err(rat_payload("ValueError", "chr() arg not in range(0x110000)".to_string())),
+    }
+}
+
+/// `pow(base, exponent, modulus)`
+fn rat_pow_mod(base: i64, exponent: i64, modulus: i64) -> i64 {
+    rat_ok(rat_pow_mod_or(base, exponent, modulus))
+}
+
+fn rat_pow_mod_or(base: i64, exponent: i64, modulus: i64) -> Result<i64, RatPayload> {
+    if modulus == 0 {
+        return Err(rat_payload("ValueError", "pow() 3rd argument cannot be 0".to_string()));
+    }
+    let m = (modulus as i128).abs();
+    let mut base = (base as i128).rem_euclid(m);
+    if exponent < 0 {
+        // The number that gives 1 when it is multiplied with `base`.
+        let (mut a, mut b, mut x, mut y) = (base, m, 1i128, 0i128);
+        while b != 0 {
+            let q = a / b;
+            (a, b) = (b, a - q * b);
+            (x, y) = (y, x - q * y);
+        }
+        if a != 1 {
+            let text = "base is not invertible for the given modulus".to_string();
+            return Err(rat_payload("ValueError", text));
+        }
+        base = x.rem_euclid(m);
+    }
+    let mut left = exponent.unsigned_abs();
+    let mut out = 1 % m;
+    while left > 0 {
+        if left & 1 == 1 {
+            out = out * base % m;
+        }
+        base = base * base % m;
+        left >>= 1;
+    }
+    Ok(if modulus < 0 && out != 0 { out + modulus as i128 } else { out } as i64)
+}
+
 fn rat_list_index<T: PartialEq>(xs: &Vec<T>, val: &T) -> i64 {
     rat_ok(rat_list_index_or(xs, val))
 }
@@ -1458,6 +1537,47 @@ fn rat_exactly_or<T>(xs: Vec<T>, count: i64) -> Result<Vec<T>, RatPayload> {
     }
     let text = format!("wrong number of values after `*` (expected {}, got {})", count, xs.len());
     Err(rat_payload("TypeError", text))
+}
+
+/// The items of `a, b = xs`.
+fn rat_unpack<T, const N: usize>(xs: Vec<T>) -> [T; N] {
+    rat_ok(rat_unpack_or(xs))
+}
+
+fn rat_unpack_or<T, const N: usize>(xs: Vec<T>) -> Result<[T; N], RatPayload> {
+    let count = xs.len();
+    xs.try_into().map_err(|_| {
+        let text = match count < N {
+            true => format!("not enough values to unpack (expected {}, got {})", N, count),
+            false => format!("too many values to unpack (expected {}, got {})", N, count),
+        };
+        rat_payload("ValueError", text)
+    })
+}
+
+/// `{**a, **b}`
+fn rat_merge<T, D: IntoIterator<Item = T> + Extend<T>>(mut a: D, b: D) -> D {
+    a.extend(b);
+    a
+}
+
+/// The `values` of `f(**values)`, where `names` are the other arguments and parameters of `f`.
+fn rat_no_names<V>(values: std::collections::BTreeMap<String, V>, names: Vec<String>, f: String) -> std::collections::BTreeMap<String, V> {
+    rat_ok(rat_no_names_or(values, names, f))
+}
+
+fn rat_no_names_or<V>(
+    values: std::collections::BTreeMap<String, V>,
+    names: Vec<String>,
+    f: String,
+) -> Result<std::collections::BTreeMap<String, V>, RatPayload> {
+    match names.iter().find(|n| values.contains_key(*n)) {
+        None => Ok(values),
+        Some(n) => {
+            let text = format!("the dict after `**` can't have '{}', which is an argument of {}() already", n, f);
+            Err(rat_payload("TypeError", text))
+        }
+    }
 }
 
 fn rat_divmod_or(a: i64, b: i64) -> Result<(i64, i64), RatPayload> {

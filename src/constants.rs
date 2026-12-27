@@ -21,7 +21,7 @@ const FN_PREFIX: &str = "__rat_const_";
 const PURE_BUILTINS: &[&str] = &[
     "len", "range", "str", "int", "float", "bool", "abs", "min", "max", "sum", "any", "all",
     "sorted", "reversed", "enumerate", "zip", "list", "set", "dict", "hashdict", "round",
-    "repr", "divmod", crate::parser::AT_LEAST, crate::parser::SHOW_REPR, crate::parser::SHOW_STR,
+    "repr", "divmod", "ord", "chr", "bin", "oct", "hex", "pow", crate::parser::AT_LEAST, crate::parser::MERGE, crate::parser::SHOW_REPR, crate::parser::SHOW_STR,
 ];
 
 #[derive(Clone)]
@@ -67,13 +67,20 @@ pub struct Found {
     pub constants: HashMap<String, Constant>,
     /// Variables that would be constants if functions didn't change them.
     pub initial: HashSet<String>,
+    /// Lines that give a variable a constant value, also if it gets another one later.
+    simple: HashSet<NodeId>,
     /// Why other top-level variables aren't constants.
     pub not_constant: HashMap<String, String>,
 }
 
 /// Finds the constants of a program.
 pub fn find(program: &Program) -> Found {
-    let mut found = Found { constants: HashMap::new(), initial: HashSet::new(), not_constant: HashMap::new() };
+    let mut found = Found {
+        constants: HashMap::new(),
+        initial: HashSet::new(),
+        simple: HashSet::new(),
+        not_constant: HashMap::new(),
+    };
     let mut assigned: HashMap<String, usize> = HashMap::new();
     for s in top_stmts(program) {
         count_assigned(s, &mut assigned);
@@ -95,6 +102,9 @@ pub fn find(program: &Program) -> Found {
         let ExprKind::Name(name) = &target.kind else {
             continue;
         };
+        if values.is_constant(value) {
+            found.simple.insert(s.id);
+        }
         let reason = if assigned.get(name) != Some(&1) {
             "it is assigned more than once"
         } else if changed.contains(name.as_str()) {
@@ -191,7 +201,7 @@ pub fn check_modules(program: &Program) -> Result<(), Vec<Diagnostic>> {
             _ => None,
         };
         let help = match name {
-            Some(n) if found.constants.contains_key(n) || found.initial.contains(n) => continue,
+            Some(_) if found.simple.contains(&s.id) => continue,
             Some(n) => {
                 let reason = found.not_constant.get(n).map_or("", |r| r.as_str());
                 format!("`{}` isn't a constant: {}", unmangle_display(n), reason)

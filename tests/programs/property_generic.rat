@@ -1,0 +1,14 @@
+class Box[T]:
+    v: T
+    def __init__(self, v: T) -> None:
+        self.v = v
+    @property
+    def val(self) -> T:
+        return self.v
+    def opts(self, **kw: int) -> int:
+        return len(kw)
+b = Box("x")
+print(b.val.upper(), b.opts(a=1, c=2), Box([1, 2]).val[0], Box(3).val + 1)
+def first[T](xs: list[T], **kw: T) -> T:
+    return kw.get("d", xs[0]) if kw else xs[0]
+print(first([1, 2]), first(["a"], d="z"))

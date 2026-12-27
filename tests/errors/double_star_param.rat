@@ -1,2 +1,2 @@
-def f(**opts: int) -> int:
+def f(**opts) -> int:
     return 1

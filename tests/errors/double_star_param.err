@@ -1,2 +1,2 @@
-parameters aren't supported in Rat yet
+parameter `opts` needs a type, e.g. `opts: int`
 1:7

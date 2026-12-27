@@ -1,0 +1,12 @@
+def gen(**kw: int) -> Iterator[int]:
+    for k in sorted(kw):
+        yield kw[k]
+print(list(gen(a=3, b=4)))
+class G:
+    n: int
+    def __init__(self) -> None:
+        self.n = 1
+    def it(self, **kw: int) -> Iterator[int]:
+        yield self.n
+        yield len(kw)
+print(list(G().it(a=1, b=2)))

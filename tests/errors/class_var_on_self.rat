@@ -1,0 +1,4 @@
+class B:
+    n = 1
+    def f(self) -> None:
+        self.n = 2

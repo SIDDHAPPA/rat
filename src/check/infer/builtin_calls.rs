@@ -1,7 +1,7 @@
 //! Checking built-in functions and the methods of built-in types.
 
 use super::*;
-use crate::parser::{AT_LEAST, EXACTLY, SHOW_REPR, SHOW_STR};
+use crate::parser::{AT_LEAST, EXACTLY, MERGE, NO_NAMES, SET_SLICE, SHOW_REPR, SHOW_STR, UNPACK};
 
 impl<'a> Checker<'a> {
     /// Checks an argument that is stored in or looked up in a container of `want` items.
@@ -78,7 +78,17 @@ impl<'a> Checker<'a> {
             Type::Dict(_, _) | Type::HashDict(_, _) => ("dict", DICT_METHODS),
             _ => ("set", SET_METHODS),
         };
-        if !known.contains(&method) {
+        if method == SET_SLICE && kind != "list" {
+            for a in args {
+                self.check_expr(&a.value, None, false);
+            }
+            self.diags.push(
+                Diagnostic::new(format!("can't change a part of a `{}`", kind), span)
+                    .with_help("only slices of a list can be changed"),
+            );
+            return Type::Unknown;
+        }
+        if !known.contains(&method) && method != SET_SLICE {
             for a in args {
                 self.check_expr(&a.value, None, false);
             }
@@ -108,8 +118,10 @@ impl<'a> Checker<'a> {
             ("str", "join" | "startswith" | "endswith" | "find" | "count") => (&[""], 1),
             ("str", "replace") => (&["", ""], 2),
             ("str", "split") => (&["sep"], 0),
+            ("str", "strip" | "lstrip" | "rstrip") => (&[""], 0),
+            ("list", SET_SLICE) => (&["", "", ""], 3),
             ("dict", "get") => (&["", ""], 1),
-            ("dict", "pop") => (&[""], 1),
+            ("dict", "pop" | "update") => (&[""], 1),
             (
                 "set",
                 "add" | "remove" | "discard" | "union" | "intersection" | "difference" | "issubset"
@@ -152,8 +164,11 @@ impl<'a> Checker<'a> {
                     }
                     Type::None
                 }
-                "extend" => {
+                "extend" | SET_SLICE => {
                     if ok {
+                        if method == SET_SLICE {
+                            self.check_typed_args("slice index", &args[1..], Type::Int);
+                        }
                         let hint = Type::List(elem.clone());
                         let at = self.check_expr(&args[0].value, Some(&hint), false);
                         let span = args[0].value.span;
@@ -242,6 +257,19 @@ impl<'a> Checker<'a> {
                 "keys" => Type::DictKeys(k.clone()),
                 "values" => Type::DictValues(v.clone()),
                 "items" => Type::DictItems(k.clone(), v.clone()),
+                "update" => {
+                    if ok {
+                        let ty = self.check_expr(&args[0].value, Some(recv_ty), false);
+                        let ty = self.store.deep_resolve(&ty);
+                        if !matches!(ty, Type::Dict(..) | Type::HashDict(..) | Type::Unknown) {
+                            let message = format!("`update` needs a dict, not `{}`", ty.display());
+                            self.diags.push(Diagnostic::new(message, args[0].value.span));
+                        } else {
+                            self.merged_dict((span, recv_ty), (args[0].value.span, &ty));
+                        }
+                    }
+                    Type::None
+                }
                 "pop" => {
                     if ok {
                         self.check_item_arg(&args[0], k);
@@ -329,6 +357,26 @@ impl<'a> Checker<'a> {
                 .push(Diagnostic::new(format!("`{}` is not iterable", r.display()), span));
         }
         Type::Unknown
+    }
+
+    /// The type of `a | b` for two dicts.
+    pub(super) fn merged_dict(&mut self, (a_span, a): (Span, &Type), (b_span, b): (Span, &Type)) -> Type {
+        let (a, b) = (self.store.deep_resolve(a), self.store.deep_resolve(b));
+        for (ty, span) in [(&a, a_span), (&b, b_span)] {
+            if *ty == Type::Unknown {
+                return Type::Unknown;
+            }
+            if !matches!(ty, Type::Dict(..) | Type::HashDict(..)) {
+                self.diags.push(Diagnostic::new(format!("`**` needs a dict here, not `{}`", ty.display()), span));
+                return Type::Unknown;
+            }
+        }
+        if self.store.unify(&a, &b).is_err() {
+            let (a, b) = (self.store.deep_resolve(&a).display(), self.store.deep_resolve(&b).display());
+            self.diags.push(Diagnostic::new(format!("can't combine `{}` and `{}`", a, b), a_span.merge(b_span)));
+            return Type::Unknown;
+        }
+        self.store.deep_resolve(&a)
     }
 
     /// The part of `ty` that has no order (`<`), if any.
@@ -619,7 +667,10 @@ impl<'a> Checker<'a> {
             "zip" => (&["", ""], 2),
             "round" => (&["", "ndigits"], 1),
             "repr" => (&[""], 1),
-            "divmod" | AT_LEAST | EXACTLY => (&["", ""], 2),
+            "ord" | "chr" | "bin" | "oct" | "hex" => (&[""], 1),
+            "pow" => (&["", "", ""], 2),
+            "divmod" | AT_LEAST | EXACTLY | MERGE | UNPACK => (&["", ""], 2),
+            NO_NAMES => (&["", "", ""], 3),
             "open" => (&["file", "mode"], 1),
             _ => return Type::Unknown,
         };
@@ -907,7 +958,24 @@ impl<'a> Checker<'a> {
                 Type::File
             }
             // Made by the compiler, always with a list and a number.
-            AT_LEAST | EXACTLY => tys[0].clone(),
+            AT_LEAST | EXACTLY | NO_NAMES => tys[0].clone(),
+            UNPACK => match (tys[0].iter_item_type(), &args[1].value.kind) {
+                (Some(item), ExprKind::Int(count)) => Type::Tuple(vec![item; *count as usize]),
+                _ => Type::Unknown,
+            },
+            MERGE => self.merged_dict((args[0].value.span, &tys[0]), (args[1].value.span, &tys[1])),
+            "ord" => {
+                self.check_arg_type("`ord` argument", args.first().unwrap(), &tys[0], Type::Str);
+                Type::Int
+            }
+            "chr" | "bin" | "oct" | "hex" | "pow" => {
+                for (a, t) in args.iter().zip(&tys) {
+                    if *t != Type::Bool {
+                        self.check_arg_type(&format!("`{}` argument", name), a, t, Type::Int);
+                    }
+                }
+                if name == "pow" { Type::Int } else { Type::Str }
+            }
             "divmod" => {
                 for (a, t) in args.iter().zip(&tys) {
                     match t {

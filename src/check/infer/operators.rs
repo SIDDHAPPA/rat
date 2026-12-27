@@ -54,6 +54,116 @@ impl<'a> Checker<'a> {
     }
 
     /// Checks `recv.method(arg)` written as an operator. `known` are the operands' types.
+    /// The method that gives `object.name`, if that isn't a field.
+    pub(super) fn getter(&self, ty: &Type, name: &str) -> Option<String> {
+        let method = |prefix| format!("{}{}", prefix, name);
+        [method(GET), method(CLASS_GET)].into_iter().find(|m| self.defines_method(ty, m))
+    }
+
+    /// Checks `object.name` if `name` is a property.
+    pub(super) fn check_property(&mut self, expr: &Expr, (object, ty): (&Expr, &Type), getter: &str) -> Type {
+        if let Some(mut read) = self.simple_getter(ty, getter).filter(|_| !has_call(object)) {
+            // `return self._items` alone needs no call, and no copy of the list.
+            put_object(&mut read, object);
+            read.id = expr.id;
+            let errors = self.diags.len();
+            self.known_types.insert(object.id, ty.clone());
+            let found = self.check_expr(&read, None, false);
+            self.known_types.remove(&object.id);
+            let want = match ty {
+                Type::Class(c) => self.typed.func_sigs.get(&format!("{}::{}", c, getter)).map(|s| s.ret.clone()),
+                _ => None,
+            };
+            let want = want.map(|t| self.store.deep_resolve(&t));
+            let found = self.store.deep_resolve(&found);
+            if self.diags.len() == errors && want.is_some_and(|w| w == found || matches!(w, Type::Var(_))) {
+                self.typed.operator_calls.insert(expr.id, read);
+                return found;
+            }
+            self.diags.truncate(errors);
+            self.typed.attr_info.remove(&expr.id);
+        }
+        self.check_operator_call(expr.id, (object, ty), getter, None, expr.span)
+    }
+
+    /// What the method `getter` returns, if it only reads a field or a class variable, in every
+    /// class that an object of type `ty` can have.
+    fn simple_getter(&mut self, ty: &Type, getter: &str) -> Option<Expr> {
+        let Type::Class(class) = ty else { return None };
+        let read = simple_read(self.fn_defs.get(&format!("{}::{}", class, getter))?)?;
+        let mut below = self.typed.class_bases.keys().filter(|c| *c != class && self.typed.is_subtype(c, class));
+        let is_same = |c: &String| {
+            let f = self.fn_defs.get(&format!("{}::{}", c, getter));
+            f.and_then(|f| simple_read(f)).is_some_and(|other| same_read(read, other))
+        };
+        if !below.all(is_same) {
+            return None;
+        }
+        Some(crate::inherit::clone_expr_fresh(read, &mut self.next_synthetic))
+    }
+
+    /// Checks `object.name = value` if `name` is a property.
+    pub(super) fn check_property_assign(&mut self, stmt: &Stmt, target: &Expr, value: &Expr) -> bool {
+        let Some((object, object_ty, getter)) = self.property_target(target) else { return false };
+        let ExprKind::Attr { name, .. } = &target.kind else { return false };
+        if getter.starts_with(CLASS_GET) {
+            self.diags.push(
+                Diagnostic::new(
+                    format!("`{}` belongs to the class, so it can't be set for one object", name),
+                    target.span,
+                )
+                .with_help(format!(
+                    "write `{0}.{1} = ...` to set it for all of them, or declare a field: `{1}: int = 0`",
+                    object_ty.display(),
+                    name
+                )),
+            );
+            return true;
+        }
+        let setter = format!("{}{}", PUT, name);
+        if !self.defines_method(&object_ty, &setter) {
+            self.diags.push(
+                Diagnostic::new(format!("the property `{}` can't be set", name), target.span)
+                    .with_help(format!("add a method for it, with `@{}.setter` in front", name)),
+            );
+            return true;
+        }
+        if has_call(object) && has_call(value) {
+            self.diags.push(
+                Diagnostic::new("this target can't contain a call", target.span)
+                    .with_help("store the result of the call in a variable first"),
+            );
+            return true;
+        }
+        let want = match &object_ty {
+            Type::Class(c) => {
+                self.typed.func_sigs.get(&format!("{}::{}", c, setter)).and_then(|s| s.params.last()).map(|p| p.ty.clone())
+            }
+            _ => None,
+        };
+        let value_ty = self.check_expr(value, want.as_ref(), false);
+        let id = self.synthetic_id();
+        self.check_operator_call(id, (object, &object_ty), &setter, Some((value, &value_ty)), stmt.span);
+        if let Some(call) = self.typed.operator_calls.get(&id).cloned() {
+            let kind = StmtKind::Expr(call);
+            self.typed.operator_stmts.insert(stmt.id, Stmt { id: stmt.id, kind, span: stmt.span });
+        }
+        true
+    }
+
+    /// The object of the property `target`, its type and the method that reads it.
+    pub(super) fn property_target<'e>(&mut self, target: &'e Expr) -> Option<(&'e Expr, Type, String)> {
+        let ExprKind::Attr { value, name } = &target.kind else { return None };
+        // Most programs have no property with this name.
+        if !self.property_names.contains(name) {
+            return None;
+        }
+        let ty = self.check_expr(value, None, false);
+        let ty = self.store.deep_resolve(&ty);
+        let getter = self.getter(&ty, name)?;
+        Some((value, ty, getter))
+    }
+
     pub(super) fn check_operator_call(
         &mut self,
         id: NodeId,
@@ -126,11 +236,6 @@ impl<'a> Checker<'a> {
         if !has_reflected {
             return None;
         }
-        let has_call = |e: &Expr| {
-            let mut found = false;
-            e.walk(&mut |x| found |= matches!(x.kind, ExprKind::Call { .. } | ExprKind::Await(_)));
-            found
-        };
         if has_call(left.0) && has_call(right.0) {
             self.diags.push(
                 Diagnostic::new(
@@ -152,20 +257,21 @@ impl<'a> Checker<'a> {
         (target, target_ty): (&Expr, &Type),
         (value, value_ty): (&Expr, &Type),
     ) -> bool {
-        let (in_place, op) = match op {
-            AugOp::Add => ("__iadd__", BinOp::Add),
-            AugOp::Sub => ("__isub__", BinOp::Sub),
-            AugOp::Mul => ("__imul__", BinOp::Mul),
-            AugOp::Div => ("__itruediv__", BinOp::Div),
-            AugOp::FloorDiv => ("__ifloordiv__", BinOp::FloorDiv),
-            AugOp::Mod => ("__imod__", BinOp::Mod),
-            AugOp::Pow => ("__ipow__", BinOp::Pow),
-            AugOp::BitOr => ("__ior__", BinOp::BitOr),
-            AugOp::BitXor => ("__ixor__", BinOp::BitXor),
-            AugOp::BitAnd => ("__iand__", BinOp::BitAnd),
-            AugOp::Shl => ("__ilshift__", BinOp::Shl),
-            AugOp::Shr => ("__irshift__", BinOp::Shr),
+        let in_place = match op {
+            AugOp::Add => "__iadd__",
+            AugOp::Sub => "__isub__",
+            AugOp::Mul => "__imul__",
+            AugOp::Div => "__itruediv__",
+            AugOp::FloorDiv => "__ifloordiv__",
+            AugOp::Mod => "__imod__",
+            AugOp::Pow => "__ipow__",
+            AugOp::BitOr => "__ior__",
+            AugOp::BitXor => "__ixor__",
+            AugOp::BitAnd => "__iand__",
+            AugOp::Shl => "__ilshift__",
+            AugOp::Shr => "__irshift__",
         };
+        let op = op.binary();
         let (method, reflected) = crate::check::operator_methods(op).unwrap();
         let is_in_place = self.defines_method(target_ty, in_place);
         if !is_in_place
@@ -174,9 +280,7 @@ impl<'a> Checker<'a> {
         {
             return false;
         }
-        let mut has_call = false;
-        target.walk(&mut |e| has_call |= matches!(e.kind, ExprKind::Call { .. } | ExprKind::Await(_)));
-        if has_call {
+        if has_call(target) {
             self.diags.push(
                 Diagnostic::new("this target can't contain a call", target.span)
                     .with_help("store the result of the call in a variable first"),
@@ -327,7 +431,7 @@ impl<'a> Checker<'a> {
                             ),
                             span,
                         );
-                    } else if let Some(h) = optional_operand_help(left, &rl, right, &rr) {
+                    } else if let Some(h) = self.optional_operand_help(left, &rl, right, &rr) {
                         d = d.with_help(h);
                     }
                     self.diags.push(d);
@@ -357,7 +461,7 @@ impl<'a> Checker<'a> {
                         format!("can't subtract `{}` and `{}`", rl.display(), rr.display()),
                         span,
                     );
-                    if let Some(h) = optional_operand_help(left, &rl, right, &rr) {
+                    if let Some(h) = self.optional_operand_help(left, &rl, right, &rr) {
                         d = d.with_help(h);
                     }
                     self.diags.push(d);
@@ -378,7 +482,7 @@ impl<'a> Checker<'a> {
                         format!("can't multiply `{}` and `{}`", rl.display(), rr.display()),
                         span,
                     );
-                    if let Some(h) = optional_operand_help(left, &rl, right, &rr) {
+                    if let Some(h) = self.optional_operand_help(left, &rl, right, &rr) {
                         d = d.with_help(h);
                     }
                     self.diags.push(d);
@@ -414,6 +518,22 @@ impl<'a> Checker<'a> {
                     Type::Unknown
                 }
             },
+            BinOp::BitOr
+                if matches!(rl, Type::Dict(..) | Type::HashDict(..))
+                    && matches!(rr, Type::Dict(..) | Type::HashDict(..)) =>
+            {
+                for (e, t) in [(left, &rl), (right, &rr)] {
+                    self.known_types.insert(e.id, t.clone());
+                }
+                let mut call = self.hidden_call(crate::parser::MERGE, vec![left.clone(), right.clone()]);
+                call.id = id;
+                let ty = self.check_expr(&call, None, false);
+                for e in [left, right] {
+                    self.known_types.remove(&e.id);
+                }
+                self.typed.operator_calls.insert(id, call);
+                ty
+            }
             BinOp::BitOr | BinOp::BitXor | BinOp::BitAnd | BinOp::Shl | BinOp::Shr => {
                 if rl == Type::Int && rr == Type::Int {
                     Type::Int
@@ -449,4 +569,38 @@ impl<'a> Checker<'a> {
             }
         }
     }
+}
+
+/// `self._x` in a method that is only `return self._x`, or the variable of the top level there.
+fn simple_read(f: &FnDef) -> Option<&Expr> {
+    let is_text = |s: &&Stmt| matches!(&s.kind, StmtKind::Expr(e) if matches!(e.kind, ExprKind::Str(_)));
+    let mut body = f.body.iter().skip_while(is_text);
+    let (Some(Stmt { kind: StmtKind::Return(Some(e)), .. }), None) = (body.next(), body.next()) else {
+        return None;
+    };
+    let is_field = matches!(&e.kind, ExprKind::Attr { value, .. }
+        if matches!(&value.kind, ExprKind::Name(n) if n == "self"));
+    let is_variable = f.name.starts_with(CLASS_GET);
+    (is_field || is_variable).then_some(e)
+}
+
+fn same_read(a: &Expr, b: &Expr) -> bool {
+    match (&a.kind, &b.kind) {
+        (ExprKind::Attr { name: a, .. }, ExprKind::Attr { name: b, .. }) => a == b,
+        (ExprKind::Name(a), ExprKind::Name(b)) => a == b,
+        _ => crate::constants::constant_read(a).is_some_and(|n| crate::constants::constant_read(b) == Some(n)),
+    }
+}
+
+/// Puts `object` in place of the `self` in `read`.
+fn put_object(read: &mut Expr, object: &Expr) {
+    if let ExprKind::Attr { value, .. } = &mut read.kind {
+        **value = object.clone();
+    }
+}
+
+pub(super) fn has_call(e: &Expr) -> bool {
+    let mut found = false;
+    e.walk(&mut |x| found |= matches!(x.kind, ExprKind::Call { .. } | ExprKind::Await(_)));
+    found
 }

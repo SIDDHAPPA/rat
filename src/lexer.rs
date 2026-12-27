@@ -82,6 +82,8 @@ pub enum TokenKind {
     RBrace,
     Colon,
     ColonColon,
+    ColonEq,
+    At,
     Comma,
     Dot,
     Ellipsis,
@@ -971,10 +973,14 @@ impl<'a> Lexer<'a> {
                 if self.bracket_depth == 0 && self.peek() == Some(b':') {
                     self.advance_char();
                     TokenKind::ColonColon
+                } else if self.peek() == Some(b'=') {
+                    self.advance_char();
+                    TokenKind::ColonEq
                 } else {
                     TokenKind::Colon
                 }
             }
+            '@' => TokenKind::At,
             ',' => TokenKind::Comma,
             '.' => {
                 if self.peek() == Some(b'.') && self.peek_at(1) == Some(b'.') {

@@ -347,6 +347,10 @@ impl<'a> Checker<'a> {
 
     /// The object at `path` was changed in place, so its fields may be None now.
     pub(super) fn lose_fields(&mut self, path: &str) {
+        if path.split('.').skip(1).any(|p| self.property_names.contains(p)) {
+            // The object that the property gave may also have another name.
+            self.lose_facts(|(n, _)| n.contains('.'));
+        }
         self.lose_facts(|(n, _)| is_inside(n, path));
     }
 

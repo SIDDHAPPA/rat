@@ -1,0 +1,17 @@
+class A:
+    _xs: list[int]
+    def __init__(self) -> None:
+        self._xs = [1]
+    @property
+    def xs(self) -> list[int]:
+        return self._xs
+    def grow(self, n: int) -> int:
+        self._xs.append(n)
+        return n
+def two(xs: list[int], n: int) -> None:
+    xs.append(n)
+a = A()
+two(a.xs, a.grow(5))
+a.xs.append(len(a.xs))
+a.xs.extend(a.xs)
+print(a.xs)

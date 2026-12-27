@@ -11,6 +11,7 @@ pub mod inherit;
 pub mod lift;
 pub mod lexer;
 pub mod lsp;
+pub mod members;
 pub mod modules;
 pub mod names;
 pub mod nest;

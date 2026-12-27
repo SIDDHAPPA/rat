@@ -1,8 +1,8 @@
-use crate::names;
 use crate::ast::*;
 use crate::constants;
 use crate::diagnostics::{Diagnostic, SourceMap};
 use crate::lexer::{lex, set_file};
+use crate::{members, names};
 use crate::parser::parse_with;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -133,13 +133,11 @@ pub fn load_project(
     );
     merged_items.extend(kept_main_items);
 
-    Ok((
-        Program {
-            items: merged_items,
-            next_id,
-        },
-        map,
-    ))
+    let mut program = Program { items: merged_items, next_id };
+    match members::resolve(&mut program) {
+        Ok(()) => Ok((program, map)),
+        Err(diags) => Err((diags, map)),
+    }
 }
 
 trait DiagFileExt {

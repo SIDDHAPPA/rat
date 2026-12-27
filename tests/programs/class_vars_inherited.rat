@@ -1,0 +1,10 @@
+class Base:
+    kind = "base"
+    n = 1
+    def who(self) -> str:
+        return self.kind + str(self.n)
+class Sub(Base):
+    kind = "sub"
+print(Base().who(), Sub().who(), Sub.kind, Sub.n, Base.kind)
+xs: list[Base] = [Base(), Sub()]
+print([x.who() for x in xs], [x.kind for x in xs])

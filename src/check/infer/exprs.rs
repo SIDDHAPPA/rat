@@ -76,6 +76,7 @@ impl<'a> Checker<'a> {
         expected: Option<&Type>,
     ) -> Type {
         let items = self.check_expr(iter, None, false);
+        let items = self.unpack_items(iter, items, target);
         self.bind_for_target(target, &items, iter.span);
         let (ty, lost) = self.with_facts(Facts::new(), |c| {
             if let Some(cond) = cond {
@@ -902,6 +903,21 @@ impl<'a> Checker<'a> {
                         if let Some(ei) = self.typed.enums.get(obj_name).cloned() {
                             return self.check_enum_unit_variant(expr.id, &ei, None, name, expr.span);
                         }
+                        if let Some(c) = self.typed.classes.get(obj_name) {
+                            let shown = unmangle_display(obj_name);
+                            let is_field = c.fields.iter().any(|f| f.name == *name);
+                            let is_property = self.typed.has_method(obj_name, &format!("{}{}", GET, name));
+                            let what = match (is_field, is_property) {
+                                (true, _) => format!("`{}` is a field, so it needs an object of `{}`", name, shown),
+                                (_, true) => format!("`{}` is a property, so it needs an object of `{}`", name, shown),
+                                _ if self.typed.has_method(obj_name, name) => {
+                                    format!("`{}` is a method, so it needs an object of `{}`", name, shown)
+                                }
+                                _ => format!("class `{}` has no variable `{}`", shown, name),
+                            };
+                            self.diags.push(Diagnostic::new(what, expr.span));
+                            return self.record_type(expr.id, Type::Unknown);
+                        }
                     }
                 } else if let ExprKind::Index { value: ev, index } = &value.kind {
                     if let ExprKind::Name(ename) = &ev.kind {
@@ -926,6 +942,11 @@ impl<'a> Checker<'a> {
                 }
                 let vt = self.check_expr(value, None, false);
                 let rv = self.store.deep_resolve(&vt);
+                if let Some(getter) = self.getter(&rv, name) {
+                    self.typed.property_reads.insert(expr.id, name.clone());
+                    let ty = self.check_property(expr, (value, &rv), &getter);
+                    return self.record_type(expr.id, ty);
+                }
                 match rv {
                     Type::Class(cn) => {
                         if let Some(ci) = self.typed.classes.get(&cn) {
@@ -989,12 +1010,7 @@ impl<'a> Checker<'a> {
                             ),
                             expr.span,
                         );
-                        if let Some(n) = field_path(value) {
-                            d = d.with_help(format!(
-                                "`{}` might be None; check `if {} is not None:` first",
-                                n, n
-                            ));
-                        }
+                        d = d.with_help_from(self.none_help(value));
                         self.diags.push(d);
                         Type::Unknown
                     }

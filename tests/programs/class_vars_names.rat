@@ -1,0 +1,10 @@
+LIMIT = 1
+class A:
+    LIMIT = 2
+    OTHER = LIMIT + 1
+    def f(self) -> int:
+        return LIMIT + self.LIMIT + A.OTHER
+print(A().f(), LIMIT)
+def g(LIMIT: int) -> int:
+    return LIMIT + A.LIMIT
+print(g(10))

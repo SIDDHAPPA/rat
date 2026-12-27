@@ -167,6 +167,7 @@ impl Type {
         match self {
             Type::List(_) => op == crate::ast::AugOp::Add,
             Type::Set(_) => true,
+            Type::Dict(_, _) | Type::HashDict(_, _) => op == crate::ast::AugOp::BitOr,
             _ => false,
         }
     }

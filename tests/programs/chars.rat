@@ -1,0 +1,2 @@
+print(ord("a"), chr(97 + 2), chr(ord("z") - 1), "xxabxx".strip("x"), "abcba".lstrip("ab"), "hello!?".rstrip("?!"), "  a ".strip())
+print("".join(chr((ord(c) - 97 + 3) % 26 + 97) for c in "xyz"), hex(255), bin(5), oct(8), pow(2, 10), pow(3, 4, 5))

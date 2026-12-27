@@ -1,0 +1,21 @@
+class A:
+    K = 2
+    n: int
+    def __init__(self) -> None:
+        self.n = 3
+    @property
+    def v(self) -> int:
+        return self.n * self.K
+    @staticmethod
+    def s(x: int) -> int:
+        return x + 1
+class B(A):
+    K = 5
+    @property
+    def v(self) -> int:
+        return super().v + super().K + super().s(1)
+class C(B):
+    @property
+    def v(self) -> int:
+        return super().v * 2
+print(A().v, B().v, C().v)

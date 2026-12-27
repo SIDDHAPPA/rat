@@ -1,0 +1,10 @@
+class B:
+    @classmethod
+    def make(cls) -> B:
+        return cls()
+
+class C(B):
+    pass
+
+b = B()
+b.make()

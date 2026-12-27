@@ -1,7 +1,7 @@
 //! `f(*values)`: puts the arguments that `*values` stands for into the call.
 
 use super::*;
-use crate::parser::{EXACTLY, STAR};
+use crate::parser::{EXACTLY, MERGE, NAMED_STAR, NO_NAMES, STAR, UNPACK};
 
 /// The `values` of the argument `*values`.
 pub(super) fn operand(arg: &Expr) -> Option<&Expr> {
@@ -11,6 +11,11 @@ pub(super) fn operand(arg: &Expr) -> Option<&Expr> {
         }
         _ => None,
     }
+}
+
+/// Are these the items of a value that isn't a list, and has an end?
+fn can_unpack(ty: &Type) -> bool {
+    matches!(ty, Type::Str | Type::Set(_) | Type::DictKeys(_) | Type::DictValues(_) | Type::Dict(..) | Type::HashDict(..))
 }
 
 fn can_repeat(e: &Expr) -> bool {
@@ -137,6 +142,183 @@ impl<'a> Checker<'a> {
         new.push(CallArg { name: Some(name), span: value.span, value });
         new.extend(args[positional..].iter().cloned());
         Some(new)
+    }
+
+    /// The arguments of `f(1, a=2, b=3)` for `def f(x: int, **more: int)`:
+    /// `f(1, more={"a": 2, "b": 3})`. Gives None if nothing changes, and an error if it was reported.
+    pub(super) fn collect_named(&mut self, callee: &Expr, args: &[CallArg]) -> Result<Option<Vec<CallArg>>, ()> {
+        if args.iter().any(|a| self.named_rest.contains(&a.value.id)) {
+            return Ok(None);
+        }
+        let is_star = |a: &CallArg| a.name.as_deref() == Some(NAMED_STAR);
+        let star = args.iter().find(|a| is_star(a));
+        let found = self.callee_key(callee).and_then(|(key, skipped)| {
+            Some((self.named_rest_params.get(&key)?.clone(), key, skipped))
+        });
+        let Some((rest, key, skipped)) = found else {
+            if let Some(star) = star {
+                self.diags.push(
+                    Diagnostic::new("`**` needs a function that has a parameter with `**`", star.span)
+                        .with_help("pass the arguments by name, as in `f(size=d[\"size\"])`"),
+                );
+                return Err(());
+            }
+            return Ok(None);
+        };
+        let sig = &self.typed.func_sigs[&key];
+        let function = sig.name.clone();
+        let names: Vec<String> =
+            sig.params.iter().map(|p| p.name.clone()).filter(|n| *n != rest && n != "self").collect();
+        let takes = names.len() - skipped;
+        if let Some(a) = args.iter().filter(|a| a.name.is_none()).nth(takes) {
+            let s = if takes == 1 { "" } else { "s" };
+            self.diags.push(
+                Diagnostic::new(format!("`{}` takes {} argument{} without a name", function, takes, s), a.span)
+                    .with_help(format!("the arguments for `**{}` need a name", rest)),
+            );
+            return Err(());
+        }
+        let is_extra = |a: &CallArg| a.name.as_ref().is_some_and(|n| !names.contains(n));
+        let (extra, mut new): (Vec<CallArg>, Vec<CallArg>) = args.iter().cloned().partition(is_extra);
+        let Some(span) = extra.first().map(|a| a.span) else { return Ok(None) };
+        // The dict is made after the other arguments.
+        let first = args.iter().position(is_extra).unwrap_or(0);
+        let has_call = |a: &CallArg| super::operators::has_call(&a.value);
+        if args[first..].iter().any(|a| !is_extra(a) && has_call(a)) && extra.iter().any(has_call) {
+            self.diags.push(
+                Diagnostic::new(format!("this argument for `**{}` is too early", rest), span)
+                    .with_help("put the arguments that aren't parameters last"),
+            );
+            return Err(());
+        }
+        // The names in front of and after each `**values`, which it can't have again.
+        let given: Vec<String> = extra.iter().filter(|a| !is_star(a)).filter_map(|a| a.name.clone()).collect();
+        let stars = extra.iter().filter(|a| is_star(a)).count();
+        if stars > 1 {
+            self.diags.push(
+                Diagnostic::new("only one argument can have a `**`", span)
+                    .with_help("merge the dicts first: `{**a, **b}`"),
+            );
+            return Err(());
+        }
+        let mut parts: Vec<Expr> = Vec::new();
+        let mut is_open = false;
+        for a in extra {
+            let name = a.name.unwrap_or_default();
+            if name == NAMED_STAR {
+                let ty = self.check_expr(&a.value, None, false);
+                let ty = self.store.deep_resolve(&ty);
+                let key_is_str = |k: &Type| matches!(k, Type::Str | Type::Var(_));
+                if !matches!(&ty, Type::Dict(k, _) if key_is_str(k)) {
+                    if ty != Type::Unknown {
+                        let message = format!("`**` needs a `dict[str, ...]` here, not `{}`", ty.display());
+                        self.diags.push(Diagnostic::new(message, a.value.span));
+                    }
+                    return Err(());
+                }
+                is_open = false;
+                if names.is_empty() && given.is_empty() {
+                    // The function gets a dict of its own.
+                    let empty = self.new_expr(ExprKind::Dict(Vec::new()), a.span);
+                    parts.push(self.hidden_call(MERGE, vec![empty, a.value]));
+                    continue;
+                }
+                let texts = names.iter().chain(&given).cloned().map(ExprKind::Str).collect::<Vec<_>>();
+                let texts = texts.into_iter().map(|t| self.new_expr(t, a.span)).collect();
+                let texts = self.new_expr(ExprKind::List(texts), a.span);
+                let function = self.new_expr(ExprKind::Str(function.clone()), a.span);
+                parts.push(self.hidden_call(NO_NAMES, vec![a.value, texts, function]));
+                continue;
+            }
+            if !is_open {
+                parts.push(self.new_expr(ExprKind::Dict(Vec::new()), a.span));
+                is_open = true;
+            }
+            let key = self.new_expr(ExprKind::Str(name), a.span);
+            if let Some(Expr { kind: ExprKind::Dict(entries), span, .. }) = parts.last_mut() {
+                *span = span.merge(a.span);
+                entries.push((key, a.value));
+            }
+        }
+        let value = parts.into_iter().reduce(|all, part| self.hidden_call(MERGE, vec![all, part]));
+        let Some(value) = value else { return Ok(None) };
+        self.named_rest.insert(value.id);
+        new.push(CallArg { name: Some(rest), span, value });
+        Ok(Some(new))
+    }
+
+    /// Makes a tuple of the items of `value` if it is a list or the like, for `a, b = value`.
+    /// Gives the type of what there is to unpack.
+    pub(super) fn unpack_value(&mut self, target: &Expr, value: &Expr, ty: Type) -> Type {
+        let ExprKind::Tuple(targets) = &target.kind else { return ty };
+        let count = targets.len();
+        if let (ExprKind::Tuple(values), Type::Tuple(types)) = (&value.kind, &ty) {
+            if values.len() == count {
+                let parts = targets.iter().zip(values).zip(types);
+                return Type::Tuple(parts.map(|((t, v), ty)| self.unpack_value(t, v, ty.clone())).collect());
+            }
+        }
+        let found = self.store.deep_resolve(&ty);
+        let is_list = matches!(found, Type::List(_));
+        if !is_list && !can_unpack(&found) {
+            return ty;
+        }
+        let copy = self.copy_expr(value);
+        let list = if is_list { copy } else { self.list_from(copy, |_, x| x) };
+        let count = self.new_expr(ExprKind::Int(count as i64), value.span);
+        let call = self.hidden_call(UNPACK, vec![list, count]);
+        let ty = self.check_expr(&call, None, false);
+        self.typed.operator_calls.insert(value.id, call);
+        ty
+    }
+
+    /// `for a, b in rows` with a list of lists: a loop that starts with `a, b = item`.
+    pub(super) fn unpacking_loop(&mut self, stmt: &Stmt, items: &Type) -> Option<Stmt> {
+        let StmtKind::For { target: ForTarget::Tuple(names), iter, body } = &stmt.kind else { return None };
+        let item = self.store.deep_resolve(items).iter_item_type()?;
+        let item = self.store.deep_resolve(&item);
+        if !matches!(item, Type::List(_)) && !can_unpack(&item) {
+            return None;
+        }
+        let id = self.synthetic_id();
+        let name = format!("{}{}", crate::parser::CHAIN_NAME, id.0);
+        let targets = names.iter().map(|(n, id, span)| Expr { id: *id, kind: ExprKind::Name(n.clone()), span: *span });
+        let target = ExprKind::Tuple(targets.collect());
+        let target = self.new_expr(target, iter.span);
+        let value = self.new_expr(ExprKind::Name(name.clone()), iter.span);
+        let kind = StmtKind::Assign { target, ann: None, value };
+        let mut all = vec![Stmt { id: self.synthetic_id(), kind, span: iter.span }];
+        all.extend(body.iter().cloned());
+        let kind = StmtKind::For { target: ForTarget::Name(name, id, iter.span), iter: iter.clone(), body: all };
+        Some(Stmt { id: self.synthetic_id(), kind, span: stmt.span })
+    }
+
+    /// The same for each item of `iter`, for `for a, b in iter` in a comprehension.
+    pub(super) fn unpack_items(&mut self, iter: &Expr, ty: Type, target: &ForTarget) -> Type {
+        let ForTarget::Tuple(names) = target else { return ty };
+        let found = self.store.deep_resolve(&ty);
+        let Some(item) = found.iter_item_type().map(|t| self.store.deep_resolve(&t)) else { return ty };
+        let is_list = matches!(item, Type::List(_));
+        if !is_list && !can_unpack(&item) {
+            return ty;
+        }
+        let copy = self.copy_expr(iter);
+        let count = names.len() as i64;
+        let items = self.list_from(copy, |c, x| {
+            let list = if is_list { x } else { c.list_from(x, |_, x| x) };
+            let count = c.new_expr(ExprKind::Int(count), list.span);
+            c.hidden_call(UNPACK, vec![list, count])
+        });
+        let ty = self.check_expr(&items, None, false);
+        self.typed.operator_calls.insert(iter.id, items);
+        ty
+    }
+
+    pub(super) fn hidden_call(&mut self, name: &str, args: Vec<Expr>) -> Expr {
+        let span = args[0].span.merge(args[args.len() - 1].span);
+        let callee = Box::new(self.new_expr(ExprKind::Name(name.to_string()), span));
+        let args = args.into_iter().map(|value| CallArg { name: None, span: value.span, value }).collect();
+        self.new_expr(ExprKind::Call { callee, args }, span)
     }
 
     pub(super) fn check_star_call(

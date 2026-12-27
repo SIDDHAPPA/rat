@@ -1,0 +1,4 @@
+def f() -> None:
+    class B:
+        n = 1
+    print(B.n)

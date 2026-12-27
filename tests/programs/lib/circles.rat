@@ -1,0 +1,29 @@
+from dataclasses import dataclass
+
+
+class Circle:
+    PI = 3.0
+    made: ClassVar[int] = 0
+    NAMES = ["c", "o"]
+    r: float
+    def __init__(self, r: float) -> None:
+        self.r = r
+        Circle.made += 1
+    @property
+    def area(self) -> float:
+        return Circle.PI * self.r * self.r
+    @staticmethod
+    def unit() -> "Circle":
+        return Circle(1.0)
+    @classmethod
+    def of(cls, d: float) -> "Circle":
+        return cls(d / 2)
+@dataclass
+
+
+class P:
+    x: int
+
+
+def opts(**kw: int) -> int:
+    return len(kw)

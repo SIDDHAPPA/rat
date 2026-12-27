@@ -1,0 +1,2 @@
+`t` can't be set from its own value in a comprehension
+2:9

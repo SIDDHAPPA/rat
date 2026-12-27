@@ -1,0 +1,13 @@
+def read(n: int) -> int | None:
+    return n if n < 3 else None
+total = 0
+for start in range(3):
+    n = start
+    while (r := read(n)) is not None and (dbl := r * 2) < 100:
+        total += dbl
+        n += 1
+        if total > 8:
+            break
+    else:
+        print("no break", start)
+print(total)

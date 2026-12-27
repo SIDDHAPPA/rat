@@ -1,0 +1,19 @@
+class P:
+    _x: int
+    def __init__(self, x: int) -> None:
+        self._x = x
+    @property
+    def x(self) -> int:
+        return self._x
+class Q:
+    p: P
+    def __init__(self) -> None:
+        self.p = P(4)
+    @property
+    def inner(self) -> P:
+        return self.p
+    def make(self) -> P:
+        print("make")
+        return P(9)
+q = Q()
+print(q.make().x, q.inner.x, q.p.x, [P(i) for i in range(3)][1].x)

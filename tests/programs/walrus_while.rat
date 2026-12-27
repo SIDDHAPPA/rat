@@ -1,0 +1,17 @@
+data = [3, 2, 1, 0, 9]
+i = 0
+def nxt() -> int:
+    global i
+    i += 1
+    return data[i - 1]
+while (x := nxt()) != 0:
+    if x == 2:
+        continue
+    print(x)
+else:
+    print("end")
+print(x)
+while i < 5 and (y := nxt()) > 5:
+    print("y", y)
+else:
+    print("else")

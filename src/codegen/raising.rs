@@ -281,8 +281,8 @@ impl<'a> Scan<'a> {
                     None | Some(CallKind::Spawn(_) | CallKind::IsInstance { .. }) => return,
                     Some(CallKind::Builtin(name)) => {
                         self.raises |= match name.as_str() {
-                            "map" | "filter" | "int" | "float" | "open" | "round" | "divmod" => true,
-                            crate::parser::AT_LEAST | crate::parser::EXACTLY => true,
+                            "map" | "filter" | "int" | "float" | "open" | "round" | "divmod" | "ord" | "chr" | "pow" => true,
+                            crate::parser::AT_LEAST | crate::parser::EXACTLY | crate::parser::NO_NAMES | crate::parser::UNPACK => true,
                             "min" | "max" => args.len() == 1 || has_key,
                             "sorted" => has_key,
                             "range" => args.len() == 3,

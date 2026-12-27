@@ -1,7 +1,7 @@
 //! Checking calls of functions, constructors and methods.
 
 use super::*;
-use crate::parser::{AT_LEAST, EXACTLY, YIELD};
+use crate::parser::{AT_LEAST, EXACTLY, MERGE, NAMED_STAR, NO_NAMES, UNPACK, YIELD};
 
 impl<'a> Checker<'a> {
     pub(super) fn check_call(
@@ -16,6 +16,14 @@ impl<'a> Checker<'a> {
         }
         if let Some(args) = self.collect_rest(callee, args) {
             return self.check_changed_call(call_id, callee, args, span);
+        }
+        let has_named_star = args.iter().any(|a| a.name.as_deref() == Some(NAMED_STAR));
+        if has_named_star || !self.named_rest_params.is_empty() {
+            match self.collect_named(callee, args) {
+                Ok(Some(args)) => return self.check_changed_call(call_id, callee, args, span),
+                Err(()) => return Type::Unknown,
+                Ok(None) => {}
+            }
         }
         let errors_before = self.diags.len();
         let needed = self.needed_fields(callee);
@@ -147,6 +155,22 @@ impl<'a> Checker<'a> {
                     return self.check_lifted_call(call_id, callee, value, function, args, span);
                 }
             }
+            if let Type::Class(cn) = &rr {
+                if let Some(function) = self.static_method(cn, name) {
+                    let what = match function {
+                        _ if !matches!(value.kind, ExprKind::Name(_)) => Some("store the object in a variable first"),
+                        Ok(_) => None,
+                        Err(()) => Some("write the name of the class instead of the object"),
+                    };
+                    if let (Ok(function), None) = (&function, what) {
+                        let callee = Expr { kind: ExprKind::Name(function.clone()), ..callee.clone() };
+                        return self.check_changed_call(call_id, &callee, args.to_vec(), span);
+                    }
+                    let message = format!("`{}` doesn't belong to an object, so it can't be called like this", name);
+                    self.diags.push(Diagnostic::new(message, callee.span).with_help_from(what.map(String::from)));
+                    return Type::Unknown;
+                }
+            }
             match rr {
                 Type::Class(cn) | Type::GenericClass(cn, _)
                     if self.is_callable_field(&cn, name) =>
@@ -260,12 +284,7 @@ impl<'a> Checker<'a> {
                         format!("`{}` has no method `{}`", Type::Optional(inner).display(), name),
                         callee.span,
                     );
-                    if let Some(n) = field_path(value) {
-                        d = d.with_help(format!(
-                            "`{}` might be None; check `if {} is not None:` first",
-                            n, n
-                        ));
-                    }
+                    d = d.with_help_from(self.none_help(value));
                     self.diags.push(d);
                     return Type::Unknown;
                 }
@@ -642,7 +661,17 @@ impl<'a> Checker<'a> {
             );
             return Type::List(Box::new(item_ty));
         }
-        if BUILTIN_NAMES.contains(&name.as_str()) || matches!(name.as_str(), AT_LEAST | EXACTLY) {
+        if let ("pow", [base, exponent]) = (name.as_str(), args) {
+            // `pow(a, b)` is `a ** b`.
+            if base.name.is_none() && exponent.name.is_none() {
+                let (left, right) = (Box::new(base.value.clone()), Box::new(exponent.value.clone()));
+                let power = Expr { id: call_id, kind: ExprKind::Binary { op: BinOp::Pow, left, right }, span };
+                let ty = self.check_expr(&power, None, false);
+                self.typed.operator_calls.entry(call_id).or_insert(power);
+                return ty;
+            }
+        }
+        if BUILTIN_NAMES.contains(&name.as_str()) || matches!(name.as_str(), AT_LEAST | EXACTLY | MERGE | NO_NAMES | UNPACK) {
             return self.check_builtin_call(call_id, name, args, span);
         }
 
@@ -1090,6 +1119,30 @@ impl<'a> Checker<'a> {
             },
         );
         self.store.deep_resolve(&pm.ret)
+    }
+
+    /// The function for the static or class method `name` of `class`, or an error if the object
+    /// can be of a class for which it is another one.
+    fn static_method(&self, class: &str, name: &str) -> Option<Result<String, ()>> {
+        if self.typed.has_method(class, name) {
+            return None;
+        }
+        let mut owner = class.to_string();
+        let (function, prefix) = loop {
+            let find = |prefix| (format!("{}{}{}", owner, prefix, name), prefix);
+            let found = [find(STATIC), find(CLASS)].into_iter().find(|(f, _)| self.typed.func_sigs.contains_key(f));
+            match found {
+                Some(found) => break found,
+                None => owner = self.typed.class_bases.get(&owner)?.clone()?,
+            }
+        };
+        let below = self.typed.class_bases.keys().filter(|c| *c != class && self.typed.is_subtype(c, class));
+        let mut others = below.map(|c| format!("{}{}{}", c, prefix, name));
+        let is_certain = match prefix {
+            CLASS => owner == class && others.next().is_none(),
+            _ => !others.any(|f| self.typed.func_sigs.contains_key(&f)),
+        };
+        Some(if is_certain { Ok(function) } else { Err(()) })
     }
 
     pub(super) fn check_class_method_call(

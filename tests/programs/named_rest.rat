@@ -1,0 +1,10 @@
+def f(**kw: int) -> None:
+    for k in sorted(kw):
+        print(k, kw[k])
+    print(len(kw))
+f()
+f(a=1, b=2)
+d = {"x": 5, "y": 6}
+f(**d)
+f(**d, z=1)
+f(a=0, **d)

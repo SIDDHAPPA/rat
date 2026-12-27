@@ -1,0 +1,20 @@
+class T:
+    _c: float
+    def __init__(self) -> None:
+        self._c = 0.0
+    @property
+    def c(self) -> float:
+        return self._c
+    @c.setter
+    def c(self, v: float) -> None:
+        if v < -273.0:
+            raise ValueError("cold")
+        self._c = v
+t = T()
+t.c += 1.5
+t.c = t.c * 2
+print(t.c)
+try:
+    t.c = -300.0
+except ValueError as e:
+    print(e, t.c)

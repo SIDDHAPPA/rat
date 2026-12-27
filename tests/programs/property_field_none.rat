@@ -1,0 +1,17 @@
+class N:
+    v: int
+    _next: N | None
+    def __init__(self, v: int, n: N | None) -> None:
+        self.v = v
+        self._next = n
+    @property
+    def next(self) -> N | None:
+        return self._next
+    def cut(self) -> None:
+        self._next = None
+a = N(1, N(2, None))
+b = a.next
+if b is not None:
+    print(b.v)
+a.cut()
+print(a.next is None)

@@ -1,0 +1,20 @@
+def g(name: str, *rest: int, size: int = 3, **more: str) -> str:
+    out = name + str(size) + str(len(rest)) + str(sum(rest))
+    for k in sorted(more.keys()):
+        out += f" {k}={more[k]}"
+    return out
+print(g("n"))
+print(g("n", 1, 2, size=9, a="q", b="w"))
+print(g("n", b="q", a="w"))
+o = {"zz": "1"}
+print(g("n", size=1, **o))
+print(g(name="k", u="v"))
+def h(**kw: str) -> str:
+    kw["extra"] = "1"
+    return g("h", 5, **kw)
+print(h(p="1"), o)
+try:
+    q = {"name": "z"}
+    print(g("n", size=2, **q))
+except TypeError as e:
+    print("type error")

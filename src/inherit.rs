@@ -1,6 +1,7 @@
 use crate::ast::*;
 use crate::check::BUILTIN_EXCEPTIONS;
 use crate::diagnostics::{Diagnostic, Span};
+use crate::members::{CLASS_GET, GET};
 use crate::nest::{copy_inner, is_inner};
 use std::collections::{HashMap, HashSet};
 
@@ -191,6 +192,7 @@ pub fn desugar_inheritance(program: &mut Program) -> Result<(), Vec<Diagnostic>>
                     &parent_methods_map,
                     &mut needed_supers,
                     &mut needed_super_set,
+                    &mut next_id,
                     &mut diags,
                 );
             } else {
@@ -449,7 +451,7 @@ fn check_no_super_in_expr(expr: &Expr, diags: &mut Vec<Diagnostic>) {
     }
 }
 
-fn is_super_call(expr: &Expr) -> bool {
+pub fn is_super_call(expr: &Expr) -> bool {
     matches!(
         &expr.kind,
         ExprKind::Call { callee, args }
@@ -463,30 +465,31 @@ fn rewrite_super_in_stmts(
     parent_methods: &HashMap<String, FnDef>,
     needed: &mut Vec<String>,
     needed_set: &mut HashSet<String>,
+    next_id: &mut u32,
     diags: &mut Vec<Diagnostic>,
 ) {
     for s in stmts {
         match &mut s.kind {
             StmtKind::Assign { target, value, .. } => {
-                rewrite_super_in_expr(target, parent_name, parent_methods, needed, needed_set, diags);
-                rewrite_super_in_expr(value, parent_name, parent_methods, needed, needed_set, diags);
+                rewrite_super_in_expr(target, parent_name, parent_methods, needed, needed_set, next_id, diags);
+                rewrite_super_in_expr(value, parent_name, parent_methods, needed, needed_set, next_id, diags);
             }
             StmtKind::AugAssign { target, value, .. } => {
-                rewrite_super_in_expr(target, parent_name, parent_methods, needed, needed_set, diags);
-                rewrite_super_in_expr(value, parent_name, parent_methods, needed, needed_set, diags);
+                rewrite_super_in_expr(target, parent_name, parent_methods, needed, needed_set, next_id, diags);
+                rewrite_super_in_expr(value, parent_name, parent_methods, needed, needed_set, next_id, diags);
             }
             StmtKind::Expr(e) | StmtKind::Return(Some(e)) => {
-                rewrite_super_in_expr(e, parent_name, parent_methods, needed, needed_set, diags);
+                rewrite_super_in_expr(e, parent_name, parent_methods, needed, needed_set, next_id, diags);
             }
             StmtKind::Raise(e, cause) => {
                 for e in e.iter_mut().chain(cause) {
-                    rewrite_super_in_expr(e, parent_name, parent_methods, needed, needed_set, diags);
+                    rewrite_super_in_expr(e, parent_name, parent_methods, needed, needed_set, next_id, diags);
                 }
             }
             StmtKind::Assert { cond, msg } => {
-                rewrite_super_in_expr(cond, parent_name, parent_methods, needed, needed_set, diags);
+                rewrite_super_in_expr(cond, parent_name, parent_methods, needed, needed_set, next_id, diags);
                 if let Some(m) = msg {
-                    rewrite_super_in_expr(m, parent_name, parent_methods, needed, needed_set, diags);
+                    rewrite_super_in_expr(m, parent_name, parent_methods, needed, needed_set, next_id, diags);
                 }
             }
             StmtKind::If {
@@ -494,20 +497,20 @@ fn rewrite_super_in_stmts(
                 else_body,
             } => {
                 for (c, b) in branches {
-                    rewrite_super_in_expr(c, parent_name, parent_methods, needed, needed_set, diags);
-                    rewrite_super_in_stmts(b, parent_name, parent_methods, needed, needed_set, diags);
+                    rewrite_super_in_expr(c, parent_name, parent_methods, needed, needed_set, next_id, diags);
+                    rewrite_super_in_stmts(b, parent_name, parent_methods, needed, needed_set, next_id, diags);
                 }
                 if let Some(eb) = else_body {
-                    rewrite_super_in_stmts(eb, parent_name, parent_methods, needed, needed_set, diags);
+                    rewrite_super_in_stmts(eb, parent_name, parent_methods, needed, needed_set, next_id, diags);
                 }
             }
             StmtKind::While { cond, body } => {
-                rewrite_super_in_expr(cond, parent_name, parent_methods, needed, needed_set, diags);
-                rewrite_super_in_stmts(body, parent_name, parent_methods, needed, needed_set, diags);
+                rewrite_super_in_expr(cond, parent_name, parent_methods, needed, needed_set, next_id, diags);
+                rewrite_super_in_stmts(body, parent_name, parent_methods, needed, needed_set, next_id, diags);
             }
             StmtKind::For { iter, body, .. } => {
-                rewrite_super_in_expr(iter, parent_name, parent_methods, needed, needed_set, diags);
-                rewrite_super_in_stmts(body, parent_name, parent_methods, needed, needed_set, diags);
+                rewrite_super_in_expr(iter, parent_name, parent_methods, needed, needed_set, next_id, diags);
+                rewrite_super_in_stmts(body, parent_name, parent_methods, needed, needed_set, next_id, diags);
             }
             StmtKind::Try {
                 body,
@@ -515,15 +518,15 @@ fn rewrite_super_in_stmts(
                 else_body,
                 finally_body,
             } => {
-                rewrite_super_in_stmts(body, parent_name, parent_methods, needed, needed_set, diags);
+                rewrite_super_in_stmts(body, parent_name, parent_methods, needed, needed_set, next_id, diags);
                 for h in handlers {
-                    rewrite_super_in_stmts(&mut h.body, parent_name, parent_methods, needed, needed_set, diags);
+                    rewrite_super_in_stmts(&mut h.body, parent_name, parent_methods, needed, needed_set, next_id, diags);
                 }
                 if let Some(eb) = else_body {
-                    rewrite_super_in_stmts(eb, parent_name, parent_methods, needed, needed_set, diags);
+                    rewrite_super_in_stmts(eb, parent_name, parent_methods, needed, needed_set, next_id, diags);
                 }
                 if let Some(fb) = finally_body {
-                    rewrite_super_in_stmts(fb, parent_name, parent_methods, needed, needed_set, diags);
+                    rewrite_super_in_stmts(fb, parent_name, parent_methods, needed, needed_set, next_id, diags);
                 }
             }
             _ => {}
@@ -537,10 +540,25 @@ fn rewrite_super_in_expr(
     parent_methods: &HashMap<String, FnDef>,
     needed: &mut Vec<String>,
     needed_set: &mut HashSet<String>,
+    next_id: &mut u32,
     diags: &mut Vec<Diagnostic>,
 ) {
     if let ExprKind::Attr { value, name } = &mut expr.kind {
         if is_super_call(value) {
+            let getter = [GET, CLASS_GET].iter().map(|p| format!("{}{}", p, name));
+            if let Some(getter) = getter.into_iter().find(|g| parent_methods.contains_key(g)) {
+                // A property: `super().area` runs its method.
+                if needed_set.insert(getter.clone()) {
+                    needed.push(getter.clone());
+                }
+                value.kind = ExprKind::Name("self".to_string());
+                *name = format!("__rat_super_{}_{}", parent_name, getter);
+                let callee = Expr { id: expr.id, kind: expr.kind.clone(), span: expr.span };
+                *next_id += 1;
+                expr.id = NodeId(*next_id - 1);
+                expr.kind = ExprKind::Call { callee: Box::new(callee), args: Vec::new() };
+                return;
+            }
             if !parent_methods.contains_key(name.as_str()) {
                 diags.push(Diagnostic::new(
                     format!("parent `{}` has no method `{}`", parent_name, name),
@@ -566,27 +584,27 @@ fn rewrite_super_in_expr(
         ExprKind::Unary { expr: e, .. }
         | ExprKind::Attr { value: e, .. }
         | ExprKind::Await(e) => {
-            rewrite_super_in_expr(e, parent_name, parent_methods, needed, needed_set, diags);
+            rewrite_super_in_expr(e, parent_name, parent_methods, needed, needed_set, next_id, diags);
         }
         ExprKind::Binary { left, right, .. } | ExprKind::Index { value: left, index: right } => {
-            rewrite_super_in_expr(left, parent_name, parent_methods, needed, needed_set, diags);
-            rewrite_super_in_expr(right, parent_name, parent_methods, needed, needed_set, diags);
+            rewrite_super_in_expr(left, parent_name, parent_methods, needed, needed_set, next_id, diags);
+            rewrite_super_in_expr(right, parent_name, parent_methods, needed, needed_set, next_id, diags);
         }
         ExprKind::IfElse { cond, then, other } => {
             for e in [cond, then, other] {
-                rewrite_super_in_expr(e, parent_name, parent_methods, needed, needed_set, diags);
+                rewrite_super_in_expr(e, parent_name, parent_methods, needed, needed_set, next_id, diags);
             }
         }
         ExprKind::Compare { left, ops } => {
-            rewrite_super_in_expr(left, parent_name, parent_methods, needed, needed_set, diags);
+            rewrite_super_in_expr(left, parent_name, parent_methods, needed, needed_set, next_id, diags);
             for (_, r) in ops {
-                rewrite_super_in_expr(r, parent_name, parent_methods, needed, needed_set, diags);
+                rewrite_super_in_expr(r, parent_name, parent_methods, needed, needed_set, next_id, diags);
             }
         }
         ExprKind::Call { callee, args } => {
-            rewrite_super_in_expr(callee, parent_name, parent_methods, needed, needed_set, diags);
+            rewrite_super_in_expr(callee, parent_name, parent_methods, needed, needed_set, next_id, diags);
             for a in args {
-                rewrite_super_in_expr(&mut a.value, parent_name, parent_methods, needed, needed_set, diags);
+                rewrite_super_in_expr(&mut a.value, parent_name, parent_methods, needed, needed_set, next_id, diags);
             }
         }
         ExprKind::Slice {
@@ -595,32 +613,32 @@ fn rewrite_super_in_expr(
             stop,
             step,
         } => {
-            rewrite_super_in_expr(value, parent_name, parent_methods, needed, needed_set, diags);
+            rewrite_super_in_expr(value, parent_name, parent_methods, needed, needed_set, next_id, diags);
             if let Some(s) = start {
-                rewrite_super_in_expr(s, parent_name, parent_methods, needed, needed_set, diags);
+                rewrite_super_in_expr(s, parent_name, parent_methods, needed, needed_set, next_id, diags);
             }
             if let Some(s) = stop {
-                rewrite_super_in_expr(s, parent_name, parent_methods, needed, needed_set, diags);
+                rewrite_super_in_expr(s, parent_name, parent_methods, needed, needed_set, next_id, diags);
             }
             if let Some(s) = step {
-                rewrite_super_in_expr(s, parent_name, parent_methods, needed, needed_set, diags);
+                rewrite_super_in_expr(s, parent_name, parent_methods, needed, needed_set, next_id, diags);
             }
         }
         ExprKind::List(es) | ExprKind::Set(es) | ExprKind::Tuple(es) => {
             for e in es {
-                rewrite_super_in_expr(e, parent_name, parent_methods, needed, needed_set, diags);
+                rewrite_super_in_expr(e, parent_name, parent_methods, needed, needed_set, next_id, diags);
             }
         }
         ExprKind::Dict(entries) => {
             for (k, v) in entries {
-                rewrite_super_in_expr(k, parent_name, parent_methods, needed, needed_set, diags);
-                rewrite_super_in_expr(v, parent_name, parent_methods, needed, needed_set, diags);
+                rewrite_super_in_expr(k, parent_name, parent_methods, needed, needed_set, next_id, diags);
+                rewrite_super_in_expr(v, parent_name, parent_methods, needed, needed_set, next_id, diags);
             }
         }
         ExprKind::FString(parts) => {
             for p in parts {
                 if let FStringPart::Expr { expr: e, .. } = p {
-                    rewrite_super_in_expr(e, parent_name, parent_methods, needed, needed_set, diags);
+                    rewrite_super_in_expr(e, parent_name, parent_methods, needed, needed_set, next_id, diags);
                 }
             }
         }
@@ -636,10 +654,10 @@ fn rewrite_super_in_expr(
         | ExprKind::Generator {
             elt, iter, cond, ..
         } => {
-            rewrite_super_in_expr(elt, parent_name, parent_methods, needed, needed_set, diags);
-            rewrite_super_in_expr(iter, parent_name, parent_methods, needed, needed_set, diags);
+            rewrite_super_in_expr(elt, parent_name, parent_methods, needed, needed_set, next_id, diags);
+            rewrite_super_in_expr(iter, parent_name, parent_methods, needed, needed_set, next_id, diags);
             if let Some(c) = cond {
-                rewrite_super_in_expr(c, parent_name, parent_methods, needed, needed_set, diags);
+                rewrite_super_in_expr(c, parent_name, parent_methods, needed, needed_set, next_id, diags);
             }
         }
         _ => {}
@@ -692,7 +710,7 @@ fn clone_for_target_fresh(t: &ForTarget, next_id: &mut u32) -> ForTarget {
     }
 }
 
-fn clone_stmt_fresh(s: &Stmt, next_id: &mut u32) -> Stmt {
+pub fn clone_stmt_fresh(s: &Stmt, next_id: &mut u32) -> Stmt {
     let kind = match &s.kind {
         StmtKind::Assign { target, ann, value } => StmtKind::Assign {
             target: clone_expr_fresh(target, next_id),

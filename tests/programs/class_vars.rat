@@ -1,0 +1,17 @@
+class Dog:
+    count: ClassVar[int] = 0
+    KINDS = ["a", "b"]
+    LIMIT = 10
+    TWICE = LIMIT * 2
+    name: str = "rex"
+    def __init__(self, name: str) -> None:
+        self.name = name
+        Dog.count += 1
+    def info(self) -> str:
+        return f"{self.name} {self.count} {self.LIMIT} {Dog.TWICE} {len(self.KINDS)}"
+d = Dog("a")
+e = Dog("b")
+print(d.info(), Dog.count, Dog.LIMIT, d.count, e.TWICE)
+Dog.count = 7
+Dog.KINDS.append("c")
+print(e.info(), Dog.KINDS)

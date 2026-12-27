@@ -1,0 +1,14 @@
+class A:
+    _n: int
+    def __init__(self, n: int) -> None:
+        self._n = n
+    @property
+    def n(self) -> int:
+        return self._n
+class B(A):
+    @property
+    def n(self) -> int:
+        return self._n * 10
+def show(a: A) -> int:
+    return a.n
+print(show(A(1)), show(B(2)), [a.n for a in [A(3), A(4)]])

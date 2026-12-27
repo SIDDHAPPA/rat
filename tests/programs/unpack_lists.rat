@@ -1,0 +1,26 @@
+rows = [[1, 2], [3, 4]]
+print([a * b for a, b in rows], {a: b for a, b in rows}, sum(a for a, _ in rows))
+for i, (a, b) in enumerate(rows):
+    print(i, a, b)
+pairs = [w.split("=") for w in "a=1 b=2".split()]
+d = {k: int(v) for k, v in pairs}
+print(d)
+x, y = "ab"
+(p, q), r = [1, 2], 3
+print(x, y, p, q, r)
+for k, v in ["ab", "cd"]:
+    print(v, k)
+class P:
+    a: int
+    b: int
+    def __init__(self, s: str) -> None:
+        self.a, self.b = [int(q) for q in s.split(",")]
+print(P("4,5").b)
+g = [[1.5, 2.5]]
+m, n = g[0]
+m += 1
+print(m, n, g)
+i = 0
+z = [0, 0]
+i, z[i] = [1, 5]
+print(i, z)

@@ -260,29 +260,29 @@ pub(super) fn collect_loop_assigned_vars(stmts: &[Stmt], out: &mut HashSet<Strin
     }
 }
 
-pub(super) fn optional_operand_help(left: &Expr, lt: &Type, right: &Expr, rt: &Type) -> Option<String> {
-    if matches!(lt, Type::Optional(_)) {
-        if let Some(n) = field_path(left) {
-            return Some(format!(
-                "`{}` might be None; check `if {} is not None:` first",
-                n, n
-            ));
-        }
+impl Checker<'_> {
+    /// What to do before using `e`, which can be None.
+    pub(super) fn none_help(&self, e: &Expr) -> Option<String> {
+        let path = field_path(e)?;
+        let mut property = None;
+        e.walk(&mut |e| property = property.take().or(self.typed.property_reads.get(&e.id)));
+        Some(match property {
+            Some(name) => format!(
+                "a property can give something else each time, so store it first: `{0} = {1}`, then check `if {0} is not None:`",
+                name, path
+            ),
+            None => format!("`{0}` might be None; check `if {0} is not None:` first", path),
+        })
     }
-    if matches!(rt, Type::Optional(_)) {
-        if let Some(n) = field_path(right) {
-            return Some(format!(
-                "`{}` might be None; check `if {} is not None:` first",
-                n, n
-            ));
+
+    pub(super) fn optional_operand_help(&self, left: &Expr, lt: &Type, right: &Expr, rt: &Type) -> Option<String> {
+        for (e, t) in [(left, lt), (right, rt)] {
+            if let (Type::Optional(_), Some(help)) = (t, self.none_help(e)) {
+                return Some(help);
+            }
         }
+        [(left, lt), (right, rt)].into_iter().find_map(|(e, t)| union_help(e, t))
     }
-    for (e, t) in [(left, lt), (right, rt)] {
-        if let Some(help) = union_help(e, t) {
-            return Some(help);
-        }
-    }
-    None
 }
 
 /// Is there a type like `int | str` in `ty`?

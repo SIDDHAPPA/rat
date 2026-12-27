@@ -188,9 +188,7 @@ impl<'a> Checker<'a> {
                     );
                 }
             } else if matches!(self.store.deep_resolve(&b), Type::Optional(_)) {
-                if let Some(n) = field_path(expr) {
-                    d = d.with_help(format!("`{}` might be None; check `if {} is not None:` first", n, n));
-                }
+                d = d.with_help_from(self.none_help(expr));
             } else if let Some(help) = union_help(expr, &self.store.deep_resolve(&b)) {
                 d = d.with_help(help);
             }
@@ -610,6 +608,9 @@ impl<'a> Checker<'a> {
                 }
             }
             StmtKind::Assign { target, ann, value } => {
+                if ann.is_none() && self.check_property_assign(stmt, target, value) {
+                    return;
+                }
                 let ann_ty = ann.as_ref().map(|a| self.resolve_type_ann(a));
                 // `y = x` tells the same about `y` as was known about `x`.
                 let mut copied: Vec<(String, Fact)> = Vec::new();
@@ -623,7 +624,10 @@ impl<'a> Checker<'a> {
                     }
                 }
                 let want = ann_ty.clone().or_else(|| self.target_type(target));
-                let val_ty = self.check_stored(value, want.as_ref());
+                let mut val_ty = self.check_stored(value, want.as_ref());
+                if ann_ty.is_none() {
+                    val_ty = self.unpack_value(target, value, val_ty);
+                }
                 let is_int_lit = matches!(value.kind, ExprKind::Int(_));
 
                 if let Some(at) = ann_ty {
@@ -644,6 +648,17 @@ impl<'a> Checker<'a> {
                 self.cur_narrowed.extend(copied);
             }
             StmtKind::AugAssign { target, op, value } => {
+                if self.property_target(target).is_some() {
+                    let read = crate::inherit::clone_expr_fresh(target, &mut self.next_synthetic);
+                    let kind = ExprKind::Binary {
+                        op: op.binary(),
+                        left: Box::new(read),
+                        right: Box::new(value.clone()),
+                    };
+                    let value = Expr { id: self.synthetic_id(), kind, span: stmt.span };
+                    self.check_property_assign(stmt, target, &value);
+                    return;
+                }
                 let tgt_ty = self.check_expr(target, None, false);
                 let val_ty = self.check_expr(value, None, false);
                 if let Some(path) = field_path(target) {
@@ -676,6 +691,9 @@ impl<'a> Checker<'a> {
                                 stmt.span,
                             ));
                         }
+                    }
+                    (AugOp::BitOr, Type::Dict(..) | Type::HashDict(..), Type::Dict(..) | Type::HashDict(..)) => {
+                        self.merged_dict((target.span, &rt), (value.span, &rv));
                     }
                     (_, Type::Int, Type::Int) => {
                         if *op == AugOp::Div {
@@ -757,6 +775,11 @@ impl<'a> Checker<'a> {
             StmtKind::While { cond, body } => self.check_loop(LoopHead::While(cond), body),
             StmtKind::For { target, iter, body } => {
                 let items = self.check_expr(iter, None, false);
+                if let Some(new) = self.unpacking_loop(stmt, &items) {
+                    self.check_stmt(&new);
+                    self.typed.operator_stmts.insert(stmt.id, new);
+                    return;
+                }
                 self.check_loop(LoopHead::For(target, &items, iter.span), body);
             }
         }
@@ -928,6 +951,13 @@ impl<'a> Checker<'a> {
                 }
             }
             ExprKind::Attr { .. } | ExprKind::Index { .. } => {
+                if self.property_target(target).is_some() {
+                    self.diags.push(
+                        Diagnostic::new("a property can't be set together with other variables", target.span)
+                            .with_help("set it on a line of its own"),
+                    );
+                    return;
+                }
                 if let ExprKind::Index { value, index } = &target.kind {
                     let vt = self.check_expr(value, None, false);
                     let rvt = self.store.deep_resolve(&vt);
@@ -1017,7 +1047,8 @@ impl<'a> Checker<'a> {
                         }
                     }
                     if let Some(path) = field_path(target) {
-                        self.lose_facts(|(n, _)| *n == path || is_inside(n, &path));
+                        self.lose_fields(&path);
+                        self.lose_facts(|(n, _)| *n == path);
                         // The item type of a new `[]` is known only now.
                         let rv = self.store.deep_resolve(&val_ty);
                         let is_set = !matches!(

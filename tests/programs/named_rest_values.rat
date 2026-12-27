@@ -1,0 +1,9 @@
+def run(x: int, **fs: Callable[[int], int]) -> dict[str, int]:
+    return {k: f(x) for k, f in fs.items()}
+print(run(3, dbl=lambda v: v * 2, inc=lambda v: v + 1))
+def lst(**xs: list[int]) -> int:
+    for k in xs:
+        xs[k].append(1)
+    return sum(len(v) for v in xs.values())
+q = [1, 2]
+print(lst(a=[1], b=[]))

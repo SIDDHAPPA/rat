@@ -1,0 +1,22 @@
+class N:
+    v: int
+    _next: N | None
+    def __init__(self, v: int, n: N | None = None) -> None:
+        self.v = v
+        self._next = n
+    @property
+    def next(self) -> N | None:
+        return self._next
+    @next.setter
+    def next(self, n: N | None) -> None:
+        self._next = n
+    @property
+    def total(self) -> int:
+        n = self.next
+        return self.v + (n.total if n is not None else 0)
+a = N(1, N(2, N(3)))
+print(a.total)
+a.next = None
+print(a.total)
+a.next = N(9)
+print(a.total)

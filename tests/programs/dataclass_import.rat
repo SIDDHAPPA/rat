@@ -1,0 +1,6 @@
+from dataclasses import dataclass
+@dataclass
+class Q:
+    x: int
+    y: str = "s"
+print(Q(1), Q(1) == Q(1, "s"))

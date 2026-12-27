@@ -106,11 +106,18 @@ pub struct Param {
 
 /// The name of the type of `*values: int`: a list of what is in the brackets.
 pub const REST_TYPE: &str = "__rat_rest";
+/// The name of the type of `**values: int`: a dict with values of the type in the brackets.
+pub const NAMED_REST_TYPE: &str = "__rat_named_rest";
 
 impl Param {
     /// Is it `*values`, which gets all the arguments that are left?
     pub fn is_rest(&self) -> bool {
         matches!(&self.ann, Some(TypeAnn { kind: TypeAnnKind::Generic(name, _), .. }) if name == REST_TYPE)
+    }
+
+    /// Is it `**values`, which gets all the named arguments that are left?
+    pub fn is_named_rest(&self) -> bool {
+        matches!(&self.ann, Some(TypeAnn { kind: TypeAnnKind::Generic(name, _), .. }) if name == NAMED_REST_TYPE)
     }
 }
 
@@ -298,6 +305,26 @@ pub enum AugOp {
     BitAnd,
     Shl,
     Shr,
+}
+
+impl AugOp {
+    /// The operator of `a = a + b` for `a += b`.
+    pub fn binary(self) -> BinOp {
+        match self {
+            AugOp::Add => BinOp::Add,
+            AugOp::Sub => BinOp::Sub,
+            AugOp::Mul => BinOp::Mul,
+            AugOp::Div => BinOp::Div,
+            AugOp::FloorDiv => BinOp::FloorDiv,
+            AugOp::Mod => BinOp::Mod,
+            AugOp::Pow => BinOp::Pow,
+            AugOp::BitOr => BinOp::BitOr,
+            AugOp::BitXor => BinOp::BitXor,
+            AugOp::BitAnd => BinOp::BitAnd,
+            AugOp::Shl => BinOp::Shl,
+            AugOp::Shr => BinOp::Shr,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -702,38 +729,8 @@ pub fn global_names(stmts: &[Stmt]) -> Vec<(String, Span)> {
 
 /// Gives variables other names. Names inside lambdas and comprehensions that hide them stay.
 pub fn rename_vars(stmts: &mut [Stmt], names: &HashMap<String, String>) {
-    fn expr(e: &mut Expr, names: &HashMap<String, String>) {
-        match &mut e.kind {
-            ExprKind::Name(n) => {
-                if let Some(new) = names.get(n) {
-                    *n = new.clone();
-                }
-            }
-            ExprKind::Lambda { params, body } if params.iter().any(|p| names.contains_key(&p.name)) => {
-                let mut names = names.clone();
-                params.iter().for_each(|p| {
-                    names.remove(&p.name);
-                });
-                expr(body, &names);
-            }
-            ExprKind::ListComp { elt, target, iter, cond }
-            | ExprKind::SetComp { elt, target, iter, cond }
-            | ExprKind::DictComp { elt, target, iter, cond }
-            | ExprKind::Generator { elt, target, iter, cond } => {
-                expr(iter, names);
-                let mut names = names.clone();
-                match target {
-                    ForTarget::Name(n, _, _) => drop(names.remove(n)),
-                    ForTarget::Tuple(items) => items.iter().for_each(|(n, _, _)| drop(names.remove(n))),
-                }
-                cond.iter_mut().for_each(|c| expr(c, &names));
-                expr(elt, &names);
-            }
-            _ => e.children_mut().into_iter().for_each(|c| expr(c, names)),
-        }
-    }
     for s in stmts.iter_mut() {
-        s.own_exprs_mut().into_iter().for_each(|e| expr(e, names));
+        s.own_exprs_mut().into_iter().for_each(|e| rename_vars_in(e, names));
         match &mut s.kind {
             StmtKind::For { target, .. } => match target {
                 ForTarget::Name(n, _, _) => rename(n, names),
@@ -750,6 +747,34 @@ pub fn rename_vars(stmts: &mut [Stmt], names: &HashMap<String, String>) {
             _ => {}
         }
         s.blocks_mut().into_iter().for_each(|b| rename_vars(b, names));
+    }
+}
+
+/// Does what `rename_vars` does, for one expression.
+pub fn rename_vars_in(e: &mut Expr, names: &HashMap<String, String>) {
+    match &mut e.kind {
+        ExprKind::Name(n) => rename(n, names),
+        ExprKind::Lambda { params, body } if params.iter().any(|p| names.contains_key(&p.name)) => {
+            let mut names = names.clone();
+            params.iter().for_each(|p| {
+                names.remove(&p.name);
+            });
+            rename_vars_in(body, &names);
+        }
+        ExprKind::ListComp { elt, target, iter, cond }
+        | ExprKind::SetComp { elt, target, iter, cond }
+        | ExprKind::DictComp { elt, target, iter, cond }
+        | ExprKind::Generator { elt, target, iter, cond } => {
+            rename_vars_in(iter, names);
+            let mut names = names.clone();
+            match target {
+                ForTarget::Name(n, _, _) => drop(names.remove(n)),
+                ForTarget::Tuple(items) => items.iter().for_each(|(n, _, _)| drop(names.remove(n))),
+            }
+            cond.iter_mut().for_each(|c| rename_vars_in(c, &names));
+            rename_vars_in(elt, &names);
+        }
+        _ => e.children_mut().into_iter().for_each(|c| rename_vars_in(c, names)),
     }
 }
 

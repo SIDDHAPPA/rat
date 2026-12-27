@@ -1,4 +1,4 @@
-use crate::parser::{SHOW_REPR, SHOW_STR, YIELD};
+use crate::parser::{SET_SLICE, SHOW_REPR, SHOW_STR, YIELD};
 
 pub const BUILTIN_NAMES: &[&str] = &[
     "print",
@@ -26,6 +26,12 @@ pub const BUILTIN_NAMES: &[&str] = &[
     "round",
     "repr",
     "divmod",
+    "ord",
+    "chr",
+    "bin",
+    "oct",
+    "hex",
+    "pow",
     "isinstance",
     "spawn",
     "gather",
@@ -47,7 +53,7 @@ pub const LIST_METHODS: &[&str] = &[
 ];
 
 pub const LIST_MUTATING_METHODS: &[&str] = &[
-    "append", "pop", "insert", "extend", "reverse", "sort", "clear", "remove",
+    "append", "pop", "insert", "extend", "reverse", "sort", "clear", "remove", SET_SLICE,
 ];
 
 pub const STR_METHODS: &[&str] = &[
@@ -68,9 +74,9 @@ pub const STR_METHODS: &[&str] = &[
     "format",
 ];
 
-pub const DICT_METHODS: &[&str] = &["get", "keys", "values", "items", "pop", "clear", "copy"];
+pub const DICT_METHODS: &[&str] = &["get", "keys", "values", "items", "pop", "clear", "copy", "update"];
 
-pub const DICT_MUTATING_METHODS: &[&str] = &["pop", "clear"];
+pub const DICT_MUTATING_METHODS: &[&str] = &["pop", "clear", "update"];
 
 pub const SET_METHODS: &[&str] = &[
     "add",

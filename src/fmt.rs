@@ -238,6 +238,8 @@ fn normalize_spacing(src: &str, tokens: &[Token]) -> String {
                     (From, Dot | Ellipsis) | (Dot | Ellipsis, Import) => true,
                     (Int(_) | Float(_), Dot) => had_space,
                     (Dot, _) | (_, Dot) => false,
+                    (At, _) => false,
+                    (ColonEq, _) | (_, ColonEq) => true,
                     (Eq, _) => !prev_tight,
                     (_, Eq) => !tight,
                     _ if prev_soft_keyword => had_space,

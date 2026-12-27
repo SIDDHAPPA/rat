@@ -1,7 +1,11 @@
 use crate::ast::*;
 use crate::diagnostics::{Diagnostic, Span};
 use crate::lexer::{lex_fragment, FStringRawPart, Token, TokenKind};
+use crate::members::{CLASS, GET, PUT, STATIC};
 use crate::nest::{flatten, InnerClass, Inside};
+use std::collections::HashMap;
+
+mod walrus;
 
 struct Parser {
     tokens: Vec<Token>,
@@ -28,6 +32,12 @@ struct Parser {
     /// Classes and enums inside functions.
     inner_classes: Vec<InnerClass>,
     class_type_params: Vec<TypeParam>,
+    /// The class variables of the class that was just parsed.
+    class_vars: Vec<Stmt>,
+    /// The `name := value`s of the statement that is being parsed.
+    walrus: Vec<walrus::Walrus>,
+    /// The variables that were set that way in the comprehensions of the current function.
+    comp_names: Vec<(String, Span)>,
 }
 
 /// Start of the name of the hidden variable that is True if no `break` ended a loop.
@@ -66,10 +76,20 @@ pub const YIELD: &str = "__rat_yield";
 /// The built-ins `repr` and `str` for `{x!r}` and `{x!s}`, also where those names mean something else.
 pub const SHOW_REPR: &str = "__rat_repr";
 pub const SHOW_STR: &str = "__rat_str";
+/// The method that `xs[a:b] = values` stands for: `xs.__rat_set_slice(values, a, b)`.
+pub const SET_SLICE: &str = "__rat_set_slice";
 /// `(xs, n)`: the list `xs`, if it has `n` items or more.
 pub const AT_LEAST: &str = "__rat_at_least";
 /// `(xs, n)`: the list `xs`, if it has just `n` items.
 pub const EXACTLY: &str = "__rat_exactly";
+/// The items of a list as a tuple of a certain length, for `a, b = xs`.
+pub const UNPACK: &str = "__rat_unpack";
+/// Makes one dict from two.
+pub const MERGE: &str = "__rat_merge";
+/// The dict of `f(**values)`, which can't have the names of the parameters of `f`.
+pub const NO_NAMES: &str = "__rat_no_names";
+/// The name of the argument `**values`.
+pub const NAMED_STAR: &str = "**";
 
 /// `expr as name` in a `with` statement.
 type WithItem = (Expr, Option<(String, NodeId, Span)>);
@@ -94,6 +114,9 @@ impl Parser {
             moved_out: Vec::new(),
             inner_classes: Vec::new(),
             class_type_params: Vec::new(),
+            class_vars: Vec::new(),
+            walrus: Vec::new(),
+            comp_names: Vec::new(),
         }
     }
 
@@ -205,11 +228,27 @@ impl Parser {
                     self.peek().span,
                 ));
             }
+            if matches!(self.peek_kind(), TokenKind::At) {
+                self.skip_dataclass()?;
+                continue;
+            }
             let item = match self.peek_kind() {
                 TokenKind::Def | TokenKind::Async => TopItem::Func(self.parse_def()?),
                 TokenKind::Extern => TopItem::ExternFunc(self.parse_extern_def()?),
-                TokenKind::Class => self.parse_class_or_enum()?,
-                TokenKind::Import | TokenKind::From => TopItem::Import(self.parse_import()?),
+                TokenKind::Class => {
+                    items.push(self.parse_class_or_enum()?);
+                    items.extend(self.class_vars.drain(..).map(TopItem::Stmt));
+                    self.skip_newlines();
+                    continue;
+                }
+                TokenKind::Import | TokenKind::From => {
+                    let import = self.parse_import()?;
+                    if is_known_import(&import) {
+                        self.skip_newlines();
+                        continue;
+                    }
+                    TopItem::Import(import)
+                }
                 TokenKind::Use => self.parse_use_item()?,
                 _ => {
                     let s = self.parse_stmt()?;
@@ -222,12 +261,33 @@ impl Parser {
             items.push(item);
             self.skip_newlines();
         }
+        let script = items.iter().filter_map(|i| match i {
+            TopItem::Stmt(s) => Some(s),
+            _ => None,
+        });
+        self.check_comp_names(0, script)?;
+        if let Some(w) = self.walrus.first() {
+            return Err(Diagnostic::new("`:=` can't be used here", w.span));
+        }
         items.extend(self.moved_out.drain(..).map(TopItem::Func));
         items.extend(self.inner_classes.drain(..).map(|c| c.item));
         Ok(Program {
             items,
             next_id: self.next_id,
         })
+    }
+
+    /// Skips `@dataclass`: every class is one in Rat.
+    fn skip_dataclass(&mut self) -> Result<(), Diagnostic> {
+        let at = self.advance().span;
+        let (name, span) = self.expect_ident("the name of a decorator")?;
+        let is_line = matches!(self.peek_kind(), TokenKind::Newline);
+        self.skip_newlines();
+        if name != "dataclass" || !is_line || !matches!(self.peek_kind(), TokenKind::Class) {
+            return Err(Diagnostic::new("this decorator isn't supported in Rat yet", at.merge(span))
+                .with_help("only `@dataclass` in front of a class is, without arguments"));
+        }
+        Ok(())
     }
 
     fn parse_import(&mut self) -> Result<ImportStmt, Diagnostic> {
@@ -544,9 +604,28 @@ impl Parser {
         let mut params: Vec<Param> = Vec::new();
         while !matches!(self.peek_kind(), TokenKind::RParen) {
             if matches!(self.peek_kind(), TokenKind::StarStar) {
-                let message = "`**` parameters aren't supported in Rat yet";
-                return Err(Diagnostic::new(message, self.peek().span)
-                    .with_help("take a `dict[str, ...]` instead"));
+                let star = self.advance().span;
+                let (name, name_span) = self.expect_ident("parameter name")?;
+                let mut span = star.merge(name_span);
+                let mut ann = None;
+                if matches!(self.peek_kind(), TokenKind::Colon) {
+                    self.advance();
+                    let a = self.parse_type_ann()?;
+                    span = span.merge(a.span);
+                    ann = Some(TypeAnn {
+                        span: a.span,
+                        kind: TypeAnnKind::Generic(NAMED_REST_TYPE.to_string(), vec![a]),
+                    });
+                }
+                let default = Expr { id: self.fresh_id(), kind: ExprKind::Dict(Vec::new()), span: name_span };
+                params.push(Param { id: self.fresh_id(), name, ann, default: Some(default), span });
+                if matches!(self.peek_kind(), TokenKind::Comma) {
+                    self.advance();
+                }
+                if !matches!(self.peek_kind(), TokenKind::RParen) {
+                    return Err(Diagnostic::new("the parameter with `**` must be the last one", span));
+                }
+                break;
             }
             let star = matches!(self.peek_kind(), TokenKind::Star).then(|| self.advance().span);
             let (p_name, p_span) = self.expect_ident("parameter name")?;
@@ -620,7 +699,10 @@ impl Parser {
         self.fn_depth += 1;
         let outer_has_yield = std::mem::take(&mut self.has_yield);
         let before = (self.inner.len(), self.moved_out.len(), self.inner_classes.len());
+        let comp_names = self.comp_names.len();
         let body = self.parse_suite()?;
+        let inside = self.inner[before.0..].iter().flat_map(|(_, f)| &f.body).cloned().collect::<Vec<_>>();
+        self.check_comp_names(comp_names, body.iter().chain(&inside))?;
         let is_generator = std::mem::replace(&mut self.has_yield, outer_has_yield);
         self.fn_depth -= 1;
         if is_async && is_generator {
@@ -700,11 +782,93 @@ impl Parser {
         let start = self.peek().span;
         let name_span = self.tokens.get(self.pos + 1).map_or(start, |t| t.span);
         let item = self.parse_class_or_enum()?;
+        if let Some(s) = self.class_vars.first() {
+            return Err(Diagnostic::new("only a class at the top level of a file can have class variables", s.span)
+                .with_help("move the class out, or use a variable in front of it"));
+        }
         self.fn_depth = fn_depth;
         self.has_yield = has_yield;
         self.class_type_params = type_params;
         self.inner_classes.push(InnerClass { id, item, name_span, is_named: fn_depth == 0 });
         Ok(Stmt { id, kind: StmtKind::Pass, span: start })
+    }
+
+    /// Is this `LIMIT = 10` or `count: ClassVar[int] = 0` in a class?
+    fn at_class_var(&self) -> bool {
+        match self.peek_at(1) {
+            Some(TokenKind::Eq) => true,
+            Some(TokenKind::Colon) => {
+                matches!(self.peek_at(2), Some(TokenKind::Ident(n)) if n == "ClassVar" || n == "Final")
+            }
+            _ => false,
+        }
+    }
+
+    fn parse_class_var_type(&mut self) -> Result<Option<TypeAnn>, Diagnostic> {
+        if !matches!(self.peek_kind(), TokenKind::Colon) {
+            return Ok(None);
+        }
+        self.advance();
+        if matches!(self.peek_at(1), Some(TokenKind::Eq)) {
+            self.advance();
+            return Ok(None);
+        }
+        Ok(match self.parse_type_ann()?.kind {
+            TypeAnnKind::Generic(_, mut args) if args.len() == 1 => Some(args.remove(0)),
+            _ => None,
+        })
+    }
+
+    /// A method with `@property`, `@area.setter`, `@staticmethod` or `@classmethod`.
+    fn parse_decorated(&mut self) -> Result<FnDef, Diagnostic> {
+        let at = self.advance().span;
+        let (name, mut span) = self.expect_ident("the name of a decorator")?;
+        let mut setter = false;
+        if matches!(self.peek_kind(), TokenKind::Dot) {
+            self.advance();
+            let (what, end) = self.expect_ident("`setter`")?;
+            span = span.merge(end);
+            setter = what == "setter";
+        }
+        let prefix = match name.as_str() {
+            _ if setter => PUT,
+            "property" => GET,
+            "staticmethod" => STATIC,
+            "classmethod" => CLASS,
+            _ => "",
+        };
+        if prefix.is_empty() || !matches!(self.peek_kind(), TokenKind::Newline) {
+            return Err(Diagnostic::new("this decorator isn't supported in Rat yet", at.merge(span)).with_help(
+                "methods can have `@property`, `@name.setter`, `@staticmethod` or `@classmethod`",
+            ));
+        }
+        self.skip_newlines();
+        if matches!(self.peek_kind(), TokenKind::At) {
+            return Err(Diagnostic::new("a method can only have one decorator", self.peek().span));
+        }
+        if !matches!(self.peek_kind(), TokenKind::Def) {
+            return Err(Diagnostic::new("expected `def` after the decorator", self.peek().span));
+        }
+        let mut f = self.parse_def()?;
+        let has_self = f.params.first().is_some_and(|p| p.name == "self");
+        let problem = match prefix {
+            PUT if f.name != name => Some(format!("the setter of `{0}` must be called `{0}` too", name)),
+            PUT if !has_self || f.params.len() != 2 => {
+                Some("a setter has two parameters: `self` and the new value".to_string())
+            }
+            GET if !has_self || f.params.len() != 1 => Some("a property has one parameter: `self`".to_string()),
+            GET | PUT if f.is_generator => Some("a property can't have a `yield`".to_string()),
+            STATIC if has_self => Some("a static method has no `self`".to_string()),
+            CLASS if f.params.first().is_none_or(|p| p.ann.is_some() || p.name == "self") => {
+                Some("the first parameter of a class method is `cls`".to_string())
+            }
+            _ => None,
+        };
+        if let Some(problem) = problem {
+            return Err(Diagnostic::new(problem, f.name_span));
+        }
+        f.name = format!("{}{}", prefix, f.name);
+        Ok(f)
     }
 
     fn parse_class_rest(
@@ -751,12 +915,20 @@ impl Parser {
         self.expect(&TokenKind::Colon, "`:`")?;
         let one_line = self.start_body("indented class body")?;
 
-        let mut fields = Vec::new();
-        let mut methods = Vec::new();
+        let mut fields: Vec<FieldDef> = Vec::new();
+        let mut methods: Vec<FnDef> = Vec::new();
         let mut end_span = name_span;
+        // The class variables so far, which the body can use without the name of the class.
+        let mut variables: HashMap<String, String> = HashMap::new();
+        let mut set: Vec<(String, Span)> = Vec::new();
 
         while !self.at_body_end(one_line) {
             match self.peek_kind() {
+                TokenKind::At => {
+                    let m = self.parse_decorated()?;
+                    end_span = m.span;
+                    methods.push(m);
+                }
                 TokenKind::Pass | TokenKind::Ellipsis => {
                     end_span = self.advance().span;
                     self.expect_stmt_end()?;
@@ -775,13 +947,37 @@ impl Parser {
                     methods.push(m);
                 }
                 TokenKind::Ident(_) => {
-                    if !methods.is_empty() {
+                    let is_var = self.at_class_var();
+                    if !methods.is_empty() && !is_var {
                         return Err(Diagnostic::new(
                             "class fields must be declared before methods",
                             self.peek().span,
                         ));
                     }
                     let (f_name, f_span) = self.expect_ident("field name")?;
+                    if is_var {
+                        let ann = self.parse_class_var_type()?;
+                        self.expect(&TokenKind::Eq, "`=` and the value of the class variable")?;
+                        let mut value = self.parse_expr_or_tuple()?;
+                        end_span = value.span;
+                        self.expect_stmt_end()?;
+                        if !one_line {
+                            self.skip_newlines();
+                        }
+                        // It tells Python which fields there are, as the class itself does here.
+                        if f_name == "__slots__" {
+                            continue;
+                        }
+                        rename_vars_in(&mut value, &variables);
+                        let variable = crate::members::variable(&name, &f_name);
+                        let target = Expr { id: self.fresh_id(), kind: ExprKind::Name(variable.clone()), span: f_span };
+                        let kind = StmtKind::Assign { target, ann, value };
+                        let id = self.fresh_id();
+                        self.class_vars.push(Stmt { id, kind, span: f_span.merge(end_span) });
+                        set.push((f_name.clone(), f_span));
+                        variables.insert(f_name, variable);
+                        continue;
+                    }
                     self.expect(&TokenKind::Colon, "`:` and a field type")?;
                     let ann = self.parse_type_ann()?;
                     let mut f_end = ann.span;
@@ -824,8 +1020,29 @@ impl Parser {
             self.expect(&TokenKind::Dedent, "dedent")?;
         }
         let owner = format!("class `{}`", name);
-        check_unique(fields.iter().map(|f| (&f.name, f.span)), "field", &owner)?;
+        let field_names = fields.iter().map(|f| (&f.name, f.span));
+        check_unique(field_names.clone(), "field", &owner)?;
         check_unique(methods.iter().map(|m| (&m.name, m.name_span)), "method", &owner)?;
+        let shown: Vec<(String, Span)> = methods
+            .iter()
+            .filter(|m| !m.name.starts_with(PUT))
+            .map(|m| (crate::members::original_names(&m.name), m.name_span))
+            .collect();
+        let is_plain = |(m, (n, _)): (&FnDef, &(String, Span))| m.name == *n;
+        let all_plain = methods.iter().filter(|m| !m.name.starts_with(PUT)).zip(&shown).all(is_plain);
+        if !all_plain || !set.is_empty() {
+            let others = set.iter().chain(&shown).map(|(n, s)| (n, *s));
+            check_unique(field_names.chain(others), "name", &owner)?;
+        }
+        for m in methods.iter().filter(|m| m.name.starts_with(PUT)) {
+            let name = crate::members::original_names(&m.name);
+            if !methods.iter().any(|g| g.name == format!("{}{}", GET, name)) {
+                return Err(Diagnostic::new(format!("`{}` has a setter, but no `@property`", name), m.name_span));
+            }
+        }
+        let defaults = fields.iter_mut().filter_map(|f| f.default.as_mut());
+        let params = methods.iter_mut().flat_map(|m| &mut m.params).filter_map(|p| p.default.as_mut());
+        defaults.chain(params).for_each(|d| rename_vars_in(d, &variables));
         Ok(TopItem::Class(ClassDef {
             id: self.fresh_id(),
             name,
@@ -1085,7 +1302,7 @@ impl Parser {
             // Everything up to the end of the line: `if ok: a(); b()`.
             let mut stmts = Vec::new();
             loop {
-                stmts.push(self.parse_simple_stmt()?);
+                stmts.push(self.hoisted(Self::parse_simple_stmt)?);
                 self.no_star()?;
                 stmts.append(&mut self.more_stmts);
                 let after_semicolon = matches!(self.tokens[self.pos - 1].kind, TokenKind::Semicolon);
@@ -1119,7 +1336,7 @@ impl Parser {
         if matches!(self.peek_kind(), TokenKind::Indent) {
             return Err(Diagnostic::new("unexpected indent", self.peek().span));
         }
-        let stmt = self.parse_any_stmt()?;
+        let stmt = self.hoisted(Self::parse_any_stmt)?;
         self.no_star()?;
         if let Some((_, span)) = self.loose_generators.first() {
             return Err(Diagnostic::new("a generator isn't supported here", *span)
@@ -1535,18 +1752,22 @@ impl Parser {
         let if_tok = self.expect(&TokenKind::If, "`if`")?;
         let cond = self.parse_expr()?;
         self.expect(&TokenKind::Colon, "`:`")?;
+        let mut end_span = cond.span;
+        let levels = self.levels(cond)?;
         let body = self.parse_suite()?;
-        let mut end_span = body.last().map(|s| s.span).unwrap_or(cond.span);
-        let mut branches = vec![(cond, body)];
+        end_span = body.last().map_or(end_span, |s| s.span);
+        let mut branches = vec![(levels, body)];
 
         self.skip_newlines();
         while matches!(self.peek_kind(), TokenKind::Elif) {
             self.advance();
             let c = self.parse_expr()?;
             self.expect(&TokenKind::Colon, "`:`")?;
+            end_span = c.span;
+            let levels = self.levels(c)?;
             let b = self.parse_suite()?;
-            end_span = b.last().map(|s| s.span).unwrap_or(c.span);
-            branches.push((c, b));
+            end_span = b.last().map_or(end_span, |s| s.span);
+            branches.push((levels, b));
             self.skip_newlines();
         }
         let else_body = if matches!(self.peek_kind(), TokenKind::Else) {
@@ -1558,23 +1779,31 @@ impl Parser {
         } else {
             None
         };
-        Ok(Stmt {
-            id: self.fresh_id(),
-            kind: StmtKind::If {
-                branches,
-                else_body,
-            },
-            span: if_tok.span.merge(end_span),
-        })
+        let span = if_tok.span.merge(end_span);
+        let mut stmts = self.build_if(branches.into_iter(), else_body, span)?;
+        let first = stmts.remove(0);
+        self.more_stmts = stmts;
+        Ok(first)
     }
 
     fn parse_while(&mut self) -> Result<Stmt, Diagnostic> {
         let w_tok = self.expect(&TokenKind::While, "`while`")?;
         let cond = self.parse_expr()?;
         self.expect(&TokenKind::Colon, "`:`")?;
+        let cond_span = cond.span;
+        let mut levels = self.levels(cond)?;
         let body = self.parse_suite()?;
-        let end_span = body.last().map(|s| s.span).unwrap_or(cond.span);
-        self.finish_loop(w_tok.span.merge(end_span), body, |body| StmtKind::While { cond, body })
+        let end_span = body.last().map(|s| s.span).unwrap_or(cond_span);
+        let span = w_tok.span.merge(end_span);
+        self.finish_loop(span, body, |this, body| {
+            if matches!(&levels[..], [(before, _)] if before.is_empty()) {
+                return Ok(StmtKind::While { cond: levels.remove(0).1, body });
+            }
+            let stop = Stmt { id: this.fresh_id(), kind: StmtKind::Break, span: cond_span };
+            let body = this.nested_if(levels, body, Some(vec![stop]), span)?;
+            let cond = Expr { id: this.fresh_id(), kind: ExprKind::Bool(true), span: cond_span };
+            Ok(StmtKind::While { cond, body })
+        })
     }
 
     /// Parses what a `for` assigns to: `x`, `i, x`, `i, (a, b)` or `first, *rest`.
@@ -1681,7 +1910,7 @@ impl Parser {
         let end_span = body.last().map(|s| s.span).unwrap_or(iter.span);
         body.splice(0..0, unpacked);
         let span = f_tok.span.merge(end_span);
-        self.finish_loop(span, body, |body| StmtKind::For { target, iter, body })
+        self.finish_loop(span, body, |_, body| Ok(StmtKind::For { target, iter, body }))
     }
 
     /// Makes the loop, with the `else` that may follow. That runs unless a `break` ended the loop,
@@ -1691,7 +1920,7 @@ impl Parser {
         &mut self,
         span: Span,
         mut body: Vec<Stmt>,
-        make: impl FnOnce(Vec<Stmt>) -> StmtKind,
+        make: impl FnOnce(&mut Self, Vec<Stmt>) -> Result<StmtKind, Diagnostic>,
     ) -> Result<Stmt, Diagnostic> {
         // Blank lines end in front of the `else`.
         let mut at = self.pos;
@@ -1699,7 +1928,8 @@ impl Parser {
             at += 1;
         }
         if !matches!(self.tokens.get(at).map(|t| &t.kind), Some(TokenKind::Else)) {
-            return Ok(Stmt { id: self.fresh_id(), kind: make(body), span });
+            let kind = make(self, body)?;
+            return Ok(Stmt { id: self.fresh_id(), kind, span });
         }
         self.pos = at;
         let else_span = self.advance().span;
@@ -1708,7 +1938,8 @@ impl Parser {
         let mut hidden = self.hidden_var(else_span);
         hidden.kind = ExprKind::Name(format!("{}{}", ELSE_NAME, self.fresh_id().0));
         let has_break = self.note_breaks(&mut body, &hidden);
-        let looping = Stmt { id: self.fresh_id(), kind: make(body), span };
+        let kind = make(self, body)?;
+        let looping = Stmt { id: self.fresh_id(), kind, span };
         if !has_break {
             self.more_stmts = else_body;
             return Ok(looping);
@@ -1792,8 +2023,16 @@ impl Parser {
             found
         };
         if !has_star(&target) {
-            out.push(self.plain_assign(target, value));
-            return Ok(());
+            if matches!(target.kind, ExprKind::Slice { .. }) {
+                out.push(self.set_slice(target, value)?);
+                return Ok(());
+            }
+            let has_slice = matches!(&target.kind, ExprKind::Tuple(items)
+                if items.iter().any(|e| matches!(e.kind, ExprKind::Slice { .. })));
+            if !has_slice {
+                out.push(self.plain_assign(target, value));
+                return Ok(());
+            }
         }
         let ExprKind::Tuple(items) = target.kind else {
             return Err(star_needs_list(star(&target).unwrap_or(target.span)));
@@ -1828,6 +2067,28 @@ impl Parser {
             }
         }
         Ok(())
+    }
+
+    /// `xs[a:b] = value`
+    fn set_slice(&mut self, target: Expr, value: Expr) -> Result<Stmt, Diagnostic> {
+        let span = target.span.merge(value.span);
+        let ExprKind::Slice { value: list, start, stop, step } = target.kind else {
+            unreachable!("only called for slices");
+        };
+        if let Some(step) = step {
+            return Err(Diagnostic::new("a slice with a step can't be changed in Rat yet", step.span)
+                .with_help("change the items one by one in a loop"));
+        }
+        let mut end = |e: Option<Box<Expr>>, default: i64| match e {
+            Some(e) => *e,
+            None => Expr { id: self.fresh_id(), kind: ExprKind::Int(default), span: target.span },
+        };
+        let (start, stop) = (end(start, 0), end(stop, i64::MAX));
+        let args = [value, start, stop].map(|value| CallArg { name: None, span: value.span, value });
+        let method = ExprKind::Attr { value: list, name: SET_SLICE.to_string() };
+        let callee = Box::new(Expr { id: self.fresh_id(), kind: method, span: target.span });
+        let call = Expr { id: self.fresh_id(), kind: ExprKind::Call { callee, args: args.into() }, span };
+        Ok(Stmt { id: self.fresh_id(), kind: StmtKind::Expr(call), span })
     }
 
     /// The list of what `value` gives, which must be `count` items or more.
@@ -2050,10 +2311,8 @@ impl Parser {
             TokenKind::Del => {
                 let tok = self.advance();
                 let mut targets = Vec::new();
-                let mut end;
                 loop {
                     let t = self.parse_expr()?;
-                    end = t.span;
                     targets.push(t);
                     if matches!(self.peek_kind(), TokenKind::Comma) {
                         self.advance();
@@ -2071,11 +2330,19 @@ impl Parser {
                     }
                 }
                 self.expect_stmt_end()?;
-                Ok(Stmt {
-                    id: self.fresh_id(),
-                    kind: StmtKind::Delete(targets),
-                    span: tok.span.merge(end),
-                })
+                let mut stmts = Vec::new();
+                for t in targets {
+                    let span = tok.span.merge(t.span);
+                    if matches!(t.kind, ExprKind::Slice { .. }) {
+                        let nothing = Expr { id: self.fresh_id(), kind: ExprKind::List(Vec::new()), span: t.span };
+                        stmts.push(self.set_slice(t, nothing)?);
+                    } else {
+                        stmts.push(Stmt { id: self.fresh_id(), kind: StmtKind::Delete(vec![t]), span });
+                    }
+                }
+                let first = stmts.remove(0);
+                self.more_stmts = stmts;
+                Ok(first)
             }
             TokenKind::Return => {
                 let tok = self.advance();
@@ -2348,6 +2615,9 @@ impl Parser {
         if matches!(self.peek_kind(), TokenKind::Lambda) {
             return self.parse_lambda();
         }
+        if let Some(e) = self.parse_walrus()? {
+            return Ok(e);
+        }
         let then = self.parse_or()?;
         if !matches!(self.peek_kind(), TokenKind::If) {
             return Ok(then);
@@ -2376,6 +2646,7 @@ impl Parser {
         elt: Expr,
     ) -> Result<(Box<Expr>, ForTarget, Box<Expr>, Option<Box<Expr>>), Diagnostic> {
         let mut clauses: Vec<Clause> = Vec::new();
+        let names = self.comp_names.len();
         while matches!(self.peek_kind(), TokenKind::For) {
             self.advance();
             let target = self.parse_target()?;
@@ -2384,23 +2655,18 @@ impl Parser {
             self.add_clause(target, iter, &mut clauses)?;
             while matches!(self.peek_kind(), TokenKind::If) {
                 self.advance();
-                let cond = self.parse_or()?;
-                let last = &mut clauses.last_mut().unwrap().2;
-                *last = Some(match last.take() {
-                    None => cond,
-                    Some(before) => Expr {
-                        id: self.fresh_id(),
-                        span: before.span.merge(cond.span),
-                        kind: ExprKind::Binary {
-                            op: BinOp::And,
-                            left: Box::new(before),
-                            right: Box::new(cond),
-                        },
-                    },
-                });
+                let cond = match self.parse_walrus()? {
+                    Some(e) => e,
+                    None => self.parse_or()?,
+                };
+                self.comp_condition(cond, &mut clauses)?;
             }
         }
         let mut elt = elt;
+        let mut before = Vec::new();
+        self.hoist(&mut elt, &mut before)?;
+        self.comp_assignments(before, &mut clauses)?;
+        self.rename_comp_names(names, &mut elt, &mut clauses);
         while clauses.len() > 1 {
             let (target, iter, cond) = clauses.pop().unwrap();
             elt = Expr {
@@ -2680,6 +2946,8 @@ impl Parser {
             ));
         }
         self.next_id = inner.next_id;
+        self.walrus.append(&mut inner.walrus);
+        self.comp_names.append(&mut inner.comp_names);
         Ok(expr)
     }
 
@@ -2903,6 +3171,61 @@ impl Parser {
         }
     }
 
+    /// Does the `{` before this start a dict with a `**` in it?
+    fn has_dict_star(&self) -> bool {
+        let mut depth = 0;
+        let mut at_start = true;
+        for t in &self.tokens[self.pos..] {
+            match t.kind {
+                TokenKind::StarStar if depth == 0 && at_start => return true,
+                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+                TokenKind::RBrace if depth == 0 => return false,
+                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => depth -= 1,
+                TokenKind::Eof => return false,
+                _ => {}
+            }
+            at_start = depth == 0 && matches!(t.kind, TokenKind::Comma);
+        }
+        false
+    }
+
+    /// Parses the rest of `{**a, "k": 1}`, which merges dicts.
+    fn parse_merged_dict(&mut self, start: Span) -> Result<Expr, Diagnostic> {
+        let mut parts: Vec<Expr> = Vec::new();
+        let mut is_open = false;
+        while !matches!(self.peek_kind(), TokenKind::RBrace) {
+            if matches!(self.peek_kind(), TokenKind::StarStar) {
+                self.advance();
+                parts.push(self.parse_expr()?);
+                is_open = false;
+            } else {
+                let key = self.parse_expr()?;
+                self.expect(&TokenKind::Colon, "`:`")?;
+                let value = self.parse_expr()?;
+                if !is_open {
+                    let kind = ExprKind::Dict(Vec::new());
+                    parts.push(Expr { id: self.fresh_id(), kind, span: key.span });
+                    is_open = true;
+                }
+                if let Some(Expr { kind: ExprKind::Dict(entries), span, .. }) = parts.last_mut() {
+                    *span = span.merge(value.span);
+                    entries.push((key, value));
+                }
+            }
+            if !matches!(self.peek_kind(), TokenKind::Comma) {
+                break;
+            }
+            self.advance();
+        }
+        let span = start.merge(self.expect(&TokenKind::RBrace, "`}`")?.span);
+        if parts.len() == 1 {
+            parts.insert(0, Expr { id: self.fresh_id(), kind: ExprKind::Dict(Vec::new()), span });
+        }
+        let mut parts = parts.into_iter();
+        let first = parts.next().unwrap();
+        Ok(parts.fold(first, |all, part| self.hidden_call(MERGE, vec![all, part], span)))
+    }
+
     fn parse_postfix(&mut self) -> Result<Expr, Diagnostic> {
         let mut expr = self.parse_primary()?;
         loop {
@@ -2929,6 +3252,11 @@ impl Parser {
                             let span = star.merge(value.span);
                             let value = self.hidden_call(STAR, vec![value], span);
                             args.push(CallArg { name: None, value, span });
+                        } else if matches!(self.peek_kind(), TokenKind::StarStar) {
+                            let star = self.advance().span;
+                            let value = self.parse_expr()?;
+                            let span = star.merge(value.span);
+                            args.push(CallArg { name: Some(NAMED_STAR.to_string()), value, span });
                         } else {
                             let mut val = self.parse_expr()?;
                             if matches!(self.peek_kind(), TokenKind::For) {
@@ -3208,6 +3536,9 @@ impl Parser {
                         span: tok.span.merge(rb.span),
                     });
                 }
+                if self.has_dict_star() {
+                    return self.parse_merged_dict(tok.span);
+                }
                 let first = self.parse_expr()?;
                 if matches!(self.peek_kind(), TokenKind::Colon) {
                     self.advance();
@@ -3332,6 +3663,18 @@ fn is_deeper_than(e: &Expr, limit: usize) -> bool {
 }
 
 /// Reports the second use of a name that must be unique.
+/// `from dataclasses import dataclass` and the like, for what Rat has without an import.
+fn is_known_import(import: &ImportStmt) -> bool {
+    let ImportStmt::FromImport { module, names, .. } = import else { return false };
+    let known = match module.as_str() {
+        "dataclasses" => "dataclass",
+        "enum" => "Enum",
+        "__future__" => "annotations",
+        _ => return false,
+    };
+    names.iter().all(|(n, alias)| n == known && alias.is_none())
+}
+
 fn check_unique<'a>(
     names: impl IntoIterator<Item = (&'a String, Span)>,
     what: &str,

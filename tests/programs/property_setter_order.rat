@@ -1,0 +1,25 @@
+class A:
+    _x: int
+    def __init__(self) -> None:
+        self._x = 0
+    @property
+    def x(self) -> int:
+        print("get")
+        return self._x
+    @x.setter
+    def x(self, v: int) -> None:
+        print("set", v)
+        self._x = v
+def val() -> int:
+    print("val")
+    return 4
+a = A()
+a.x = val()
+a.x += val()
+a.x = a.x = 3
+print(a.x)
+xs = [A(), A()]
+i = 1
+xs[i].x = val()
+xs[i].x -= 1
+print(xs[1]._x, xs[0]._x)

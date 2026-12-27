@@ -1,0 +1,16 @@
+class A:
+    m: dict[str, int]
+    def __init__(self) -> None:
+        self.m = {"a": 1}
+    def g(self, k: str) -> int:
+        if (v := self.m.get(k)) is None:
+            return 0
+        return v + 1
+    def h(self, k: str) -> int:
+        if not (v := self.m.get(k)):
+            return 0
+        return v + 1
+    def j(self, k: str) -> str:
+        return "no" if (v := self.m.get(k)) is None else f"{v + 1}"
+a = A()
+print(a.g("a"), a.g("b"), a.h("a"), a.h("q"), a.j("a"), a.j("z"))

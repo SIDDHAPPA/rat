@@ -1,0 +1,14 @@
+val
+set 4
+get
+val
+set 8
+set 3
+set 3
+get
+3
+val
+set 4
+get
+set 3
+3 0

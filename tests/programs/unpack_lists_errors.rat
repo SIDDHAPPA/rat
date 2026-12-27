@@ -1,0 +1,13 @@
+def t(xs: list[int]) -> None:
+    try:
+        a, b = xs
+        print(a, b)
+    except ValueError as e:
+        print(e)
+for k in range(4):
+    t([1] * k)
+try:
+    for a, b in [[1, 2], [3]]:
+        print(a, b)
+except ValueError as e:
+    print(e)

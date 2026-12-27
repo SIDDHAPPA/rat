@@ -1,0 +1,14 @@
+class A:
+    LIMIT = 3
+    NAMES = [1]
+    xs: list[int]
+    next: A | None = None
+    @property
+    def items(self) -> list[int]:
+        return self.xs[:]
+    @property
+    def after(self) -> A | None:
+        return self.next
+
+a = A([1])
+a.items.append(2)

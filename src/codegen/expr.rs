@@ -6,7 +6,7 @@ use crate::codegen::giving::{is_super_init_key, version_suffix};
 use crate::codegen::raising::RETURNS_ERR;
 use crate::codegen::{Codegen, FnCtx};
 use crate::constants::constant_read;
-use crate::parser::{AT_LEAST, EXACTLY};
+use crate::parser::{AT_LEAST, EXACTLY, MERGE, NO_NAMES, SET_SLICE, UNPACK};
 use crate::nest::is_shared;
 use crate::parser::YIELD;
 use crate::scope::is_global;
@@ -2387,6 +2387,7 @@ impl<'a> Codegen<'a> {
                             b.as_str(),
                             "len" | "str" | "int" | "float" | "bool" | "abs" | "min" | "max"
                                 | "sum" | "sorted" | "round" | "range" | "repr" | "divmod"
+                                | "ord" | "chr" | "bin" | "oct" | "hex" | "pow"
                         ),
                         Some(k) => also(k, callee),
                         None => false,
@@ -2922,7 +2923,7 @@ impl<'a> Codegen<'a> {
                     (Type::List(t), "append" | "remove", _) | (Type::List(t), "insert", 1) => {
                         self.emit_value_coerced(&a.value, Some(t), ctx)
                     }
-                    (Type::List(_), "extend", _) => {
+                    (Type::List(_), "extend", _) | (Type::List(_), SET_SLICE, 0) => {
                         format!("{}.collect::<Vec<_>>()", self.emit_items(&a.value, ctx))
                     }
                     _ => self.emit_expr_val(&a.value, ctx),
@@ -2949,6 +2950,13 @@ impl<'a> Codegen<'a> {
                     self.emit_mut_ref(recv, ctx),
                     arg_tmps[0],
                     arg_tmps[1]
+                ),
+                SET_SLICE => format!(
+                    "rat_set_slice({}, {}, {}, {})",
+                    self.emit_mut_ref(recv, ctx),
+                    arg_tmps[0],
+                    arg_tmps[1],
+                    arg_tmps[2]
                 ),
                 "extend" => format!("({}).extend({})", self.emit_mut_ref(recv, ctx), arg_tmps[0]),
                 "reverse" => {
@@ -3004,6 +3012,19 @@ impl<'a> Codegen<'a> {
                 "upper" => format!("({}).to_uppercase()", self.emit_ref(recv, ctx)),
                 "title" => format!("rat_str_title({})", self.emit_ref(recv, ctx)),
                 "lower" => format!("({}).to_lowercase()", self.emit_ref(recv, ctx)),
+                "strip" | "lstrip" | "rstrip" if !args.is_empty() => {
+                    let trim = match method {
+                        "strip" => "trim_matches",
+                        "lstrip" => "trim_start_matches",
+                        _ => "trim_end_matches",
+                    };
+                    format!(
+                        "{{ let __rat_chars = {}; ({}).{}(|c| __rat_chars.contains(c)).to_string() }}",
+                        self.emit_expr_val(&args[0].value, ctx),
+                        self.emit_ref(recv, ctx),
+                        trim
+                    )
+                }
                 "strip" => format!("({}).trim().to_string()", self.emit_ref(recv, ctx)),
                 "lstrip" => format!("({}).trim_start().to_string()", self.emit_ref(recv, ctx)),
                 "rstrip" => format!("({}).trim_end().to_string()", self.emit_ref(recv, ctx)),
@@ -3089,6 +3110,10 @@ impl<'a> Codegen<'a> {
                 "pop" => {
                     let args = format!("{}, &{}", self.emit_mut_ref(recv, ctx), arg_tmps[0]);
                     self.emit_checked(call_id, "rat_dict_pop", &args)
+                }
+                "update" => {
+                    let new = self.emit_expr_val(&args[0].value, ctx);
+                    format!("{{ let __rat_new = {}; ({}).extend(__rat_new); }}", new, self.emit_mut_ref(recv, ctx))
                 }
                 "clear" => format!("({}).clear()", self.emit_mut_ref(recv, ctx)),
                 "copy" => format!("({}).clone()", self.emit_ref(recv, ctx)),
@@ -3381,11 +3406,47 @@ impl<'a> Codegen<'a> {
                 None => "false".to_string(),
             },
             "repr" => format!("({}).rat_repr()", self.emit_ref(&args[0].value, ctx)),
+            MERGE => {
+                let first = self.emit_expr_val(&args[0].value, ctx);
+                format!("rat_merge({}, {})", first, self.emit_expr_val(&args[1].value, ctx))
+            }
+            UNPACK => {
+                let Some(Type::Tuple(items)) = self.typed.node_types.get(&call_id) else { return "()".to_string() };
+                let names: Vec<_> = items.iter().map(|_| self.fresh_tmp()).collect();
+                let list = self.emit_expr_val(&args[0].value, ctx);
+                let array = self.emit_checked(call_id, "rat_unpack", &list);
+                format!("{{ let [{0}] = {1}; ({0},) }}", names.join(", "), array)
+            }
+            NO_NAMES => {
+                let parts: Vec<_> = args.iter().map(|a| self.emit_expr_val(&a.value, ctx)).collect();
+                self.emit_checked(call_id, "rat_no_names", &parts.join(", "))
+            }
             AT_LEAST | EXACTLY => {
                 let function = if name == AT_LEAST { "rat_at_least" } else { "rat_exactly" };
                 let list = self.emit_expr_val(&args[0].value, ctx);
                 let count = self.emit_expr_val(&args[1].value, ctx);
                 self.emit_checked(call_id, function, &format!("{}, {}", list, count))
+            }
+            "ord" => {
+                let arg = self.emit_ref(&args[0].value, ctx);
+                self.emit_checked(call_id, "rat_ord", &arg)
+            }
+            "chr" | "pow" => {
+                let numbers: Vec<_> =
+                    args.iter().map(|a| self.emit_number(&a.value, &Type::Int, ctx)).collect();
+                self.emit_checked(call_id, if name == "chr" { "rat_chr" } else { "rat_pow_mod" }, &numbers.join(", "))
+            }
+            "bin" | "oct" | "hex" => {
+                let (prefix, format) = match name {
+                    "bin" => ("0b", "b"),
+                    "oct" => ("0o", "o"),
+                    _ => ("0x", "x"),
+                };
+                let number = self.emit_number(&args[0].value, &Type::Int, ctx);
+                format!(
+                    "{{ let __rat_n: i64 = {}; format!(\"{{}}{}{{:{}}}\", if __rat_n < 0 {{ \"-\" }} else {{ \"\" }}, __rat_n.unsigned_abs()) }}",
+                    number, prefix, format
+                )
             }
             "divmod" => {
                 let is_float = matches!(result, Type::Tuple(ts) if ts.contains(&Type::Float));

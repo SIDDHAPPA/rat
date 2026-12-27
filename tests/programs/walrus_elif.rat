@@ -1,0 +1,16 @@
+def f(v: int) -> int:
+    print("f", v)
+    return v
+def g(k: int) -> str:
+    if k == 0:
+        return "zero"
+    elif (m := f(k)) > 10:
+        return f"big {m}"
+    elif m > 5 and (z := f(m * 2)) > 13:
+        return f"mid {z}"
+    elif (q := f(k + 1)) == 3:
+        return f"three {q}"
+    else:
+        return f"else {m}"
+for k in [0, 11, 6, 7, 2, 4]:
+    print(g(k))

@@ -12,12 +12,14 @@ use crate::diagnostics::{Diagnostic, Span};
 use crate::inherit::clone_expr_fresh;
 use std::collections::{HashMap, HashSet};
 
-const MARK: &str = "__rat_comp";
+const MARK: &str = COMP_MARK;
+/// In the names of the variables of comprehensions, in front of a number.
+pub const COMP_MARK: &str = "__rat_comp";
 
 /// Built-in functions that can be written where a function of one argument is needed.
 const ONE_ARG_BUILTINS: &[&str] = &[
     "len", "str", "int", "float", "bool", "abs", "sum", "min", "max", "any", "all", "sorted",
-    "list", "set", "repr",
+    "list", "set", "repr", "ord", "chr", "bin", "oct", "hex",
 ];
 
 /// Starts the name of a top-level variable that functions use. Those are shared by the whole
@@ -111,7 +113,8 @@ pub fn original_names(text: &str) -> String {
         rest = rest[i + MARK.len()..].trim_start_matches(|c: char| c.is_ascii_digit());
     }
     out.push_str(rest);
-    crate::nest::original_names(&crate::lift::original_names(&out).replace(GLOBAL, ""))
+    let out = crate::members::original_names(&crate::lift::original_names(&out).replace(GLOBAL, ""));
+    crate::nest::original_names(&out)
 }
 
 struct Renamer {

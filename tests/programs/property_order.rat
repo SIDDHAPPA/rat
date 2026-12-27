@@ -1,0 +1,16 @@
+class A:
+    log: list[str]
+    def __init__(self) -> None:
+        self.log = []
+    @property
+    def p(self) -> int:
+        self.log.append("p")
+        return len(self.log)
+def f(x: int, y: int) -> int:
+    return x * 10 + y
+a = A()
+print(f(a.p, a.p), a.p + a.p * 2, a.log)
+if a.p > 3 and a.p < 100 or a.p == 0:
+    print(len(a.log))
+xs = [a.p for _ in range(3)]
+print(xs, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12][a.p - 2])

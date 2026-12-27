@@ -1,0 +1,8 @@
+class C:
+    SIZE = 3
+    n: int
+    def __init__(self, n: int = SIZE) -> None:
+        self.n = n
+    def grow(self, by: int = SIZE + 1) -> int:
+        return self.n + by
+print(C().n, C(1).grow())

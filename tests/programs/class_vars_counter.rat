@@ -1,0 +1,16 @@
+class Reg:
+    items: ClassVar[dict[str, int]] = {}
+    n = 0
+    @classmethod
+    def add(cls, k: str) -> int:
+        cls.n += 1
+        cls.items[k] = cls.n
+        return cls.n
+    @staticmethod
+    def clear() -> None:
+        Reg.items.clear()
+        Reg.n = 0
+Reg.add("a"); Reg.add("b")
+print(Reg.items, Reg.n, len(Reg.items))
+Reg.clear()
+print(Reg.items, Reg.n)

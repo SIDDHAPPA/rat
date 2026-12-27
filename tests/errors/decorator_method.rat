@@ -1,0 +1,4 @@
+class B:
+    @cache
+    def f(self) -> int:
+        return 1

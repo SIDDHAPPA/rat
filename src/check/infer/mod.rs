@@ -17,6 +17,7 @@ use crate::check::changes::{field_path, is_inside, set_by_functions, Changes};
 use crate::check::*;
 use crate::diagnostics::{find_similar, Diagnostic, Span};
 use crate::format_spec;
+use crate::members::{CLASS, CLASS_GET, GET, PUT, STATIC};
 use crate::nest::{is_inner, is_shared};
 use crate::scope::is_global;
 use helpers::*;
@@ -92,6 +93,10 @@ struct Checker<'a> {
     next_synthetic: u32,
     /// The position and name of the `*values` parameter of each function that has one.
     rest_params: HashMap<String, (usize, String)>,
+    /// The name of the parameter `**values` of functions that have one.
+    named_rest_params: HashMap<String, String>,
+    /// The dicts that calls pass to such parameters.
+    named_rest: HashSet<NodeId>,
     cur_except_depth: usize,
     cur_type_params: HashSet<String>,
     cur_type_param_bounds: HashMap<String, String>,
@@ -116,6 +121,8 @@ struct Checker<'a> {
     pending_defaults: Vec<(NodeId, Type)>,
     /// Functions where storing a variable forgets what `isinstance` said about it.
     widened_fns: HashSet<NodeId>,
+    /// The names of all `@property`s, and of class variables that are read from objects.
+    property_names: HashSet<String>,
     /// Functions with errors of their own, and the errors of the functions checked meanwhile.
     failed_fns: HashSet<NodeId>,
     nested_errors: usize,
@@ -179,6 +186,7 @@ fn infer_with(
             has_toplevel_stmts: false,
             toplevel_vars: HashSet::new(),
             operator_calls: HashMap::new(),
+            property_reads: HashMap::new(),
             operator_stmts: HashMap::new(),
             in_place_calls: Vec::new(),
             formats: HashMap::new(),
@@ -202,6 +210,8 @@ fn infer_with(
         known_types: HashMap::new(),
         next_synthetic: 1 << 31,
         rest_params: HashMap::new(),
+        named_rest_params: HashMap::new(),
+        named_rest: HashSet::new(),
         cur_except_depth: 0,
         cur_type_params: HashSet::new(),
         cur_type_param_bounds: HashMap::new(),
@@ -218,6 +228,10 @@ fn infer_with(
         wanted_result: None,
         pending_defaults: Vec::new(),
         widened_fns: widened.clone(),
+        property_names: crate::constants::functions(program)
+            .filter_map(|f| [GET, CLASS_GET].iter().find_map(|p| f.name.strip_prefix(p)))
+            .map(str::to_string)
+            .collect(),
         failed_fns: HashSet::new(),
         nested_errors: 0,
     };

@@ -1,0 +1,7 @@
+def f(x: int) -> int:
+    return x * x - 5
+print([y for x in range(6) if (y := f(x)) > 0])
+print([(s := x + 1, s * 2) for x in range(3)])
+print({x: z for x in range(5) if x > 1 if (z := f(x)) > 0 and z < 10})
+print(sum(q for x in range(5) if x != 2 and (q := f(x)) > 0))
+print(any((h := x) > 3 for x in [1, 5]))

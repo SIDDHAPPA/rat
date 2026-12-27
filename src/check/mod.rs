@@ -235,6 +235,8 @@ pub struct Typed {
     pub toplevel_vars: HashSet<String>,
     /// `a + b` on classes: the method call it stands for (see `rewrite`).
     pub operator_calls: HashMap<NodeId, Expr>,
+    /// Reads of a property, and its name.
+    pub property_reads: HashMap<NodeId, String>,
     /// `a += b` on classes: the assignment it stands for.
     pub operator_stmts: HashMap<NodeId, Stmt>,
     /// Calls of `__iadd__` and the like that stand for `a += b`.

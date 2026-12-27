@@ -1,0 +1,23 @@
+class Animal:
+    sound = "..."
+    legs: ClassVar[int] = 4
+    name: str
+    def __init__(self, name: str) -> None:
+        self.name = name
+    @property
+    def noise(self) -> str:
+        return self.sound.upper()
+    def speak(self) -> str:
+        return f"{self.name}: {self.noise} on {self.legs}"
+class Dog(Animal):
+    sound = "woof"
+class Bird(Animal):
+    sound = "tweet"
+    legs = 2
+class Puppy(Dog):
+    @property
+    def noise(self) -> str:
+        return super().noise + "!" if False else self.sound + "!"
+zoo: list[Animal] = [Animal("x"), Dog("d"), Bird("b"), Puppy("p")]
+for a in zoo:
+    print(a.speak())

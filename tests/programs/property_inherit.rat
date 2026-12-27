@@ -1,0 +1,24 @@
+class Shape:
+    name: str
+    def __init__(self, name: str) -> None:
+        self.name = name
+    @property
+    def area(self) -> float:
+        return 0.0
+    @property
+    def label(self) -> str:
+        return f"{self.name}: {self.area}"
+class Sq(Shape):
+    s: float
+    def __init__(self, s: float) -> None:
+        super().__init__("sq")
+        self.s = s
+    @property
+    def area(self) -> float:
+        return self.s * self.s
+shapes: list[Shape] = [Shape("x"), Sq(2.0)]
+for q in shapes:
+    print(q.area, q.label)
+def show(s: Shape) -> None:
+    print(s.label)
+show(Sq(3.0))

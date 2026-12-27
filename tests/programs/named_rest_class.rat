@@ -1,0 +1,11 @@
+class A:
+    d: dict[str, int]
+    def __init__(self, n: int, **kw: int) -> None:
+        self.d = kw
+        self.d["n"] = n
+    def add(self, **kw: int) -> int:
+        self.d.update(kw)
+        return sum(self.d.values())
+a = A(1, z=4)
+print(a.add(q=1, z=5), sorted(a.d.items()))
+print(a.add())

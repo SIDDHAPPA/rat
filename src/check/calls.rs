@@ -8,6 +8,7 @@ use crate::parser::CHAIN_NAME;
 use crate::constants::{constant_of_fn, constant_read};
 use crate::nest::is_shared;
 use crate::scope::is_global;
+use crate::members::{CLASS_GET, GET};
 use crate::types::{unmangle_display, Type};
 use std::collections::{HashMap, HashSet};
 
@@ -136,6 +137,10 @@ fn same_simple_index(a: &Expr, b: &Expr) -> bool {
 
 /// The variables that the call `expr` itself definitely modifies in place.
 fn changed_by_call<'a>(expr: &'a Expr, typed: &'a Typed) -> Vec<&'a str> {
+    changed_places(expr, typed).into_iter().filter_map(|p| changed_root(p, typed)).collect()
+}
+
+fn changed_places<'a>(expr: &'a Expr, typed: &'a Typed) -> Vec<&'a Expr> {
     let ExprKind::Call { callee, args } = &expr.kind else {
         return Vec::new();
     };
@@ -169,7 +174,22 @@ fn changed_by_call<'a>(expr: &'a Expr, typed: &'a Typed) -> Vec<&'a str> {
         let changed = m.args.iter().filter(|(_, mode)| *mode == ParamMode::BorrowMut);
         places.extend(changed.map(|(a, _)| *a));
     }
-    places.into_iter().filter_map(|p| changed_root(p, typed)).collect()
+    places
+}
+
+/// The property that `place` is a part of, and if that is a class variable.
+fn property_of(place: &Expr) -> Option<(&str, bool)> {
+    match &place.kind {
+        ExprKind::Attr { value, .. } | ExprKind::Index { value, .. } => property_of(value),
+        ExprKind::Call { callee, .. } => match &callee.kind {
+            ExprKind::Attr { name, .. } => match name.strip_prefix(CLASS_GET) {
+                Some(name) => Some((name, true)),
+                None => name.strip_prefix(GET).map(|n| (n, false)),
+            },
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// The variable or global constant that changes when `expr` is modified in place.
@@ -215,6 +235,12 @@ enum CopiedFrom {
 }
 
 fn constant_changed(name: &str, span: Span) -> Diagnostic {
+    if name.contains(crate::members::VARIABLE) {
+        // Through the class, it wouldn't be a constant.
+        let name = unmangle_display(name);
+        return Diagnostic::new(format!("the class variable `{}` can't be changed through an object here", name), span)
+            .with_help(format!("use the class: `{}`", name));
+    }
     let name = unmangle_display(name);
     Diagnostic::new(format!("`{}` is a constant here, so it can't be changed", name), span)
         .with_help(format!("change a copy (`new = {}`), or pass it as a parameter", name))
@@ -226,6 +252,9 @@ fn hidden_source(value: &Expr) -> Option<&str> {
         ExprKind::Name(n) => n.starts_with(CHAIN_NAME).then_some(n),
         ExprKind::Index { value, .. } | ExprKind::Slice { value, .. } => hidden_source(value),
         ExprKind::ListComp { iter, .. } => hidden_source(iter),
+        ExprKind::Call { callee, args } if matches!(&callee.kind, ExprKind::Name(n) if n == crate::parser::UNPACK) => {
+            hidden_source(&args[0].value)
+        }
         _ => None,
     }
 }
@@ -263,6 +292,23 @@ impl LostChanges<'_, '_> {
         )));
     }
 
+    /// Reports a change to what a property gave.
+    fn report_property(&mut self, place: &Expr, span: Span) {
+        let Some((name, is_class_var)) = property_of(place) else { return };
+        let (message, help) = if is_class_var {
+            (
+                format!("changing `{}` here won't change the class variable (an object has a copy of it)", name),
+                format!("write the name of the class: `Class.{}`", name),
+            )
+        } else {
+            (
+                format!("changing the property `{}` here won't change the object (a property gives a copy)", name),
+                "change the field itself, or do it in a method of the class".to_string(),
+            )
+        };
+        self.diags.push(Diagnostic::new(message, span).with_help(help));
+    }
+
     /// Where the items of `iter` come from, if they are also stored somewhere else.
     fn source(&self, iter: &Expr) -> Option<CopiedFrom> {
         let is_shared = |e: &Expr| {
@@ -276,7 +322,12 @@ impl LostChanges<'_, '_> {
             }
             ExprKind::Slice { value, .. } => self.source(value),
             ExprKind::List(items) | ExprKind::Tuple(items) => items.iter().find_map(is_shared),
-            ExprKind::ListComp { elt, .. } | ExprKind::Generator { elt, .. } => is_shared(elt.innermost()),
+            ExprKind::ListComp { elt, iter: inner, .. } | ExprKind::Generator { elt, iter: inner, .. } => {
+                // `for a, b in rows` with lists in `rows`
+                let is_unpacked = matches!(&elt.kind, ExprKind::Call { callee, .. }
+                    if matches!(&callee.kind, ExprKind::Name(n) if n == crate::parser::UNPACK));
+                if is_unpacked { self.source(inner) } else { is_shared(elt.innermost()) }
+            }
             ExprKind::Binary { left, right, .. } => {
                 self.source(left).or_else(|| self.source(right))
             }
@@ -345,8 +396,11 @@ impl LostChanges<'_, '_> {
             ExprKind::Lambda { .. } => {}
             _ => {
                 self.exprs(e.children());
-                for name in changed_by_call(e, self.typed) {
-                    self.report(name, e.span);
+                for place in changed_places(e, self.typed) {
+                    self.report_property(place, e.span);
+                    if let Some(name) = changed_root(place, self.typed) {
+                        self.report(name, e.span);
+                    }
                 }
             }
         }
@@ -360,6 +414,7 @@ impl LostChanges<'_, '_> {
             ExprKind::Tuple(items) => items.iter().for_each(|t| self.assign(t)),
             _ => {
                 self.exprs(target.children());
+                self.report_property(target, target.span);
                 if let Some(root) = changed_root(target, self.typed) {
                     self.report(root, target.span);
                 }

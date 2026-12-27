@@ -1,0 +1,24 @@
+class A:
+    _age: int
+    def __init__(self, age: int) -> None:
+        self._age = 0
+        self.age = age
+    @property
+    def age(self) -> int:
+        return self._age
+    @age.setter
+    def age(self, v: int) -> None:
+        if v < 0:
+            raise ValueError("negative")
+        self._age = v
+a = A(3)
+a.age += 1
+print(a.age)
+try:
+    a.age = -1
+except ValueError as e:
+    print("err", e)
+try:
+    A(-5)
+except ValueError as e:
+    print("err", e)
