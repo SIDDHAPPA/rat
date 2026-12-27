@@ -1,10 +1,12 @@
 # Changelog
 
-## Not released yet
+## 1.0.3
 
-- Rat runs on Windows, with its own download for Intel and AMD computers. `os.path`, `pathlib` and `glob` handle Windows paths as Python does, and `rat build` makes an `.exe` that runs on other computers too.
+- Rat runs on Windows, with its own download for Intel and AMD computers. `os.path`, `pathlib` and `glob` handle Windows paths as Python does, and `rat build` makes an `.exe`.
 - Texts over several lines no longer contain `\r` when the file has Windows line ends. `rat fmt` keeps such line ends.
 - `glob.glob` finds names that start with a dot only if the pattern starts with a dot, as in Python.
+
+To install or update Rat, see the [install steps](https://ratlang.github.io/01-getting-started.html).
 
 ## 1.0.2
 
