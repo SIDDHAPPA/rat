@@ -1,5 +1,7 @@
 # The Rat language guide
 
+**Easier to read on the website: https://ratlang.github.io/**
+
 Rat is a compiled programming language with Python's syntax. It checks the types of your program before it runs, then turns it into a native binary through Rust. You write no memory management, and there is no garbage collector.
 
 New to Rat? Read pages 1 to 5 in order. If you know Python, start with [Differences from Python](15-differences-from-python.md).
@@ -19,12 +21,18 @@ New to Rat? Read pages 1 to 5 in order. If you know Python, start with [Differen
 11. [Modules and files](11-modules-and-files.md)
 12. [Threads and `async`](12-concurrency.md)
 
+## Get something done
+
+[How-to guides](guides/README.md): command-line programs, files, JSON, CSV, text, dates, logging, data structures, testing, speed, and [moving from Python](guides/from-python.md)
+
 ## Look up
 
 - [13. Tools and Rust interop](13-tools-and-rust.md): the `rat` command, tests, formatting, editor support, Rust crates
-- [14. Standard library](14-standard-library.md)
+- [14. Standard library](14-standard-library.md): every built-in function, type and module
 - [15. Differences from Python](15-differences-from-python.md): and how objects are copied and shared
-- [16. Language reference](16-reference.md): keywords, operators, built-in functions, exceptions, common compile errors
+- [16. Language reference](16-reference.md): keywords, operators and statements
+- [Compile errors](compile-errors.md): what they mean, and how to fix them
+- [Questions and answers](faq.md) and [glossary](glossary.md)
 
 ## About the examples
 
@@ -33,4 +41,10 @@ Every program in this guide that is followed by its output is a complete program
 ```bash
 cargo build --release
 python3 docs/check_examples.py
+```
+
+The website is made from these pages:
+
+```bash
+python3 docs/site/build.py
 ```

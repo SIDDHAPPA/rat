@@ -1,0 +1,25 @@
+<section class="hero">
+<div class="pitch">
+<h1>Python's syntax, compiled to a native program</h1>
+<p>Rat checks the types before your program runs, then builds it through Rust. You don't manage memory, and there is no garbage collector.</p>
+<p class="actions"><a class="button" href="01-getting-started.html">Start the tutorial</a><a href="15-differences-from-python.html">What's different from Python</a></p>
+</div>
+<div class="demo"><div role="tablist" aria-label="Examples">{{tabs}}</div>{{panels}}</div>
+</section>
+<section class="routes">
+<h2>Where do you want to start?</h2>
+<ul>
+<li><a href="01-getting-started.html"><strong>I'm new to Rat</strong><span>Install it, write a first program, and learn the language in twelve short pages.</span></a></li>
+<li><a href="guides/from-python.html"><strong>I know Python</strong><span>Move a Python program to Rat step by step, and see what has to change.</span></a></li>
+<li><a href="guides/index.html"><strong>I want to get something done</strong><span>Read files, JSON and CSV, take arguments, write tests, or make a program faster.</span></a></li>
+<li><a href="14-standard-library.html"><strong>I need to look something up</strong><span>Every function and method, with types and examples, in {{modules}} library pages.</span></a></li>
+<li><a href="compile-errors.html"><strong>I got an error</strong><span>What each compile error means, and how to fix it.</span></a></li>
+</ul>
+</section>
+<section class="speed">
+<h2>How fast is it?</h2>
+<p>Ten algorithms, each written once and run as Python and as Rat. Both print the same output.</p>
+<div class="table" tabindex="0"><table><thead><tr><th scope="col">Program</th><th scope="col" class="right">Python</th><th scope="col" class="right">Rat</th><th scope="col">Rat is faster by</th></tr></thead><tbody>{{bars}}</tbody></table></div>
+<p class="small">Best of 5 runs on an Apple M5 with Python 3.14. Compiling isn't included: it takes about a second, the first time you run a program and after each change. <a href="{{repo}}/tree/main/benchmarks">Run the benchmark yourself</a></p>
+</section>
+<footer class="foot"><p>Rat is free and open source. <a href="{{repo}}">Read the code</a>, <a href="{{repo}}/issues">report a bug</a> or see <a href="changelog.html">what's new</a>.</p></footer>

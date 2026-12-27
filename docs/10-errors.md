@@ -115,7 +115,7 @@ shop problem: 1 more milk needed
 | `StopIteration` | `next()` on a generator that has ended |
 | `NameError` | a global variable is read before it has a value |
 
-The whole list is in the [reference](16-reference.md#exceptions).
+The whole list is in the [reference](library/exceptions.md).
 
 ## Speed
 

@@ -1,0 +1,22 @@
+# How-to guides
+
+Short answers for things you want to get done. Each program is complete: copy it, run it, and change it.
+
+New to the language? The [tutorial](../01-getting-started.md) explains it from the start.
+
+| I want to... | Guide |
+|---|---|
+| move a Python program to Rat | [Move from Python](from-python.md) |
+| take arguments, read input, and end with a status | [Write a command-line program](command-line.md) |
+| read, write and find files | [Read and write files](files.md) |
+| read settings or data from JSON | [Work with JSON](json.md) |
+| read a table from Excel or a database | [Work with CSV tables](csv.md) |
+| clean, search and change text | [Work with text](text.md) |
+| calculate with dates | [Work with dates](dates.md) |
+| see what my program is doing | [Log and find mistakes](logging.md) |
+| choose the right collection, or build a tree | [Choose a data structure](data-structures.md) |
+| check that my code works | [Test your code](testing.md) |
+| make a program faster | [Make it fast](speed.md) |
+| use all processor cores | [Run work in parallel](parallel.md) |
+
+Something missing? [Ask for a guide](https://github.com/SIDDHAPPA/rat/issues).

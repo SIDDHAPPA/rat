@@ -58,74 +58,8 @@ True True True
 | `async def` | [Threads and `async`](12-concurrency.md) |
 | `use` `extern def` | [Tools and Rust interop](13-tools-and-rust.md) |
 
-## Built-in functions
+## Look up more
 
-| Function | Gives |
-|---|---|
-| `abs(x)` | the size of a number |
-| `all(xs)`, `any(xs)` | are all, or is any, of them true? |
-| `bin(n)`, `oct(n)`, `hex(n)` | a number as text in base 2, 8 or 16 |
-| `bool(x)`, `int(x)`, `float(x)`, `str(x)` | the value as another type |
-| `chr(n)`, `ord(c)` | a character from its number, and back |
-| `dict(pairs)`, `list(xs)`, `set(xs)` | a new collection |
-| `divmod(a, b)` | `(a // b, a % b)` |
-| `enumerate(xs, start=0)` | pairs of number and item |
-| `filter(f, xs)`, `map(f, xs)` | a list |
-| `format(x, spec)` | `x` as text, as in an f-string |
-| `gather(tasks)` | the results of `async` calls |
-| `hash(x)` | a number for a value; differs in each run |
-| `input(prompt="")` | a line of input |
-| `isinstance(x, T)` | is `x` a `T`? |
-| `iter(xs)`, `next(it)`, `next(it, default)` | step through values by hand |
-| `len(x)` | the number of items |
-| `max(xs)`, `min(xs)` | also `max(a, b, ...)` and `key=` |
-| `Mutex(x)` | a value that threads can share |
-| `open(path, mode="r")` | a file |
-| `pow(a, b)`, `pow(a, b, mod)` | a power |
-| `print(..., sep=" ", end="\n", file=f)` | `None` |
-| `range(stop)`, `range(start, stop, step)` | numbers |
-| `repr(x)` | text as you would write it in a program |
-| `reversed(xs)`, `sorted(xs, key=, reverse=)` | a list of the items in another order |
-| `round(x)`, `round(x, digits)` | halves go to the even number |
-| `sleep_ms(ms)` | waits |
-| `spawn(f, args...)` | a `Task` |
-| `sum(xs, start=0)` | |
-| `type(x).__name__` | the name of the type of `x` |
-| `zip(a, b, ...)` | tuples of items at the same position |
-
-## Exceptions
-
-They form a tree. `except LookupError:` also catches a `KeyError`.
-
-```text
-BaseException
-├── KeyboardInterrupt
-└── Exception
-    ├── ArithmeticError: ZeroDivisionError, OverflowError, FloatingPointError
-    ├── AssertionError, AttributeError, BufferError, EOFError, MemoryError
-    ├── ImportError: ModuleNotFoundError
-    ├── LookupError: IndexError, KeyError
-    ├── NameError: UnboundLocalError
-    ├── OSError: FileNotFoundError, FileExistsError, PermissionError, IsADirectoryError,
-    │            NotADirectoryError, TimeoutError, InterruptedError, BlockingIOError
-    │   └── ConnectionError: BrokenPipeError, ConnectionAbortedError, ConnectionRefusedError,
-    │                        ConnectionResetError
-    ├── RuntimeError: NotImplementedError, RecursionError
-    ├── StopIteration, SyntaxError, SystemError, TypeError
-    ├── ValueError: UnicodeError
-    └── Warning: DeprecationWarning, RuntimeWarning, UserWarning
-```
-
-## Common compile errors
-
-| Message | What to do |
-|---|---|
-| ``parameter `x` needs a type`` | write `x: int`, or the type it has |
-| `` `x` was int, now str`` | use a second variable, or a union type: `x: int \| str = 1` |
-| `` `x` might not be set here`` | give `x` a value before the `if` or loop |
-| `` `str \| None` has no method `upper` `` | check `if x is not None:` first |
-| `` can't add `int` and `str` `` | convert: `str(n) + text`, or use an f-string |
-| `non-exhaustive match` | add the missing `case`, or `case _:` |
-| ``this changes `b`, but not `a`, which has its own copy`` | see [Two names for one object](15-differences-from-python.md#two-names-for-one-object) |
-
-If Rat reports that it "generated Rust code that didn't compile", you have found a bug in Rat. Please [report it](https://github.com/SIDDHAPPA/rat/issues) with your program.
+- [Built-in functions](library/functions.md)
+- [All exceptions](library/exceptions.md)
+- [Compile errors](compile-errors.md), and how to fix them

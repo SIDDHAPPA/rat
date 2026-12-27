@@ -3,3 +3,4 @@
 .rat-cache
 .DS_Store
 *.vsix
+/docs/_site

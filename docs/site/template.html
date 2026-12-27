@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{title}}</title>
+<meta name="description" content="{{description}}">
+<meta property="og:title" content="{{title}}">
+<meta property="og:description" content="{{description}}">
+<meta property="og:type" content="website">
+<meta property="og:url" content="{{url}}">
+<link rel="canonical" href="{{url}}">
+<link rel="icon" href="{{root}}icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="{{root}}style.css">
+<script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<script src="{{root}}site.js" data-root="{{root}}" defer></script>
+</head>
+<body class="{{kind}}">
+<a class="skip" href="#main">Skip to the page</a>
+<header class="top">
+<button class="menu-button" aria-expanded="false" aria-controls="menu" aria-label="Menu"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5.500h14M3 10h14M3 14.500h14"/></svg></button>
+<a class="brand" href="{{root}}index.html"><img src="{{root}}icon.svg" alt="" width="30" height="30">Rat<span class="version">{{version}}</span></a>
+<nav class="sections" aria-label="Sections">{{top}}</nav>
+<button class="find" aria-haspopup="dialog"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="9" cy="9" r="5.500"/><path d="m13.200 13.200 4 4"/></svg><span>Search</span><kbd>/</kbd></button>
+<button class="theme" aria-label="Change between light and dark"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path class="half" d="M10 3a7 7 0 0 1 0 14z"/></svg></button>
+<a class="github" href="{{repo}}">GitHub</a>
+</header>
+<nav class="side" id="menu" aria-label="All pages">{{side}}</nav>
+<main id="main">{{main}}</main>
+<dialog class="search" aria-label="Search">
+<form method="dialog"><input type="search" placeholder="Function, topic or error message" aria-label="Search the documentation" autocomplete="off" spellcheck="false"><button>Close</button></form>
+<ol class="results"></ol><p class="hint" role="status"></p>
+</dialog>
+</body>
+</html>

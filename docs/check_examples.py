@@ -36,7 +36,7 @@ def check(page: str, update: bool) -> tuple[int, list[str]]:
                 f.write(code)
             done = subprocess.run([RAT, "check" if want is None else "run", name], cwd=folder, text=True,
                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-            where = f"{os.path.basename(page)}:{text.count(chr(10), 0, m.start()) + 1}"
+            where = f"{os.path.relpath(page, HERE)}:{text.count(chr(10), 0, m.start()) + 1}"
             if want is None:
                 if done.returncode != 0:
                     problems.append(f"{where}\n{done.stdout}")
@@ -51,7 +51,8 @@ def check(page: str, update: bool) -> tuple[int, list[str]]:
 
 
 def main() -> None:
-    pages = [a for a in sys.argv[1:] if not a.startswith("--")] or sorted(glob.glob(os.path.join(HERE, "*.md")))
+    pages = [a for a in sys.argv[1:] if not a.startswith("--")] or sorted(
+        p for d in ("", "guides", "library", "site") for p in glob.glob(os.path.join(HERE, d, "*.md")))
     update = "--update" in sys.argv
     with ThreadPoolExecutor(4) as pool:
         results = list(pool.map(lambda p: check(p, update), pages))

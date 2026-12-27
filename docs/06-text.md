@@ -145,6 +145,6 @@ box: 3 items, 1.50
 
 `\n` new line, `\t` tab, `\\` backslash, `\"` and `\'` quotes, `\0` zero, `\x41`, `\u00e9` and `\U0001F600` characters by number. In a raw text such as `r"\d+"` a backslash is just a backslash.
 
-For patterns in text, see `re` in the [standard library](14-standard-library.md#re).
+For patterns in text, see `re` in the [library](library/re.md).
 
 Next: [Classes](07-classes.md)
