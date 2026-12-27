@@ -915,6 +915,22 @@ impl<'a> Lexer<'a> {
                     }
                 }
 
+                // `{x=}` shows the code too, just as it is written.
+                let is_equals = |code: &str| {
+                    let before = code.trim_end().strip_suffix('=');
+                    before.is_some_and(|b| !b.ends_with(['=', '!', '<', '>', ':']))
+                };
+                if is_equals(&raw) {
+                    match parts.last_mut() {
+                        Some(FStringRawPart::Text(t)) => t.push_str(&raw),
+                        _ => parts.push(FStringRawPart::Text(raw.clone())),
+                    }
+                    raw = raw.trim_end().trim_end_matches('=').to_string();
+                    if conversion.is_none() && format_spec.is_none() {
+                        conversion = Some('r');
+                    }
+                }
+
                 if raw.trim().is_empty() {
                     return Err(Diagnostic::new(
                         "empty expression in f-string",

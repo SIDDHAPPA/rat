@@ -1,0 +1,2 @@
+`@lru_cache` can't remember results for a list, dict or set
+5:15

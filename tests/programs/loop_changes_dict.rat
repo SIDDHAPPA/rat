@@ -1,0 +1,220 @@
+from collections import Counter, defaultdict
+
+
+class Shop:
+    stock: dict[str, int]
+    tags: set[str]
+
+    def __init__(self):
+        self.stock = {"tea": 0, "cake": 4, "soup": 0}
+        self.tags = {"a", "b", "c"}
+
+    def drop(self, name: str) -> None:
+        del self.stock[name]
+
+    def reset(self) -> None:
+        self.stock = {"new": 1}
+
+    def clean(self) -> None:
+        for name, n in self.stock.items():
+            if n == 0:
+                self.drop(name)
+
+    def clean_tags(self) -> None:
+        for t in self.tags:
+            if t == "b":
+                self.tags.discard(t)
+
+    def swap(self) -> int:
+        seen = 0
+        for name in self.stock:
+            seen += 1
+            self.reset()
+        return seen
+
+
+def show(name: str, f: Callable[[], None]) -> None:
+    try:
+        f()
+        print(name, "fine")
+    except RuntimeError as e:
+        print(name, e)
+
+
+def direct() -> None:
+    d = {"a": 1, "b": 2}
+    for k in d:
+        del d[k]
+
+
+def last_one() -> None:
+    d = {1: 1}
+    for k in d.keys():
+        d.pop(k)
+
+
+def added() -> None:
+    d = {1: 1, 2: 2}
+    for k, v in d.items():
+        d[k + 10] = v
+
+
+def same_keys() -> None:
+    d = {1: 1, 2: 2}
+    for k in d:
+        d[k] += 1
+        d[k] = d[k] * 2
+    print(d)
+
+
+def stops() -> None:
+    d = {1: 1, 2: 2}
+    for k in d:
+        if k == 1:
+            del d[k]
+            break
+    print(d)
+
+
+def renamed() -> None:
+    d = {"a": 1, "b": 2}
+    for k in d:
+        d[k + "!"] = d.pop(k)
+
+
+def replaced() -> None:
+    d = {1: 1, 2: 2}
+    for k in d:
+        d = {k: 5, 7: 7, 8: 8}
+    print(d)
+
+
+def over_copy() -> None:
+    d = {1: 1, 2: 2}
+    for k in list(d):
+        del d[k]
+    for k in d.copy():
+        d[k] = 1
+    print(d)
+
+
+def change(d: dict[int, int], k: int) -> None:
+    d[k * 100] = 1
+
+
+def by_function() -> None:
+    d = {1: 1, 2: 2}
+    for k in d:
+        change(d, k)
+
+
+def in_set() -> None:
+    s = {1, 2, 3}
+    for x in s:
+        s.add(x + 10)
+
+
+def set_same() -> None:
+    s = {1, 2, 3}
+    for x in s:
+        s.add(x)
+    for x in s:
+        s = {x}
+        s.add(5)
+    print(sorted(s))
+
+
+def nested() -> None:
+    d = {1: 1, 2: 2, 3: 3}
+    n = 0
+    for a in d:
+        for b in d:
+            n += d[a] * d[b]
+            d[a] = 1
+    print(n)
+    for a in d:
+        for b in d:
+            d.pop(b)
+
+
+def graph() -> None:
+    g: dict[int, set[int]] = {1: {2, 3}, 2: {1}}
+    for v in g[1]:
+        g[2].add(v)
+    print(sorted(g[2]))
+    for v in g[1]:
+        g[1].remove(v)
+
+
+def counted() -> None:
+    c = Counter("banana")
+    for k in c:
+        c[k] += 1
+    print(sorted(c.items()))
+    for k in c:
+        c[k + k] = 1
+
+
+def grouped() -> None:
+    d: dict[str, list[str]] = defaultdict(list)
+    d["a"].append("b")
+    for k in d:
+        d[k + "x"].append("c")
+
+
+def with_continue() -> None:
+    d = {1: 1, 2: 2, 3: 3}
+    for i, k in enumerate(d):
+        if k < 2:
+            continue
+        d.clear()
+        continue
+
+
+total: dict[str, int] = {"x": 1, "y": 2}
+
+
+def more() -> None:
+    total["z"] = 3
+
+
+def in_global() -> None:
+    for k in total:
+        more()
+
+
+def merged() -> None:
+    d = {1: 1}
+    for k in d:
+        d |= {5: 5}
+
+
+def early() -> int:
+    d = {1: 1, 2: 2}
+    for k in d:
+        d.pop(k)
+        return k
+    return 0
+
+
+show("direct", direct)
+show("last_one", last_one)
+show("added", added)
+show("same_keys", same_keys)
+show("stops", stops)
+show("renamed", renamed)
+show("replaced", replaced)
+show("over_copy", over_copy)
+show("by_function", by_function)
+show("in_set", in_set)
+show("set_same", set_same)
+show("nested", nested)
+show("graph", graph)
+show("counted", counted)
+show("grouped", grouped)
+show("with_continue", with_continue)
+show("in_global", in_global)
+show("merged", merged)
+show("clean", lambda: Shop().clean())
+show("tags", lambda: Shop().clean_tags())
+print(Shop().swap(), early())

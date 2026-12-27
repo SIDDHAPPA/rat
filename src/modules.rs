@@ -169,7 +169,13 @@ fn drop_unused(program: &mut Program, map: &SourceMap) {
         let words = text.split(|c: char| !c.is_alphanumeric() && c != '_');
         let is_json = |w: &str| w == crate::parser::JSON_DUMPS || w == crate::parser::JSON_LOADS;
         let words = words.filter(|w| w.contains("__"));
-        words.map(|w| if is_json(w) { "json__dumps".to_string() } else { w.to_string() }).collect()
+        let mut names: Vec<String> =
+            words.map(|w| if is_json(w) { "json__dumps".to_string() } else { w.to_string() }).collect();
+        // The checker chooses between them.
+        if names.iter().any(|n| n == PROD) {
+            names.push(PROD_FLOAT.to_string());
+        }
+        names
     };
     let mut todo: Vec<String> = order.iter().flatten().flat_map(&names_in).collect();
     let mut used: HashMap<String, TopItem> = HashMap::new();
@@ -268,6 +274,9 @@ const BUNDLED: [&str; 27] = [
 
 /// The bundled module with the functions of `math` that aren't built in.
 const MORE_MATH: &str = "_math";
+/// `math.prod` for ints and for floats.
+pub const PROD: &str = "_math__prod";
+pub const PROD_FLOAT: &str = "_math__prod_float";
 /// The same for `os`, and the module `os.path`.
 const MORE_OS: &str = "_os";
 const OS_PATH: &str = "_ospath";

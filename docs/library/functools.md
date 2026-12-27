@@ -28,7 +28,30 @@ Without `@cache`, this program would need years. Use it only for functions that 
 
 ### `@lru_cache(maxsize: int = 128)`
 
-The same as `@cache`. Rat accepts `maxsize`, but keeps all results; Python forgets old ones.
+Like `@cache`, but keeps only `maxsize` results, so that the memory doesn't fill up. When there are more, it forgets the one that wasn't used for the longest time. With `maxsize=None`, it keeps all of them.
+
+```python
+from functools import lru_cache
+
+
+@lru_cache(maxsize=2)
+def square(n: int) -> int:
+    print("working on", n)
+    return n * n
+
+
+for n in [1, 2, 1, 3, 2]:
+    square(n)
+```
+
+```text
+working on 1
+working on 2
+working on 3
+working on 2
+```
+
+`1` comes from the cache the second time. `3` takes the place of `2`, so `2` has to be worked out again.
 
 ### `reduce(function, items, initial=None)`
 

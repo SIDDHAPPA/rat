@@ -1,0 +1,127 @@
+import functools
+from functools import lru_cache
+
+calls: list[int] = []
+
+
+@lru_cache(maxsize=2)
+def square(n: int) -> int:
+    calls.append(n)
+    return n * n
+
+
+for n in [1, 2, 1, 3, 1, 2, 3, 3, 2, 1]:
+    print(square(n), end=" ")
+print(calls)
+
+
+@lru_cache
+def fib(n: int) -> int:
+    return n if n < 2 else fib(n - 1) + fib(n - 2)
+
+
+print(fib(80))
+
+
+@lru_cache(3)
+def find(word: str, at: int) -> int | None:
+    print("find", word, at)
+    i = word.find("a", at)
+    return None if i < 0 else i
+
+
+for w in ["banana", "xyz", "banana", "kiwi", "tea", "xyz", "banana"]:
+    print(find(w, 1), end=";")
+print()
+
+
+class Point:
+    x: int
+
+    def __init__(self, x: int):
+        self.x = x
+
+
+@functools.lru_cache(maxsize=0)
+def nothing(n: int) -> list[int]:
+    print("run", n)
+    return [n]
+
+
+print(nothing(1), nothing(1))
+
+
+@lru_cache(maxsize=1, typed=True)
+def make(n: int) -> Point:
+    print("make", n)
+    return Point(n)
+
+
+print(make(1).x, make(1).x, make(2).x, make(1).x)
+
+
+@lru_cache(maxsize=None)
+def ways(n: int) -> int:
+    calls.append(n)
+    return 1 if n < 2 else ways(n - 1) + ways(n - 2)
+
+
+@lru_cache()
+def hello() -> str:
+    print("hello!")
+    return "hi"
+
+
+print(hello(), hello())
+
+
+def outer(k: int) -> int:
+    seen = 0
+
+    @lru_cache(maxsize=3)
+    def inner(n: int) -> int:
+        nonlocal seen
+        seen += 1
+        return n if n < 2 else inner(n - 1) + inner(n - 2)
+
+    print(inner(k), seen)
+    print(inner(k - 5), seen)
+    return inner(k)
+
+
+print(outer(20))
+calls.clear()
+print(ways(50), len(calls))
+
+
+@lru_cache(maxsize=5)
+def odd(n: int) -> int:
+    calls.append(n)
+    return n * 7 % 1000
+
+
+total = 0
+state = 7
+for i in range(3000):
+    state = (state * 1103 + 12345) % 65536
+    total += odd(state % 9) * i
+print(total, len(calls))
+try:
+    print(odd(1))
+except ValueError as e:
+    print(e)
+
+
+@lru_cache(maxsize=2)
+def bad(n: int) -> int:
+    calls.append(1)
+    if n < 0:
+        raise ValueError("negative")
+    return n
+
+
+for n in [1, -1, -1, 1]:
+    try:
+        print(bad(n))
+    except ValueError as e:
+        print(e)

@@ -273,6 +273,15 @@ impl<'a> Codegen<'a> {
         self.emit_after_caught(&result, &undo, &[]);
     }
 
+    /// Code that sets the line of `stmt` as the one that is running.
+    fn line_marker(&self, stmt: &Stmt) -> String {
+        let place = self.source_map.map(|map| (map.get(stmt.span.file).0, stmt.span.line));
+        match place {
+            Some((file, line)) if !file.is_empty() && line > 0 => format!("rat_set_loc({:?}, {});", file, line),
+            _ => String::new(),
+        }
+    }
+
     pub fn emit_stmt(&mut self, stmt: &Stmt, ctx: &FnCtx) {
         let skip_loc = self.in_constant
             || matches!(&stmt.kind, StmtKind::Pass)
@@ -490,8 +499,16 @@ impl<'a> Codegen<'a> {
                 };
                 self.during = outer;
                 let it_var = self.fresh_tmp();
-                self.line(&format!("for {} in {} {{", it_var, it_expr));
-                self.indent += 1;
+                match self.resized_in_loop(iter, body) {
+                    Some(source) => {
+                        let line = self.line_marker(stmt);
+                        self.emit_watched_loop(source, &it_expr, &it_var, &line, ctx);
+                    }
+                    None => {
+                        self.line(&format!("for {} in {} {{", it_var, it_expr));
+                        self.indent += 1;
+                    }
+                }
                 self.last_loc = ("", 0);
                 match target {
                     ForTarget::Name(n, _, _) if char_at.is_some() => {
@@ -679,7 +696,7 @@ impl<'a> Codegen<'a> {
     fn changes_in_loop(&self, iter: &Expr, body: &[Stmt]) -> Writes {
         let mut out = Writes::default();
         // The others are read before the loop starts.
-        let is_done = matches!(self.node_type(iter), Type::Range | Type::List(_) | Type::Set(_) | Type::Dict(..));
+        let is_done = matches!(self.node_type(iter), Type::Range | Type::List(_) | Type::Set(_) | Type::Dict(..) | Type::File);
         if self.typed.shared.is_empty() || is_done {
             return out;
         }

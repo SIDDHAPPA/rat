@@ -2,6 +2,7 @@ pub mod expr;
 pub mod stmt;
 mod giving;
 mod raising;
+mod resized;
 
 use crate::codegen::giving::{find_giving, find_self_reads, version_suffix, Giving, Version};
 use crate::codegen::raising::{find_raising, Raising, RETURNS_ERR};

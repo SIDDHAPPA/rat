@@ -1,5 +1,13 @@
 # Changelog
 
+## Not released yet
+
+- `math.log(x, base)`, and `math.prod` for floats.
+- `f"{x=}"` shows the code and its value.
+- `@lru_cache(maxsize=...)` forgets the results that weren't used for the longest time. Without `maxsize`, it keeps 128 results, as in Python. `@cache` keeps all.
+- `for line in file` reads one line at a time instead of the whole file, and `break` leaves the rest of the file to be read.
+- Adding or removing items of a dict or set while a loop goes over it raises a `RuntimeError`, as in Python.
+
 ## 1.0.1
 
 - A VS Code extension, with colours, live errors, completion, formatting and a run button. Download `rat-vscode.vsix` below, and see [how to install it](https://ratlang.github.io/13-tools-and-rust.html#editors).

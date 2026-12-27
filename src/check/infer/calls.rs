@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::parser::{AT_LEAST, COLUMNS, EXCEPTION, EXACTLY, FOLD, FORMAT, JSON_DUMPS, JSON_LOADS, MERGE, NAMED_STAR, NO_NAMES, TYPE_NAME, UNPACK, YIELD};
+use crate::modules::{PROD, PROD_FLOAT};
 
 impl<'a> Checker<'a> {
     pub(super) fn check_call(
@@ -106,6 +107,9 @@ impl<'a> Checker<'a> {
             return ty;
         }
         if let Some(ty) = self.check_dataclass_call(call_id, callee, args, span) {
+            return ty;
+        }
+        if let Some(ty) = self.check_float_prod(call_id, callee, args, span) {
             return ty;
         }
         // Method call, math.fn call, or Enum.Variant(...) constructor call
@@ -896,6 +900,28 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// `math.prod` of floats, or with a float to start from, is another function.
+    fn check_float_prod(&mut self, call_id: NodeId, callee: &Expr, args: &[CallArg], span: Span) -> Option<Type> {
+        if !matches!(&callee.kind, ExprKind::Name(n) if n == PROD) {
+            return None;
+        }
+        let errors = self.diags.len();
+        let has_float = args.iter().any(|a| {
+            let ty = self.check_expr(&a.value, None, false);
+            let ty = self.store.deep_resolve(&ty);
+            ty == Type::Float || ty.iter_item_type() == Some(Type::Float)
+        });
+        self.diags.truncate(errors);
+        if !has_float {
+            return None;
+        }
+        let callee = Box::new(self.new_expr(ExprKind::Name(PROD_FLOAT.to_string()), callee.span));
+        let args = args.iter().map(|a| CallArg { name: a.name.clone(), value: self.copy_expr(&a.value), span: a.span });
+        let args = args.collect();
+        let call = self.new_expr(ExprKind::Call { callee, args }, span);
+        Some(self.put_instead(call_id, call))
+    }
+
     pub(super) fn check_math_call(
         &mut self,
         call_id: NodeId,
@@ -903,7 +929,11 @@ impl<'a> Checker<'a> {
         args: &[CallArg],
         span: Span,
     ) -> Type {
-        let expected_arity = if name == "pow" { 2 } else { 1 };
+        let fits = match name {
+            "pow" => args.len() == 2,
+            "log" => matches!(args.len(), 1 | 2),
+            _ => args.len() == 1,
+        };
         if !MATH_FUNCTIONS.contains(&name) {
             self.diags.push(Diagnostic::new(
                 format!(
@@ -915,12 +945,17 @@ impl<'a> Checker<'a> {
             ));
             return Type::Unknown;
         }
-        if args.len() != expected_arity {
+        if !fits {
+            let expected = match name {
+                "pow" => "2",
+                "log" => "1 or 2",
+                _ => "1",
+            };
             self.diags.push(Diagnostic::new(
                 format!(
                     "`math.{}` expects {} argument(s), got {}",
                     name,
-                    expected_arity,
+                    expected,
                     args.len()
                 ),
                 span,

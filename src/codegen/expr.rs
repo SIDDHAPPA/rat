@@ -649,7 +649,7 @@ impl<'a> Codegen<'a> {
                 Some(CallKind::Builtin(f)) if f == "enumerate" || f == "zip")
                 && args.iter().any(|a| self.is_lazy(&a.value))
         };
-        matches!(self.node_type(expr), Type::Gen(_)) || matches!(&expr.kind, ExprKind::Call { args, .. } if is_call(args))
+        matches!(self.node_type(expr), Type::Gen(_) | Type::File) || matches!(&expr.kind, ExprKind::Call { args, .. } if is_call(args))
     }
 
     /// `enumerate(text)`
@@ -719,7 +719,7 @@ impl<'a> Codegen<'a> {
             }
             Type::File => {
                 let r = self.emit_ref(expr, ctx);
-                format!("rat_file_readlines({})", r)
+                format!("rat_file_lines({})", r)
             }
             Type::Tuple(_) => self.emit_items(expr, ctx),
             Type::Enumerate(_)
@@ -4482,6 +4482,18 @@ impl<'a> Codegen<'a> {
                 let check = format!("{x}.{name}(), &[{x}], false, \"expected a finite input, got \"");
                 let check = self.emit_checked(call_id, "rat_math_check", &check);
                 format!("{{ let {x} = ({a0}) as f64; {check} }}")
+            }
+            "log" if args.len() == 2 => {
+                let a1 = self.emit_expr_val(&args[1].value, ctx);
+                let (x, base) = (self.fresh_tmp(), self.fresh_tmp());
+                let log = |of: &str, arg: &Expr| {
+                    let got = if self.node_type(arg) == Type::Float { ", got " } else { "" };
+                    let check = format!("{of}.ln(), &[{of}], {of} == 0.0, \"expected a positive input{got}\"");
+                    self.emit_checked(call_id, "rat_math_check", &check)
+                };
+                let (top, bottom) = (log(&x, &args[0].value), log(&base, &args[1].value));
+                let divided = self.emit_checked(call_id, "rat_div", &format!("{top}, {bottom}"));
+                format!("{{ let {x} = ({a0}) as f64; let {base} = ({a1}) as f64; {divided} }}")
             }
             "log" => {
                 let x = self.fresh_tmp();

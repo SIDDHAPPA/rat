@@ -90,6 +90,7 @@ score = 0.8537
 print(f"{name} has {score}")
 print(f"{name!r} {2 + 3} {name.lower()} {{braces}}")
 print(f"{score:.2f} {score:.1%}")
+print(f"{name=} {score * 2=:.1f}")
 ```
 <!-- {% endraw %} -->
 
@@ -97,6 +98,7 @@ print(f"{score:.2f} {score:.1%}")
 Ann has 0.8537
 'Ann' 5 ann {braces}
 0.85 85.4%
+name='Ann' score * 2=1.7
 ```
 
 After `:` comes the format: `[fill][align][sign][#][0][width][,][.precision][kind]`.

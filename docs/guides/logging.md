@@ -24,16 +24,16 @@ The number after the file is the line in your program.
 
 ## Look at values
 
-Print the values that you aren't sure about. `repr` shows what a text really contains, such as spaces and line ends:
+Print the values that you aren't sure about. In an f-string, `=` after a value shows its name too. Texts are shown as `repr` shows them, so you see what a text really contains, such as spaces and line ends:
 
 ```python
 price = 4
 line = "tea \n"
-print("price:", price, "line:", repr(line))
+print(f"{price=} {line=} {price * 2=}")
 ```
 
 ```text
-price: 4 line: 'tea \n'
+price=4 line='tea \n' price * 2=8
 ```
 
 ## Check what must be true

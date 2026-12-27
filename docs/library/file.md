@@ -8,6 +8,8 @@
 | `"w"` | write, and replace what was there |
 | `"a"` | add to the end |
 
+`for line in f:` reads one line at a time, so it also works for files that are larger than the memory.
+
 Files are text in UTF-8. Reading and writing `bytes` isn't supported yet.
 
 ```python

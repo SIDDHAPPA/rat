@@ -109,9 +109,9 @@ ValueError
 
 `exp(x) - 1`, exact also for a very small `x`.
 
-### `log(x: float) -> float`
+### `log(x: float, base: float = math.e) -> float`
 
-The natural logarithm. For another base, divide: `math.log(x) / math.log(base)`. Raises `ValueError` if `x` isn't above zero.
+The logarithm of `x`: the natural one, or the one with the base that you give. Raises `ValueError` if `x` or `base` isn't above zero.
 
 ### `log2(x: float) -> float`
 
@@ -126,7 +126,7 @@ The logarithms with base 2 and 10. They are more exact than dividing two logarit
 ```python
 import math
 
-print(math.exp(0), math.log(math.e), math.log(8) / math.log(2), math.log2(1024), math.log10(1000))
+print(math.exp(0), math.log(math.e), math.log(8, 2), math.log2(1024), math.log10(1000))
 ```
 
 ```text
@@ -221,18 +221,18 @@ print(math.comb(5, 2), math.perm(5, 2), math.isqrt(17))
 10 20 4
 ```
 
-### `prod(items: list[int], start: int = 1) -> int`
+### `prod(items: list[T], start: T = 1) -> T`
 
-Multiplies whole numbers. For `float`s, use a loop or [`reduce`](functools.md#reduce).
+Multiplies numbers. The result is a `float` if there is a `float` among them.
 
 ```python
 import math
 
-print(math.prod([2, 3, 4]), math.prod([2, 5], start=10))
+print(math.prod([2, 3, 4]), math.prod([2, 5], start=10), math.prod([1.5, 2.0]))
 ```
 
 ```text
-24 100
+24 100 3.0
 ```
 
 ## Asking about a number

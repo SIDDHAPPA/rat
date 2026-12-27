@@ -47,6 +47,8 @@ struct Parser {
     walrus: Vec<walrus::Walrus>,
     /// The variables that were set that way in the comprehensions of the current function.
     comp_names: Vec<(String, Span)>,
+    /// Does the program need the module `functools`, even if it doesn't import it?
+    needs_functools: bool,
 }
 
 /// Start of the name of the hidden variable that is True if no `break` ended a loop.
@@ -140,6 +142,7 @@ impl Parser {
             inner_classes: Vec::new(),
             class_type_params: Vec::new(),
             class_vars: Vec::new(),
+            needs_functools: false,
             walrus: Vec::new(),
             comp_names: Vec::new(),
         }
@@ -261,6 +264,7 @@ impl Parser {
                 TokenKind::Def | TokenKind::Async => {
                     let f = self.parse_def()?;
                     let all = crate::decorators::function(f, decorators, &mut self.next_id)?;
+                    self.needs_functools |= all.needs_functools;
                     items.extend(all.before.into_iter().map(TopItem::Stmt));
                     items.extend(all.functions.into_iter().map(TopItem::Func));
                     items.extend(all.after.into_iter().map(TopItem::Stmt));
@@ -308,6 +312,10 @@ impl Parser {
         }
         items.extend(self.moved_out.drain(..).map(TopItem::Func));
         items.extend(self.inner_classes.drain(..).map(|c| c.item));
+        if self.needs_functools {
+            let span = self.peek().span;
+            items.push(TopItem::Import(ImportStmt::FromImport { module: "functools".to_string(), names: Vec::new(), span }));
+        }
         Ok(Program {
             items,
             next_id: self.next_id,
@@ -1563,6 +1571,7 @@ impl Parser {
                 }
                 let f = self.parse_def()?;
                 let all = crate::decorators::function(f, decorators, &mut self.next_id)?;
+                self.needs_functools |= all.needs_functools;
                 let mut stmts = all.before;
                 for f in all.functions {
                     let pass = self.add_inner(f);

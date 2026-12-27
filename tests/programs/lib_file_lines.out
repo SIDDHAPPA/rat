@@ -1,0 +1,17 @@
+'one\n'
+'two\n'
+'three\n'
+'\nfive é\nlast'
+2 two 'three\n'
+4 five é 'last'
+[4, 4, 6, 1, 7, 4] []
+26 []
+ONE 1
+TWO 2
+['\n', 'FIVE É\n', 'LAST']
+ONE FIVE É
+
+one
+I/O operation on closed file.
+6
+{'ONE': 1, 'TWO': 1, 'THREE': 1, 'FIVE': 1, 'É': 1, 'LAST': 1}

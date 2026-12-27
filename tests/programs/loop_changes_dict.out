@@ -1,0 +1,29 @@
+direct dictionary changed size during iteration
+last_one dictionary changed size during iteration
+added dictionary changed size during iteration
+{1: 4, 2: 6}
+same_keys fine
+{2: 2}
+stops fine
+renamed dictionary keys changed during iteration
+{2: 5, 7: 7, 8: 8}
+replaced fine
+{}
+over_copy fine
+by_function dictionary changed size during iteration
+in_set Set changed size during iteration
+[3, 5]
+set_same fine
+17
+nested dictionary changed size during iteration
+[1, 2, 3]
+graph Set changed size during iteration
+[('a', 4), ('b', 2), ('n', 3)]
+counted dictionary changed size during iteration
+grouped dictionary changed size during iteration
+with_continue dictionary changed size during iteration
+in_global dictionary changed size during iteration
+merged dictionary changed size during iteration
+clean dictionary changed size during iteration
+tags Set changed size during iteration
+3 1

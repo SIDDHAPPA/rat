@@ -15,3 +15,61 @@ def reduce_from[A, T](function: Callable[[A, T], A], iterable: list[T], initial:
 
 def partial(func: int) -> int:
     raise TypeError("functools.partial needs a function of the program, and arguments without calls")
+
+
+# The results that `@lru_cache(maxsize=...)` keeps. The slots form a ring, in the order in which
+# they were used: `after[0]` is the oldest one, and `before[0]` the newest. Slot 0 has no result.
+class Recent[K, V]:
+    size: int
+    places: dict[K, int]
+    keys: list[K]
+    values: list[tuple[V, int]]
+    before: list[int]
+    after: list[int]
+
+    def __init__(self, size: int):
+        self.size = size
+        self.places = {}
+        self.keys = []
+        self.values = []
+        self.before = [0]
+        self.after = [0]
+
+    def make_newest(self, i: int) -> None:
+        last = self.before[0]
+        self.before[i] = last
+        self.after[i] = 0
+        self.after[last] = i
+        self.before[0] = i
+
+    def take_out(self, i: int) -> None:
+        b, a = self.before[i], self.after[i]
+        self.after[b] = a
+        self.before[a] = b
+
+    def find(self, key: K) -> tuple[V, int] | None:
+        i = self.places.get(key, 0)
+        if i == 0:
+            return None
+        if self.before[0] != i:
+            self.take_out(i)
+            self.make_newest(i)
+        return self.values[i - 1]
+
+    def keep(self, key: K, value: V) -> None:
+        if self.size <= 0 or key in self.places:
+            return
+        if len(self.keys) < self.size:
+            self.keys.append(key)
+            self.values.append((value, 0))
+            self.before.append(0)
+            self.after.append(0)
+            i = len(self.keys)
+        else:
+            i = self.after[0]
+            self.take_out(i)
+            del self.places[self.keys[i - 1]]
+            self.keys[i - 1] = key
+            self.values[i - 1] = (value, 0)
+        self.places[key] = i
+        self.make_newest(i)

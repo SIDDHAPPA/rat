@@ -7,6 +7,8 @@ use crate::diagnostics::{Diagnostic, Span};
 /// The name of `f` itself in `@decorator def f()`.
 pub const PLAIN: &str = "__rat_plain_";
 const CACHE: &str = "__rat_cache_";
+/// The results that `lru_cache` keeps.
+const RECENT: &str = "functools__Recent";
 /// The message of the error in the body of an abstract method.
 pub const ABSTRACT: &str = "__rat_abstract";
 
@@ -294,10 +296,12 @@ pub struct Decorated {
     pub before: Vec<Stmt>,
     pub functions: Vec<FnDef>,
     pub after: Vec<Stmt>,
+    /// Does it use the module `functools`?
+    pub needs_functools: bool,
 }
 
 pub fn function(mut f: FnDef, decorators: Vec<Decorator>, next_id: &mut u32) -> Result<Decorated, Diagnostic> {
-    let mut all = Decorated { before: Vec::new(), functions: Vec::new(), after: Vec::new() };
+    let mut all = Decorated { before: Vec::new(), functions: Vec::new(), after: Vec::new(), needs_functools: false };
     let mut own = Vec::new();
     for d in decorators {
         match d.name.as_str() {
@@ -346,6 +350,13 @@ fn cached(f: FnDef, d: &Decorator, all: &mut Decorated, next_id: &mut u32) -> Re
     if f.is_async || f.is_generator || !f.type_params.is_empty() {
         return Err(Diagnostic::new(format!("`@{}` only works for ordinary functions", d.name), d.span));
     }
+    let can_change = |t: &&TypeAnn| {
+        matches!(&t.kind, TypeAnnKind::Generic(n, _) if matches!(n.as_str(), "list" | "List" | "dict" | "Dict" | "set" | "Set"))
+    };
+    if let Some(t) = types.iter().find(can_change) {
+        return Err(Diagnostic::new(format!("`@{}` can't remember results for a list, dict or set", d.name), t.span)
+            .with_help("use a tuple instead, e.g. `tuple[int, int]`"));
+    }
     let key_type = match types.len() {
         0 => m.named("int"),
         1 => types.remove(0),
@@ -366,6 +377,11 @@ fn cached(f: FnDef, d: &Decorator, all: &mut Decorated, next_id: &mut u32) -> Re
         m.expr(ExprKind::Index { value, index })
     };
 
+    if let Some(size) = most_results(d, &mut m)? {
+        all.needs_functools = true;
+        return Ok(recent(&f, size, vec![key_type, ret], key, all, m));
+    }
+
     let target = m.name(&cache);
     let empty = m.expr(ExprKind::Dict(Vec::new()));
     let ann = m.generic("dict", vec![key_type, ret]);
@@ -385,4 +401,91 @@ fn cached(f: FnDef, d: &Decorator, all: &mut Decorated, next_id: &mut u32) -> Re
     let outer = FnDef { id: m.id(), params, body: vec![check, give], ..f.clone() };
     all.functions.push(FnDef { name: plain, ..f });
     Ok(outer)
+}
+
+/// How many results `@lru_cache` keeps, or None for all.
+fn most_results(d: &Decorator, m: &mut Maker) -> Result<Option<Expr>, Diagnostic> {
+    if d.name == "cache" {
+        return Ok(None);
+    }
+    let mut size = None;
+    for (i, a) in d.args.iter().enumerate() {
+        match (i, a.name.as_deref()) {
+            (0, None) | (_, Some("maxsize")) => size = Some(a.value.clone()),
+            // Arguments of different types can't be mixed up in Rat.
+            (1, None) | (_, Some("typed")) => {}
+            _ => {
+                return Err(Diagnostic::new("`lru_cache` has no such argument", a.span)
+                    .with_help("it can have `maxsize` and `typed`"));
+            }
+        }
+    }
+    Ok(match size {
+        Some(Expr { kind: ExprKind::None, .. }) => None,
+        Some(size) => Some(size),
+        None => Some(m.expr(ExprKind::Int(128))),
+    })
+}
+
+/// ```python
+/// cache_f: Recent[tuple[int, int], int] = Recent(size)
+/// def plain_f(a, b): ...
+/// def f(a: int, b: int) -> int:
+///     found_f = cache_f.find((a, b))
+///     if found_f is not None:
+///         return found_f[0]
+///     value_f = plain_f(a, b)
+///     cache_f.keep((a, b), value_f)
+///     return value_f
+/// ```
+fn recent(
+    f: &FnDef,
+    size: Expr,
+    types: Vec<TypeAnn>,
+    key: impl Fn(&mut Maker) -> Expr,
+    all: &mut Decorated,
+    mut m: Maker,
+) -> FnDef {
+    let cache = format!("{}{}", CACHE, f.name);
+    let plain = format!("{}{}", PLAIN, f.name);
+    let found = format!("{}found_{}", CACHE, f.name);
+    let result = format!("{}value_{}", CACHE, f.name);
+    let on_cache = |m: &mut Maker, method: &str, args: Vec<Expr>| {
+        let value = Box::new(m.name(&cache));
+        let callee = Box::new(m.expr(ExprKind::Attr { value, name: method.to_string() }));
+        let span = m.span;
+        let args = args.into_iter().map(|value| CallArg { name: None, value, span }).collect();
+        m.expr(ExprKind::Call { callee, args })
+    };
+
+    let target = m.name(&cache);
+    let ann = m.generic(RECENT, types);
+    let empty = m.call(RECENT, vec![size]);
+    all.before.push(m.assign(target, Some(ann), empty));
+
+    let mut body = Vec::new();
+    let wanted = key(&mut m);
+    let value = on_cache(&mut m, "find", vec![wanted]);
+    let target = m.name(&found);
+    body.push(m.assign(target, None, value));
+    let (left, right) = (Box::new(m.name(&found)), m.expr(ExprKind::None));
+    let is_known = m.expr(ExprKind::Compare { left, ops: vec![(CmpOp::IsNot, right)] });
+    let (value, index) = (Box::new(m.name(&found)), Box::new(m.expr(ExprKind::Int(0))));
+    let known = m.expr(ExprKind::Index { value, index });
+    let give = m.stmt(StmtKind::Return(Some(known)));
+    body.push(m.stmt(StmtKind::If { branches: vec![(is_known, vec![give])], else_body: None }));
+    let args = f.params.iter().map(|p| m.name(&p.name)).collect();
+    let value = m.call(&plain, args);
+    let target = m.name(&result);
+    body.push(m.assign(target, None, value));
+    let args = vec![key(&mut m), m.name(&result)];
+    let keep = on_cache(&mut m, "keep", args);
+    body.push(m.stmt(StmtKind::Expr(keep)));
+    let value = m.name(&result);
+    body.push(m.stmt(StmtKind::Return(Some(value))));
+
+    let params = f.params.iter().map(|p| Param { id: m.id(), ..p.clone() }).collect();
+    let outer = FnDef { id: m.id(), params, body, ..f.clone() };
+    all.functions.push(FnDef { name: plain, ..f.clone() });
+    outer
 }

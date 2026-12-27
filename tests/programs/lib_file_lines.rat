@@ -1,0 +1,52 @@
+import os
+
+with open("rat_lines_in.txt", "w") as f:
+    f.write("one\ntwo\r\nthree\n\nfive é\nlast")
+
+with open("rat_lines_in.txt") as f:
+    for line in f:
+        print(repr(line))
+        if line.startswith("two"):
+            break
+    print(repr(f.readline()))
+    print(repr(f.read()))
+
+with open("rat_lines_in.txt") as f:
+    for i, line in enumerate(f, 1):
+        if i % 2 == 0:
+            print(i, line.strip(), repr(f.readline()))
+
+with open("rat_lines_in.txt") as f:
+    print([len(x) for x in f], [x for x in f])
+with open("rat_lines_in.txt") as f:
+    print(sum(len(x) for x in f), list(f))
+with open("rat_lines_in.txt") as f, open("rat_lines_out.txt", "w") as out:
+    for line in f:
+        out.write(line.upper())
+with open("rat_lines_out.txt") as f:
+    for a, b in zip(f, [1, 2]):
+        print(a.strip(), b)
+    print(sorted(f))
+with open("rat_lines_out.txt") as f:
+    header = f.readline()
+    print(header.strip(), max(f, key=len))
+f = open("rat_lines_in.txt")
+try:
+    for line in f:
+        print(line.strip())
+        f.close()
+except ValueError as e:
+    print(e)
+with open("rat_lines_out.txt", "r") as f:
+    n = 0
+    for line in f:
+        n += 1
+    print(n)
+with open("rat_lines_out.txt") as f:
+    words: dict[str, int] = {}
+    for line in f:
+        for w in line.split():
+            words[w] = words.get(w, 0) + 1
+    print(words)
+os.remove("rat_lines_out.txt")
+os.remove("rat_lines_in.txt")

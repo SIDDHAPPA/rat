@@ -138,7 +138,7 @@ print(stock)
 {}
 ```
 
-> **Careful:** don't add or remove keys while a `for` loop goes through the dict. Loop over a list of the keys instead: `for k in list(d):`.
+> **Careful:** adding or removing keys while a `for` loop goes through the dict raises a `RuntimeError`. Loop over a list of the keys instead: `for k in list(d):`.
 
 ## Copy
 

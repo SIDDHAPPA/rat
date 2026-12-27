@@ -784,7 +784,6 @@ impl<K: std::hash::Hash + Eq + RatShow, V> RatMap for RatDict<K, V> {
 }
 
 /// A `dict`: finds keys by hash, and keeps them in the order they were added.
-#[derive(Clone)]
 struct RatDict<K, V> {
     /// `None` marks a removed entry, so that the others don't have to move.
     entries: Vec<Option<(K, V)>>,
@@ -793,7 +792,62 @@ struct RatDict<K, V> {
     slots: Vec<(u32, u32)>,
     len: usize,
     /// All entries before this one are removed.
-    first: usize,
+    first: u32,
+    /// Tells the dict that a loop goes over from others that take its place. 0 is none.
+    id: std::sync::atomic::AtomicU32,
+}
+
+impl<K: Clone, V: Clone> Clone for RatDict<K, V> {
+    fn clone(&self) -> Self {
+        let (entries, slots) = (self.entries.clone(), self.slots.clone());
+        Self { entries, slots, len: self.len, first: self.first, id: Default::default() }
+    }
+}
+
+/// What a loop over a dict or set remembers, to find out that the body changes it.
+struct RatWatch<K> {
+    id: u32,
+    len: usize,
+    last: Option<K>,
+}
+
+impl<K: Clone + PartialEq, V> RatDict<K, V> {
+    #[inline(never)]
+    fn rat_watch(&self) -> RatWatch<K> {
+        use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+        static NEXT: AtomicU32 = AtomicU32::new(1);
+        let new = NEXT.fetch_add(1, Relaxed).max(1);
+        // It has one already in a loop inside of another.
+        let id = self.id.compare_exchange(0, new, Relaxed, Relaxed).map_or_else(|old| old, |_| new);
+        RatWatch { id, len: self.len, last: self.keys().next_back().cloned() }
+    }
+
+    #[inline]
+    fn rat_changed(&self, watch: &RatWatch<K>, is_end: bool) -> Option<&'static str> {
+        if self.id.load(std::sync::atomic::Ordering::Relaxed) != watch.id {
+            return None;
+        }
+        if self.len != watch.len {
+            return Some("dictionary changed size during iteration");
+        }
+        (is_end && self.keys().next_back() != watch.last.as_ref()).then_some("dictionary keys changed during iteration")
+    }
+}
+
+trait RatWatchSet {
+    fn rat_watch(&self) -> usize;
+    fn rat_changed(&self, len: &usize, is_end: bool) -> Option<&'static str>;
+}
+
+impl<T> RatWatchSet for std::collections::BTreeSet<T> {
+    fn rat_watch(&self) -> usize {
+        self.len()
+    }
+
+    #[inline]
+    fn rat_changed(&self, len: &usize, _is_end: bool) -> Option<&'static str> {
+        (self.len() != *len).then_some("Set changed size during iteration")
+    }
 }
 
 /// Hashes keys quickly. The seed differs in every run, so input can't be made to collide.
@@ -849,7 +903,7 @@ fn rat_hash<K: std::hash::Hash>(k: &K) -> u32 {
 
 impl<K, V> RatDict<K, V> {
     fn new() -> Self {
-        Self { entries: Vec::new(), slots: Vec::new(), len: 0, first: 0 }
+        Self { entries: Vec::new(), slots: Vec::new(), len: 0, first: 0, id: Default::default() }
     }
 
     fn len(&self) -> usize {
@@ -861,11 +915,11 @@ impl<K, V> RatDict<K, V> {
     }
 
     fn clear(&mut self) {
-        *self = Self::new();
+        *self = Self { id: std::mem::take(&mut self.id), ..Self::new() };
     }
 
     fn iter(&self) -> impl DoubleEndedIterator<Item = (&K, &V)> {
-        self.entries[self.first.min(self.entries.len())..].iter().flatten().map(|(k, v)| (k, v))
+        self.entries[(self.first as usize).min(self.entries.len())..].iter().flatten().map(|(k, v)| (k, v))
     }
 
     fn keys(&self) -> impl DoubleEndedIterator<Item = &K> {
@@ -959,7 +1013,7 @@ impl<K: std::hash::Hash + Eq, V> RatDict<K, V> {
         let (mut hole, at) = self.position(k, rat_hash(k))?;
         let (_, v) = self.entries[at].take()?;
         self.len -= 1;
-        while let Some(None) = self.entries.get(self.first) {
+        while let Some(None) = self.entries.get(self.first as usize) {
             self.first += 1;
         }
         // Move later keys back, so that no search stops at the hole before it finds them.
@@ -3770,13 +3824,11 @@ impl RatOpenFile {
         self.flush()?;
         let mut line = Vec::new();
         loop {
-            let rest = &self.ahead[self.used..];
-            if let Some(end) = rest.iter().position(|b| *b == b'\n') {
-                line.extend_from_slice(&rest[..=end]);
-                self.used += end + 1;
+            let mut rest = &self.ahead[self.used..];
+            self.used += std::io::BufRead::read_until(&mut rest, b'\n', &mut line)?;
+            if line.last() == Some(&b'\n') {
                 break;
             }
-            line.extend_from_slice(rest);
             self.used = 0;
             self.ahead.resize(RAT_AHEAD, 0);
             let read = self.file.read(&mut self.ahead);
@@ -3794,7 +3846,7 @@ impl RatOpenFile {
                 self.ahead = rat_plain_bytes(ahead);
             }
         }
-        Ok(String::from_utf8_lossy(&line).into_owned())
+        Ok(String::from_utf8(line).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
     }
 
     /// For when no code is left that could catch an exception.
@@ -4038,6 +4090,20 @@ fn rat_file_readlines(f: &RatFile) -> Vec<String> {
         out.push(s[start..].to_string());
     }
     out
+}
+
+/// The lines of a file, each read when the loop gets there.
+struct RatFileLines(RatFile);
+
+impl Iterator for RatFileLines {
+    type Item = String;
+    fn next(&mut self) -> Option<String> {
+        Some(rat_file_readline(&self.0)).filter(|line| !line.is_empty())
+    }
+}
+
+fn rat_file_lines(f: &RatFile) -> RatFileLines {
+    RatFileLines(f.clone())
 }
 
 fn rat_file_readline(f: &RatFile) -> String {
@@ -4643,8 +4709,8 @@ fn rat_dict_popitem<K: std::hash::Hash + Eq + Clone, V>(d: &mut RatDict<K, V>, l
     while let Some(None) = d.entries.last() {
         d.entries.pop();
     }
-    d.first = d.first.min(d.entries.len());
-    let found = if last { d.entries.last() } else { d.entries.get(d.first) };
+    d.first = d.first.min(d.entries.len() as u32);
+    let found = if last { d.entries.last() } else { d.entries.get(d.first as usize) };
     let Some(Some((k, _))) = found else {
         panic!("KeyError: 'popitem(): dictionary is empty'");
     };
@@ -4661,7 +4727,8 @@ fn rat_dict_move_to_end<K: std::hash::Hash + Eq + Clone + RatShow, V>(d: &mut Ra
         d.insert(k, v);
         return;
     }
-    let old = std::mem::replace(d, RatDict::new());
+    let mut old = std::mem::replace(d, RatDict::new());
+    d.id = std::mem::take(&mut old.id);
     d.insert(k, v);
     d.extend(old);
 }

@@ -1,0 +1,37 @@
+import math
+from math import prod, log
+
+
+def show(f: float) -> None:
+    print(round(f, 9))
+
+
+show(math.log(8, 2))
+show(log(100, 10))
+show(math.log(2.5, 3.5))
+show(math.log(5))
+print(math.prod([1.5, 2.0, 4.0]), prod([2, 3, 4]), prod([2, 3], start=1.5), prod([1.5, 2], start=2))
+print(prod(x / 2 for x in [1, 2, 3]), prod((1.5, 2.5)), prod(range(1, 6)), prod({"a": 0.5}.values()))
+rates: list[float] = []
+print(prod(rates, start=1.0), prod(x for x in [3, 4]))
+for a, b in [(8.0, 1.0), (-1.0, 2.0), (8.0, 0.0), (8.0, -2.0), (0.0, 2.0)]:
+    try:
+        print(math.log(a, b))
+    except ZeroDivisionError as e:
+        print("zero", e)
+    except ValueError as e:
+        print("value", e)
+try:
+    print(math.log(-3, 2))
+except ValueError as e:
+    print(e)
+x = 5
+name = "Ann \"B\""
+pi = 3.14159
+print(f"{x=}", f"{x = }", f"{ x= }", f"{name=}", f"{name=!s}", f"{pi=:.2f}", f"{pi = :>10.3f}", f"a{x=}b{x+1=}c")
+print(f"{x==5}", f"{x!=5}", f"{x<=5}", f"{x>=5}", f"{x == 5 = }", f"{name[0]=}", f"{[i for i in range(3)]=}", f"{max(1, x)=}")
+width = 8
+print(f"{x=:{width}}", f"{x=:05}", f"{name=!r:>12}", f"{x:=5}")
+print(f"""{
+    x
+    =}""")
