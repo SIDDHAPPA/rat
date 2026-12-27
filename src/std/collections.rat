@@ -191,7 +191,7 @@ class Counter[T]:
     data: dict[T, int]
 
     def __init__(self, iterable: list[T] | None = None, data: dict[T, int] | None = None):
-        self.data = {} if data is None else data
+        self.data = {} if data is None else data.copy()
         if iterable is not None:
             self.update(iterable)
 

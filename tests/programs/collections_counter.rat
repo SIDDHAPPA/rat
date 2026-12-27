@@ -15,3 +15,7 @@ words = "the cat the dog".split()
 for w, n in Counter(words).most_common(1):
     print(w, n)
 print(Counter(len(w) for w in words))
+original = Counter("aab")
+copied = original.copy()
+copied.update("b")
+print(original, copied, list(original.elements()), original.total())
