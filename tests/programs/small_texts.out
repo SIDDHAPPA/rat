@@ -1,0 +1,11 @@
+True False False 3 abc
+['first', 'first', 'other', 'odd', 'odd', 'odd', 'odd', 'odd', 'odd']
+{'a': 2, 'ñ': 1, 'b': 2, '\x00': 2} xyxyxyxy|xyxyxy
+010100 0-10-10-0
+0.10. a{"}ñ{"}b
+', x, ' ''
+ac/ad/bd
+1, 2, 1 no 'zz'
+3 4 5 6 7 7
+{'longword1': -4, 'longword2': 2, 'longword': 13, 'longword\x00': 4, '\x00': 5, '\x00\x00': 6, '': 7}
+['xx', 'xxx', 'xxxx', 'xxxxx', 'xxxxxxx', 'xxxxxxxx'] 306 6

@@ -345,7 +345,7 @@ fn rat_init() {
 /// inside the other. The system only sets aside the memory that is used.
 fn rat_on_big_stack(run: fn()) {
     const SIZE: usize = if cfg!(target_pointer_width = "64") { 1 << 30 } else { 64 << 20 };
-    match std::thread::Builder::new().stack_size(SIZE).spawn(run) {
+    match std::thread::Builder::new().stack_size(SIZE).spawn(move || rat_with_blocks(run)) {
         Ok(program) => {
             let _ = program.join();
         }
@@ -502,7 +502,7 @@ fn rat_spawn_thread<R: Send + 'static>(
         .spawn(move || {
             let _running = running;
             rat_stack_init();
-            match f() {
+            rat_with_blocks(|| match f() {
                 Ok(v) => Ok(v),
                 Err(p) => {
                     let exc = rat_exc_from_payload(p);
@@ -516,7 +516,7 @@ fn rat_spawn_thread<R: Send + 'static>(
                     }
                     Err(std::boxed::Box::new(exc) as RatPayload)
                 }
-            }
+            })
         });
     match started {
         Ok(jh) => RatTask::from_thread(RatThread {
@@ -806,11 +806,16 @@ fn rat_hash_mix(a: u64, b: u64) -> u64 {
 
 impl std::hash::Hasher for RatHasher {
     fn write(&mut self, bytes: &[u8]) {
-        for chunk in bytes.chunks(8) {
-            let mut word = [0u8; 8];
-            word[..chunk.len()].copy_from_slice(chunk);
-            self.write_u64(u64::from_le_bytes(word));
+        let mut chunks = bytes.chunks_exact(8);
+        for chunk in &mut chunks {
+            self.write_u64(u64::from_le_bytes(chunk.try_into().unwrap()));
         }
+        let mut last = 0;
+        for &b in chunks.remainder() {
+            last = last << 8 | b as u64;
+        }
+        // The length tells apart texts that differ only in zero bytes at the end.
+        self.write_u64(last);
         self.write_u64(bytes.len() as u64);
     }
 
@@ -1895,6 +1900,8 @@ struct RatStrInfo {
 }
 
 const RAT_STR_SLOTS: usize = 64;
+/// Counting a shorter string is faster than looking it up.
+const RAT_STR_MIN: usize = 64;
 
 /// The two slots where the string at `ptr` can be.
 #[inline(always)]
@@ -1933,25 +1940,257 @@ impl RatAlloc {
     }
 }
 
-// SAFETY: every call is passed on to the system allocator unchanged.
+/// Small blocks come in sizes of 16, 32, ... bytes, and are cut from larger chunks.
+const RAT_SMALL: usize = 128;
+const RAT_KINDS: usize = RAT_SMALL / 16;
+const RAT_CHUNK: usize = 1 << 16;
+/// A thread with more free blocks of one size than this gives them to the others.
+const RAT_MAX_FREE: usize = 4096;
+
+/// A free block. All of them have room for this.
+struct RatFree {
+    next: *mut RatFree,
+    /// In `RAT_SHARED_BLOCKS`, the first block of the next list.
+    next_list: *mut RatFree,
+}
+
+/// The free blocks of one size that this thread can use.
+#[derive(Clone, Copy)]
+struct RatBlockList {
+    first: *mut RatFree,
+    len: usize,
+}
+
+struct RatBlocks {
+    /// Only threads that call `rat_with_blocks` have blocks of their own, because those are given
+    /// back when they end.
+    is_on: std::cell::Cell<bool>,
+    lists: [std::cell::Cell<RatBlockList>; RAT_KINDS],
+}
+
+std::thread_local! {
+    static RAT_BLOCKS: RatBlocks = const {
+        RatBlocks {
+            is_on: std::cell::Cell::new(false),
+            lists: [const {
+                std::cell::Cell::new(RatBlockList { first: std::ptr::null_mut(), len: 0 })
+            }; RAT_KINDS],
+        }
+    };
+}
+
+/// Lists of free blocks that any thread can take, for each size.
+struct RatSharedBlocks {
+    is_locked: std::sync::atomic::AtomicBool,
+    first: std::cell::UnsafeCell<*mut RatFree>,
+}
+
+// SAFETY: `first` is only used in `with`, by one thread at a time.
+unsafe impl Sync for RatSharedBlocks {}
+
+static RAT_SHARED_BLOCKS: [RatSharedBlocks; RAT_KINDS] = [const {
+    RatSharedBlocks {
+        is_locked: std::sync::atomic::AtomicBool::new(false),
+        first: std::cell::UnsafeCell::new(std::ptr::null_mut()),
+    }
+}; RAT_KINDS];
+
+impl RatSharedBlocks {
+    /// A `Mutex` could ask for memory itself. `f` only changes a few pointers.
+    fn with<R>(&self, f: impl FnOnce(&mut *mut RatFree) -> R) -> R {
+        use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
+        let mut tries = 0u32;
+        while self.is_locked.compare_exchange_weak(false, true, Acquire, Relaxed).is_err() {
+            tries += 1;
+            if tries % 64 == 0 { std::thread::yield_now() } else { std::hint::spin_loop() }
+        }
+        // SAFETY: this thread has the lock.
+        let out = f(unsafe { &mut *self.first.get() });
+        self.is_locked.store(false, Release);
+        out
+    }
+
+    /// Adds the list that starts at `list`, which nothing else uses.
+    unsafe fn give(&self, list: *mut RatFree) {
+        self.with(|first| {
+            (*list).next_list = *first;
+            *first = list;
+        });
+    }
+
+    /// Takes a list, or null if there is none.
+    unsafe fn take(&self) -> *mut RatFree {
+        self.with(|first| {
+            let list = *first;
+            if !list.is_null() {
+                *first = (*list).next_list;
+            }
+            list
+        })
+    }
+}
+
+/// Free blocks of a size: from other threads, or a new chunk. Null if there is no memory left.
+#[cold]
+#[inline(never)]
+unsafe fn rat_more_blocks(kind: usize) -> *mut RatFree {
+    let list = RAT_SHARED_BLOCKS[kind].take();
+    if !list.is_null() {
+        return list;
+    }
+    let size = (kind + 1) * 16;
+    let layout = std::alloc::Layout::from_size_align_unchecked(RAT_CHUNK, 16);
+    let chunk = std::alloc::GlobalAlloc::alloc(&std::alloc::System, layout);
+    if chunk.is_null() {
+        return std::ptr::null_mut();
+    }
+    let mut next = std::ptr::null_mut();
+    for i in (0..RAT_CHUNK / size).rev() {
+        let block = chunk.add(i * size) as *mut RatFree;
+        (*block).next = next;
+        next = block;
+    }
+    next
+}
+
+#[inline(always)]
+unsafe fn rat_take_block(kind: usize) -> *mut u8 {
+    RAT_BLOCKS.with(|b| {
+        let list = b.lists[kind].get();
+        if list.first.is_null() {
+            return rat_take_new_block(b, kind);
+        }
+        let first = (*list.first).next;
+        b.lists[kind].set(RatBlockList { first, len: list.len.saturating_sub(1) });
+        list.first as *mut u8
+    })
+}
+
+/// When this thread has no free block of the size.
+#[cold]
+#[inline(never)]
+unsafe fn rat_take_new_block(b: &RatBlocks, kind: usize) -> *mut u8 {
+    let block = rat_more_blocks(kind);
+    if block.is_null() {
+        return std::ptr::null_mut();
+    }
+    let rest = (*block).next;
+    if b.is_on.get() {
+        b.lists[kind].set(RatBlockList { first: rest, len: 0 });
+    } else if !rest.is_null() {
+        RAT_SHARED_BLOCKS[kind].give(rest);
+    }
+    block as *mut u8
+}
+
+#[inline(always)]
+unsafe fn rat_give_block(ptr: *mut u8, kind: usize) {
+    let block = ptr as *mut RatFree;
+    RAT_BLOCKS.with(|b| {
+        let list = b.lists[kind].get();
+        if !b.is_on.get() || list.len >= RAT_MAX_FREE {
+            return rat_share_block(b, block, kind);
+        }
+        (*block).next = list.first;
+        b.lists[kind].set(RatBlockList { first: block, len: list.len + 1 });
+    })
+}
+
+/// When this thread has many free blocks of the size, or keeps none.
+#[cold]
+#[inline(never)]
+unsafe fn rat_share_block(b: &RatBlocks, block: *mut RatFree, kind: usize) {
+    (*block).next = std::ptr::null_mut();
+    if !b.is_on.get() {
+        return RAT_SHARED_BLOCKS[kind].give(block);
+    }
+    // The blocks so far are for the others, and this one starts a new list.
+    let list = b.lists[kind].replace(RatBlockList { first: block, len: 1 });
+    if !list.first.is_null() {
+        RAT_SHARED_BLOCKS[kind].give(list.first);
+    }
+}
+
+/// Runs `f` with free blocks of its own for this thread, which is faster.
+fn rat_with_blocks<R>(f: impl FnOnce() -> R) -> R {
+    struct GiveBack;
+    impl Drop for GiveBack {
+        fn drop(&mut self) {
+            RAT_BLOCKS.with(|b| {
+                b.is_on.set(false);
+                for (list, shared) in b.lists.iter().zip(&RAT_SHARED_BLOCKS) {
+                    let first = list.replace(RatBlockList { first: std::ptr::null_mut(), len: 0 }).first;
+                    if !first.is_null() {
+                        // SAFETY: the list was only used by this thread.
+                        unsafe { shared.give(first) };
+                    }
+                }
+            });
+        }
+    }
+    RAT_BLOCKS.with(|b| b.is_on.set(true));
+    let _give_back = GiveBack;
+    f()
+}
+
+/// Which kind of small block fits, if any. Depends only on the layout, so that a block is given
+/// back to where it came from.
+#[inline(always)]
+fn rat_block_kind(size: usize, align: usize) -> Option<usize> {
+    (size <= RAT_SMALL && align <= 16 && size > 0).then(|| (size - 1) / 16)
+}
+
+// SAFETY: small blocks are at least as large as asked for and start at multiples of 16, and each
+// is in one list or in use. Everything else is passed on to the system allocator.
 unsafe impl std::alloc::GlobalAlloc for RatAlloc {
     #[inline]
     unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
-        std::alloc::GlobalAlloc::alloc(&std::alloc::System, layout)
+        match rat_block_kind(layout.size(), layout.align()) {
+            Some(kind) => rat_take_block(kind),
+            None => std::alloc::GlobalAlloc::alloc(&std::alloc::System, layout),
+        }
     }
     #[inline]
     unsafe fn alloc_zeroed(&self, layout: std::alloc::Layout) -> *mut u8 {
-        std::alloc::GlobalAlloc::alloc_zeroed(&std::alloc::System, layout)
+        let Some(kind) = rat_block_kind(layout.size(), layout.align()) else {
+            return std::alloc::GlobalAlloc::alloc_zeroed(&std::alloc::System, layout);
+        };
+        let ptr = rat_take_block(kind);
+        if !ptr.is_null() {
+            std::ptr::write_bytes(ptr, 0, layout.size());
+        }
+        ptr
     }
     #[inline]
     unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
-        Self::forget(ptr);
-        std::alloc::GlobalAlloc::dealloc(&std::alloc::System, ptr, layout)
+        // Shorter strings aren't remembered.
+        if layout.size() >= RAT_STR_MIN {
+            Self::forget(ptr);
+        }
+        match rat_block_kind(layout.size(), layout.align()) {
+            Some(kind) => rat_give_block(ptr, kind),
+            None => std::alloc::GlobalAlloc::dealloc(&std::alloc::System, ptr, layout),
+        }
     }
     #[inline]
     unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, size: usize) -> *mut u8 {
-        Self::forget(ptr);
-        std::alloc::GlobalAlloc::realloc(&std::alloc::System, ptr, layout, size)
+        let (old, new) = (rat_block_kind(layout.size(), layout.align()), rat_block_kind(size, layout.align()));
+        if old.is_none() && new.is_none() {
+            Self::forget(ptr);
+            return std::alloc::GlobalAlloc::realloc(&std::alloc::System, ptr, layout, size);
+        }
+        if old == new {
+            if layout.size() >= RAT_STR_MIN {
+                Self::forget(ptr);
+            }
+            return ptr;
+        }
+        let to = self.alloc(std::alloc::Layout::from_size_align_unchecked(size, layout.align()));
+        if !to.is_null() {
+            std::ptr::copy_nonoverlapping(ptr, to, layout.size().min(size));
+            self.dealloc(ptr, layout);
+        }
+        to
     }
 }
 
@@ -1965,8 +2204,7 @@ fn rat_str_info(s: &str) -> RatStrInfo {
         let chars = if s.is_ascii() { len } else { s.chars().count() };
         RatStrInfo { ptr, len, chars, at_char: 0, at_byte: 0 }
     };
-    // Counting a short string is faster than looking it up.
-    if len < 64 {
+    if len < RAT_STR_MIN {
         return count();
     }
     RAT_STR_INFO.with(|slots| {

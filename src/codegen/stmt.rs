@@ -901,8 +901,20 @@ impl<'a> Codegen<'a> {
         let is_local = matches!(&target.kind, ExprKind::Name(n) if !is_global(n));
         let old = (!in_place && !is_local && !self.is_repeatable(value))
             .then(|| self.fresh_tmp());
+        // Another variable's text can be added without copying it first.
+        let is_text = op == AugOp::Add && tgt_ty == Type::Str && val_ty == Type::Str;
+        let adds_ref = is_text
+            && match &value.kind {
+                ExprKind::Str(_) => true,
+                ExprKind::Name(n) => {
+                    !is_global(n) && matches!(&target.kind, ExprKind::Name(t) if t != n && !is_global(t))
+                }
+                _ => false,
+            };
         let rhs = if is_list && !matches!(val_ty, Type::List(_)) {
             format!("{}.collect::<Vec<_>>()", self.emit_items(value, ctx))
+        } else if adds_ref {
+            self.emit_ref(value, ctx)
         } else {
             self.emit_value_coerced(value, Some(&tgt_ty), ctx)
         };

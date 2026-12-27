@@ -75,12 +75,29 @@ Compiled programs are kept in your own cache folder (`~/.cache/rat` on Linux, `~
 
 ## Benchmark
 
-Recursive `fib(35)` (`examples/fib.rat`), measured on this machine with `/usr/bin/time -p` (warmed binary vs Python 3.14.8):
+Ten algorithms, each written once and run as Rat and as Python. Both print exactly the same output. The programs are in [`benchmarks/`](benchmarks/).
 
-| Runtime | Result | Real Time | User Time |
+| Program | Python | Rat | Rat is faster by |
 |---|---:|---:|---:|
-| **Rat** (`rustc -O -C overflow-checks=on`) | `9227465` | `0.02s` | `0.02s` |
-| **Python 3.14.8** | `9227465` | `0.50s` | `0.49s` |
+| N-Queens (backtracking) | 97 ms | 9.9 ms | **9.8x** |
+| Dijkstra (shortest paths, heap) | 867 ms | 100.3 ms | **8.6x** |
+| Matrix power and determinant | 808 ms | 53.1 ms | **15.2x** |
+| Sudoku solver | 164 ms | 3.5 ms | **46.6x** |
+| Edit distance (dynamic programming) | 1170 ms | 88.3 ms | **13.3x** |
+| AVL tree (balanced search tree) | 598 ms | 36.4 ms | **16.5x** |
+| N-body (planet simulation) | 823 ms | 13.9 ms | **59.0x** |
+| Expression parser | 776 ms | 163.0 ms | **4.8x** |
+| Huffman coding (compression) | 794 ms | 231.4 ms | **3.4x** |
+| LRU cache (dict and linked list) | 594 ms | 55.5 ms | **10.7x** |
+
+Best of 5 runs of the whole program on an Apple M5 with Python 3.14.8, starting it included. Rat's compile time isn't: it takes about half a second to a second, the first time you run a program or after you change it. So a short program that runs only once can finish sooner in Python.
+
+To measure on your own computer (`--show` also prints the outputs):
+
+```bash
+cargo build --release
+python3 benchmarks/compare.py
+```
 
 ## Language Tour
 

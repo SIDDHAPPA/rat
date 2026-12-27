@@ -165,7 +165,11 @@ impl<'a> Codegen<'a> {
                     .get(&value.id)
                     .cloned()
                     .unwrap_or(Type::Unknown);
-                let idx = self.emit_expr_val(index, ctx);
+                let is_text_key = self.text_key(value, index);
+                let idx = match is_text_key {
+                    true => self.emit_ref(index, ctx),
+                    false => self.emit_expr_val(index, ctx),
+                };
                 if is_place_expr(value) && !self.is_repeatable(index) && !matches!(vt, Type::Tuple(_)) {
                     return self.emit_item_after(expr, value, index, idx, ctx);
                 }
@@ -179,7 +183,10 @@ impl<'a> Codegen<'a> {
                     }
                     Type::Dict(_, _) => {
                         let base = self.emit_ref(value, ctx);
-                        let args = format!("{}, &({})", base, idx);
+                        let args = match is_text_key {
+                            true => format!("{}, {}", base, idx),
+                            false => format!("{}, &({})", base, idx),
+                        };
                         format!("(*{})", self.emit_checked(expr.id, "rat_dict_ref", &args))
                     }
                     Type::Str => {
@@ -201,6 +208,14 @@ impl<'a> Codegen<'a> {
             }
             _ => self.emit_expr_val(expr, ctx),
         }
+    }
+
+    /// Is `index` a text that exists already, so that looking for it in the dict `value` needs
+    /// no copy?
+    fn text_key(&self, value: &Expr, index: &Expr) -> bool {
+        matches!(self.node_type(value), Type::Dict(k, _) if *k == Type::Str)
+            && matches!(index.kind, ExprKind::Name(_) | ExprKind::Str(_))
+            && self.node_type(index) == Type::Str
     }
 
     /// `value[index]`, where working out `index` runs code that can change `value`.
@@ -389,7 +404,11 @@ impl<'a> Codegen<'a> {
                     let base = self.emit_mut_ref(value, ctx);
                     return format!("&mut (*({})).{}", base, tuple_position(i, ts.len()));
                 }
-                let idx = self.emit_expr_val(index, ctx);
+                let is_text_key = self.text_key(value, index);
+                let idx = match is_text_key {
+                    true => self.emit_ref(index, ctx),
+                    false => self.emit_expr_val(index, ctx),
+                };
                 let base_mut = self.emit_mut_ref(value, ctx);
                 // `xs[len(xs) - 1]`: finish reading `xs` before borrowing it mutably.
                 let is_simple = index.children().is_empty();
@@ -401,7 +420,10 @@ impl<'a> Codegen<'a> {
                 };
                 let place = match vt {
                     Type::Dict(_, _) => {
-                        let args = format!("{}, &({})", base_mut, idx);
+                        let args = match is_text_key {
+                            true => format!("{}, {}", base_mut, idx),
+                            false => format!("{}, &({})", base_mut, idx),
+                        };
                         self.emit_checked(expr.id, "rat_dict_mut", &args)
                     }
                     _ => {
@@ -1326,6 +1348,39 @@ impl<'a> Codegen<'a> {
         }
     }
 
+    /// `", ".join([... for ...])`: adds each text to the result, without a list of them.
+    fn emit_join_loop(&mut self, sep: &Expr, items: &Expr, ctx: &FnCtx) -> Option<String> {
+        let ExprKind::Str(sep) = &sep.kind else { return None };
+        let (ExprKind::ListComp { elt, target, iter, cond } | ExprKind::Generator { elt, target, iter, cond }) =
+            &items.kind
+        else {
+            return None;
+        };
+        let mut text = elt;
+        while let ExprKind::Generator { elt, .. } = &text.kind {
+            text = elt;
+        }
+        if self.node_type(text) != Type::Str {
+            return None;
+        }
+        let (out, is_first) = (self.fresh_tmp(), self.fresh_tmp());
+        let looping = self.emit_comp_loop(elt, target, iter, cond.as_deref(), ctx, &mut |cg, elt| {
+            let item = cg.emit_ref(elt, ctx);
+            if sep.is_empty() {
+                return format!("{}.push_str({});", out, item);
+            }
+            format!(
+                "{{ let __rat_s: &String = {}; if !std::mem::take(&mut {}) {{ {}.push_str({:?}); }} {}.push_str(__rat_s); }}",
+                item, is_first, out, sep, out
+            )
+        });
+        let first = match sep.is_empty() {
+            true => String::new(),
+            false => format!("let mut {} = true; ", is_first),
+        };
+        Some(format!("{{ let mut {} = String::new(); {}{} {} }}", out, first, looping, out))
+    }
+
     /// The loop of a comprehension; `body` emits what happens for each item that is kept.
     fn emit_comp_loop(
         &mut self,
@@ -1792,6 +1847,11 @@ impl<'a> Codegen<'a> {
             CmpOp::IsNot => return format!("({}).is_some()", self.operand_ref(a, ctx)),
             CmpOp::In | CmpOp::NotIn => {
                 let neg = if op == CmpOp::NotIn { "!" } else { "" };
+                if let (Type::Str, Some(texts)) = (&a.ty, fixed_texts(b)) {
+                    let texts: Vec<String> = texts.iter().map(|t| format!("{:?}", t)).collect();
+                    let l = self.operand_ref(a, ctx);
+                    return format!("({}matches!(({}).as_str(), {}))", neg, l, texts.join(" | "));
+                }
                 if let Type::Tuple(ts) = &b.ty {
                     // `x in (1, 2)`: compare with each item.
                     let (ta, tb) = (self.fresh_tmp(), self.fresh_tmp());
@@ -3524,8 +3584,11 @@ impl<'a> Codegen<'a> {
                     }
                 }
                 "join" => {
-                    let sep = self.emit_ref(recv, ctx);
                     let v = &args[0].value;
+                    if let Some(joined) = self.emit_join_loop(recv, v, ctx) {
+                        return joined;
+                    }
+                    let sep = self.emit_ref(recv, ctx);
                     let list = match self.node_type(v) {
                         Type::List(_) => self.emit_ref(v, ctx),
                         _ => format!("{}.collect::<Vec<String>>()", self.emit_items(v, ctx)),
@@ -4577,6 +4640,17 @@ fn only_uses(e: &Expr, place: &Expr, root: &str) -> bool {
     is_same_place(e, place)
         || !matches!(&e.kind, ExprKind::Name(n) if n == root)
             && e.children().into_iter().all(|c| only_uses(c, place, root))
+}
+
+/// The texts in `("a", "b")` or `["a", "b"]`.
+fn fixed_texts<'a>(o: &'a Operand) -> Option<Vec<&'a str>> {
+    let OperandSource::Expr(e) = &o.source else { return None };
+    let (ExprKind::Tuple(items) | ExprKind::List(items)) = &e.kind else { return None };
+    let texts = items.iter().map(|e| match &e.kind {
+        ExprKind::Str(s) => Some(s.as_str()),
+        _ => None,
+    });
+    texts.collect::<Option<Vec<_>>>().filter(|t| !t.is_empty())
 }
 
 fn is_place_expr(expr: &Expr) -> bool {
