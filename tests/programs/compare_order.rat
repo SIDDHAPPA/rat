@@ -1,0 +1,774 @@
+# The left side of a comparison is read before the right side runs.
+class B:
+    n: int = 1
+    s: str = "a"
+    t: tuple[int, int] = (1, 1)
+    o: int | None = None
+    u: int | str = 1
+    xs: list[int] = [1]
+    ys: list[str] = ["a"]
+    f: float = 1.0
+    def ln(self) -> list[int]:
+        self.n = 2
+        self.f = 2.0
+        self.xs.append(2)
+        return [2]
+    def re(self) -> list[int]:
+        self.xs = [1, 2]
+        return [1, 2]
+    def ls(self) -> list[str]:
+        self.s = "b"
+        return ["b"]
+    def lt(self) -> list[tuple[int, int]]:
+        self.t = (2, 2)
+        return [(2, 2)]
+    def lo(self) -> list[int | None]:
+        self.o = 2
+        return [2]
+    def lx(self) -> list[list[int]]:
+        self.xs.append(2)
+        return [[1, 2]]
+    def dn(self) -> dict[int, int]:
+        self.n = 2
+        return {2: 1}
+    def ds(self) -> dict[str, int]:
+        self.s = "b"
+        return {"b": 1}
+    def sn(self) -> set[int]:
+        self.n = 2
+        return {2}
+    def st(self) -> str:
+        self.s = "b"
+        return "b"
+    def tu(self) -> tuple[int, int]:
+        self.n = 2
+        return (2, 3)
+    def lu(self) -> list[int | str]:
+        self.u = 2
+        self.n = 2
+        return [2]
+    def no(self) -> int | None:
+        self.o = 2
+        return 2
+    def x2(self) -> list[int]:
+        self.xs.append(2)
+        return [1, 2]
+    def same(self, x: bool) -> bool:
+        return x and self.n == 1
+    def quiet(self, x: str) -> list[str]:
+        return [x + self.s]
+class Node:
+    v: int
+    next: Node | None = None
+    xs: list[int] = []
+    name: str = "n"
+class Hold:
+    n: Node
+    def swap(self, x: Node) -> list[Node]:
+        self.n = x
+        return [x]
+    def vals(self) -> list[int]:
+        self.n.v = 7
+        return [7]
+    def names(self) -> list[str]:
+        self.n.name = "m"
+        return ["m"]
+    def lxs(self) -> list[list[int]]:
+        self.n.xs.append(3)
+        return [[3]]
+    def cut(self) -> Node | None:
+        old = self.n.next
+        self.n.next = None
+        return old
+gl = [1]
+gr = [1]
+gd = {"a": 1}
+gb = B()
+def cgd() -> dict[str, int]:
+    gd["b"] = 2
+    return {"a": 1, "b": 2}
+def cgl() -> list[list[int]]:
+    gl.append(2)
+    return [[1, 2]]
+def cgr() -> list[list[int]]:
+    global gr
+    gr = [1, 2]
+    return [[1, 2]]
+def cgb() -> list[list[int]]:
+    gb.xs.append(2)
+    return [[1, 2]]
+def cgbs() -> list[str]:
+    gb.s = "b"
+    return ["b"]
+def nr() -> list[bool]:
+    zs = [1]
+    def zz() -> list[list[int]]:
+        nonlocal zs
+        zs = [1, 2]
+        return [[1, 2]]
+    r1 = zs in zz()
+    zs = [1]
+    return [r1, zs == zz()[0]]
+def nl() -> list[bool]:
+    k = 1
+    def up() -> list[int]:
+        nonlocal k
+        k = 2
+        return [2]
+    return [k in up(), k == up()[0]]
+def nls() -> list[bool]:
+    k = "a"
+    zs = [1]
+    def up() -> list[str]:
+        nonlocal k
+        k = "b"
+        zs.append(2)
+        return ["b"]
+    def zz() -> list[list[int]]:
+        zs.append(2)
+        return [[1, 2, 2]]
+    r1 = k in up()
+    return [r1, zs in zz(), k == up()[0]]
+g = 1
+gs = "a"
+def cg() -> list[int]:
+    global g
+    g = 2
+    return [2]
+def cgs() -> list[str]:
+    global gs
+    gs = "b"
+    return ["b"]
+def arg(xs: list[int]) -> list[list[int]]:
+    xs.append(9)
+    return [[1, 9]]
+v = [1]
+b = B()
+h = Hold(Node(1, Node(4)))
+lam: Callable[[], list[str]] = lambda: b.ls()
+print(b.n in b.ln(), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(b.n not in b.ln(), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(b.s in b.ls(), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(b.t in b.lt(), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(b.o in b.lo(), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(b.xs in b.lx(), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(b.n in b.dn(), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(b.s in b.ds(), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(b.n in b.sn(), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(b.s in b.st(), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(b.n in b.tu(), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(b.u in b.lu(), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(b.n in b.lu(), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(b.s == b.st(), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(b.s != b.st(), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(b.s < b.st(), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(b.xs == b.x2(), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(b.o == b.no(), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(b.n + 0 in b.ln(), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(b.xs[0] in b.ln(), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(b.ys[0] in b.ls(), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(1 in b.ln(), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(b.n in [b.ln()[0], 5], b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(b.n in b.ln() + [7], b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(b.n in (b.ln()[0], 5), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(0 < b.n in b.ln(), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(b.f in [float(b.ln()[0])], b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(b.n in [x for x in b.ln()], b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(b.s + "" in b.ls(), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(b.s in b.st() + "z", b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(b.t == b.lt()[0], b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(len(b.xs) in b.ln(), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(g in cg(), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(gs in cgs(), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(gs == cgs()[0], b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(v in arg(v), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(v == arg(v)[0], b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print([1] in b.lx(), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(b.xs in [b.x2()], b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print((b.n, b.s) in [(b.ln()[0], b.st())], b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(-b.n in [-b.ln()[0]], b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(b.n in b.xs, b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(b.s in "xa", b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(b.o != b.no(), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(b.u == b.no(), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(b.u == b.lu()[0], b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(b.n == b.ln()[0], b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(b.f < b.ln()[0], b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(b.xs != b.x2(), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(b.xs in b.lx() + [[5]], b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(h.n in h.swap(Node(2)), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(h.n not in h.swap(Node(2)), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(h.n is h.swap(Node(3))[0], b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(h.n.v in h.vals(), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(h.n.xs in h.lxs(), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(h.n.xs == h.lxs()[0], b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(h.n.name in h.names(), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(h.n.name in h.names()[0], b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(h.n.next in h.swap(Node(4)), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(h.n.next is h.cut(), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(nl(), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(nls(), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(b.t[0] in b.ln(), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(b.xs[-1] in b.ln(), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(b.n in b.ln() and b.n in b.ln(), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(not b.n in b.ln(), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(1 if b.n in b.ln() else 0, b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print([b.n in b.ln() for _ in range(2)], b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(b.ls()[0] in b.ls(), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(b.n < 5 in b.ln(), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(b.s in lam(), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(b.s == lam()[0], b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(gl in cgl(), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(gl == cgl()[0], b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(gr in cgr(), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(gr == cgr()[0], b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(gb.xs == cgb()[0], b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(gb.xs in cgb(), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(gb.s in cgbs(), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(nr(), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(b.xs == b.re(), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(b.xs in [b.re()], b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(gl != cgl()[0], b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(gd == cgd(), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(b.same(b.s in b.ls()), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+print(b.s in b.quiet(b.s), b.n, b.s, b.xs, v, h.n.v)
+b = B()
+h = Hold(Node(1, Node(4)))
+v = [1]
+
+
+def local() -> None:
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(b.n in b.ln(), b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(b.n not in b.ln(), b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(b.s in b.ls(), b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(b.t in b.lt(), b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(b.o in b.lo(), b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(b.xs in b.lx(), b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(b.n in b.dn(), b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(b.s in b.ds(), b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(b.n in b.sn(), b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(b.s in b.st(), b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(b.n in b.tu(), b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(b.u in b.lu(), b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(b.n in b.lu(), b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(b.s == b.st(), b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(b.s != b.st(), b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(b.s < b.st(), b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(b.xs == b.x2(), b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(b.o == b.no(), b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(b.n + 0 in b.ln(), b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(b.xs[0] in b.ln(), b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(b.ys[0] in b.ls(), b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(1 in b.ln(), b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(b.n in [b.ln()[0], 5], b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(b.n in b.ln() + [7], b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(b.n in (b.ln()[0], 5), b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(0 < b.n in b.ln(), b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(b.f in [float(b.ln()[0])], b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(b.n in [x for x in b.ln()], b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(b.s + "" in b.ls(), b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(b.s in b.st() + "z", b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(b.t == b.lt()[0], b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(len(b.xs) in b.ln(), b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(v in arg(v), b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(v == arg(v)[0], b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print([1] in b.lx(), b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(b.xs in [b.x2()], b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print((b.n, b.s) in [(b.ln()[0], b.st())], b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(-b.n in [-b.ln()[0]], b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(b.n in b.xs, b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(b.s in "xa", b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(b.o != b.no(), b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(b.u == b.no(), b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(b.u == b.lu()[0], b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(b.n == b.ln()[0], b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(b.f < b.ln()[0], b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(b.xs != b.x2(), b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(b.xs in b.lx() + [[5]], b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(h.n in h.swap(Node(2)), b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(h.n not in h.swap(Node(2)), b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(h.n is h.swap(Node(3))[0], b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(h.n.v in h.vals(), b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(h.n.xs in h.lxs(), b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(h.n.xs == h.lxs()[0], b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(h.n.name in h.names(), b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(h.n.name in h.names()[0], b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(h.n.next in h.swap(Node(4)), b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(h.n.next is h.cut(), b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(b.t[0] in b.ln(), b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(b.xs[-1] in b.ln(), b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(b.n in b.ln() and b.n in b.ln(), b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(not b.n in b.ln(), b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(1 if b.n in b.ln() else 0, b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print([b.n in b.ln() for _ in range(2)], b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(b.ls()[0] in b.ls(), b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(b.n < 5 in b.ln(), b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(b.xs == b.re(), b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(b.xs in [b.re()], b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(b.same(b.s in b.ls()), b.n, b.s, b.xs, v, h.n.v)
+    b = B()
+    h = Hold(Node(1, Node(4)))
+    v = [1]
+    print(b.s in b.quiet(b.s), b.n, b.s, b.xs, v, h.n.v)
+
+
+local()

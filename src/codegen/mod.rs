@@ -70,6 +70,8 @@ pub struct Codegen<'a> {
     pub replaced_fields: HashSet<String>,
     /// The same, for what each function can do.
     pub replaced_in_calls: HashMap<String, HashSet<String>>,
+    /// Global and captured variables that functions give new values.
+    pub set_by_functions: HashSet<String>,
     /// What may change in shared objects while the references that are made now are in use.
     pub during: Writes,
     /// Working out a constant doesn't change which line the program is at.
@@ -203,6 +205,7 @@ pub fn generate_with_mode(
         self_reads: HashMap::new(),
         replaced_fields: crate::check::changes::replaced_fields(program),
         replaced_in_calls: crate::check::changes::replaced_in_calls(program, typed),
+        set_by_functions: crate::check::changes::set_by_functions(program),
         during: Writes::default(),
         in_constant: false,
         boxed_classes: find_boxed_classes(typed),

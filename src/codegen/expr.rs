@@ -1,6 +1,7 @@
 use crate::format_spec::FormatSpec;
 use crate::ast::*;
 use crate::check::builtins::is_mutating_builtin_method;
+use crate::check::calls::changed_places;
 use crate::check::shared::Writes;
 use crate::check::text_methods::{text_method, Arg};
 use crate::check::{AttrKind, CallKind, FormatPart, ParamMode};
@@ -1624,12 +1625,58 @@ impl<'a> Codegen<'a> {
         let mut parts = Vec::new();
         let mut prev_expr = left;
         for (op, rhs) in ops {
-            let l = self.operand(prev_expr);
-            let r = self.operand(rhs);
-            parts.push(self.emit_compare_pair(*op, &l, &r, ctx));
+            parts.push(self.emit_compare_in_order(*op, prev_expr, rhs, ctx));
             prev_expr = rhs;
         }
         format!("({})", parts.join(" && "))
+    }
+
+    /// `left op right`, where `left` is read before `right` can change it.
+    fn emit_compare_in_order(&mut self, op: CmpOp, left: &Expr, right: &Expr, ctx: &FnCtx) -> String {
+        let (l, r) = (self.operand(left), self.operand(right));
+        if !self.can_change_value(left, right) {
+            return self.emit_compare_pair(op, &l, &r, ctx);
+        }
+        let both = [left, right].map(|e| CallArg { name: None, value: e.clone(), span: e.span });
+        // Functions can change global and captured variables that they aren't given.
+        let is_same_global = root_name(left).is_some_and(|n| is_global(n) && !self.set_by_functions.contains(n))
+            && self.node_type(left).is_mutable_value()
+            && !self.is_shared_object(left)
+            && self.typed.shared_part(left).is_none()
+            && self.keeps_object(left, &both[1..]);
+        if !is_same_global && !self.is_changed_later(&both, 0) {
+            let (first, l) = self.operand_in_temp(left, ctx);
+            return format!("({{ {}{} }})", first, self.emit_compare_pair(op, &l, &r, ctx));
+        }
+        // `xs == f(xs)` compares the list as it is after the call.
+        let object = self.object_first(left, &[right], ctx);
+        let (second, r) = self.operand_in_temp(right, ctx);
+        let test = self.emit_compare_pair(op, &l, &r, ctx);
+        let first = object.map(|(id, tmp, v)| {
+            self.ready_args.remove(&id);
+            format!("let {} = {}; ", tmp, v)
+        });
+        format!("({{ {}{}{} }})", first.unwrap_or_default(), second, test)
+    }
+
+    /// Can running `later` change what `e` reads?
+    fn can_change_value(&self, e: &Expr, later: &Expr) -> bool {
+        if self.is_repeatable(later) {
+            return false;
+        }
+        let mut changed = Vec::new();
+        later.walk(&mut |x| changed.extend(changed_places(x, self.typed).into_iter().map(|p| self.typed.place_root(p))));
+        let mut found = false;
+        e.walk(&mut |x| {
+            found |= match &x.kind {
+                ExprKind::Name(n) => {
+                    is_global(n) || changed.iter().any(|root| root.is_none_or(|root| root == n))
+                }
+                ExprKind::Attr { .. } => self.typed.shared_part(x).is_some(),
+                _ => false,
+            }
+        });
+        found
     }
 
     fn operand<'e>(&self, e: &'e Expr) -> Operand<'e> {
@@ -1917,8 +1964,12 @@ impl<'a> Codegen<'a> {
             let (l, r) = (self.operand_ref(a, ctx), self.operand_ref(b, ctx));
             format!("(({}) {} ({}))", l, sym, r)
         } else {
-            let (l, r) = (self.operand_val(a, ctx), self.operand_val(b, ctx));
-            format!("(({}) {} ({}))", l, sym, r)
+            // Comparing a variable doesn't take its value.
+            let mut value = |o: &Operand| match &o.source {
+                OperandSource::Temp(t) => t.clone(),
+                OperandSource::Expr(e) => self.emit_expr_val(e, ctx),
+            };
+            format!("(({}) {} ({}))", value(a), sym, value(b))
         }
     }
 
