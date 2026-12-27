@@ -1,0 +1,30 @@
+name: Windows
+
+# Tries out Windows support. Will become part of ci.yml.
+on:
+  push:
+    branches: [windows-support]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Build
+        run: cargo build --release
+      - name: Test
+        run: cargo test --release --no-fail-fast
+      - name: Examples in the guide
+        if: always()
+        run: python docs/check_examples.py
