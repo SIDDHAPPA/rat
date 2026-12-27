@@ -1,0 +1,176 @@
+# 15. Differences from Python
+
+Rat looks like Python, and most simple programs give the same output in both. It is still its own language. Where Rat can't do the same as Python, it aims to show an error instead of giving another result.
+
+## At a glance
+
+| | Python | Rat |
+|---|---|---|
+| Types | checked while running | checked before running |
+| A variable | can change its type | keeps one type |
+| Parameters | types optional | types needed |
+| `int` | any size | 64 bits, `OverflowError` beyond |
+| `b = a` for a list | second name for one list | a copy; an error where it matters |
+| `set` | no fixed order | sorted |
+| `map`, `filter` | lazy | give a list |
+| `2 ** -1` | `0.5` | `ValueError`; write `2.0 ** -1` |
+| Base classes | several | one |
+| Runs as | interpreted | native program |
+| Python packages | yes | no |
+
+## Two names for one object
+
+This is the most important difference. In Python, `b = a` gives a list a second name, and a change through one name shows up through the other. Rat has no garbage collector, so `b` is a copy. Where that would change what your program does, it doesn't compile:
+
+```python
+def main():
+    a = [1, 2]
+    b = a
+    b.append(3)
+    print(a)
+```
+
+```text
+error: this changes `b`, but not `a`, which has its own copy
+  --> example.rat:4:5
+   |
+ 4 |     b.append(3)
+   |     ^^^^^^^^^^^
+   = help: in Python they are one object: change it through one name only, or put the changed value back. If you want a copy, write `copy.deepcopy(...)`
+```
+
+Say what you mean instead:
+
+```python
+def main():
+    a = [1, 2]
+    b = a.copy()
+    b.append(3)
+    print(a, b)
+```
+
+```text
+[1, 2] [1, 2, 3]
+```
+
+These work as in Python, because Rat can follow them:
+
+```python
+class Person:
+    name: str
+    age: int
+
+
+def birthday(p: Person) -> None:
+    p.age += 1
+
+
+def main():
+    people = [Person("Ann", 30), Person("Bob", 40)]
+    birthday(people[0])
+    first = people[0]
+    first.age += 1
+    for p in people:
+        p.age += 100
+    print([p.age for p in people])
+```
+
+```text
+[132, 140]
+```
+
+### Lists that an object stores
+
+An object that stores a list has its own copy. If the list is then changed in one place and read in the other, that is an error too:
+
+```python
+class Team:
+    def __init__(self, members: list[str]) -> None:
+        self.members = members
+
+    def add(self, name: str) -> None:
+        self.members.append(name)
+
+
+def main():
+    names = ["Ann"]
+    team = Team(names)
+    team.add("Bob")
+    print(names)
+```
+
+```text
+error: this changes `team.members`, but not `names`, which has its own copy
+  --> example.rat:12:5
+    |
+ 12 |     team.add("Bob")
+    |     ^^^^^^^^^^^^^^^
+    = help: in Python they are one object: change it through one name only, or put the changed value back. If you want a copy, write `copy.deepcopy(...)`
+```
+
+Store a copy with `self.members = members[:]`, or use only `team.members` afterwards.
+
+### Nodes are shared
+
+Objects of a class that can contain objects of the same class, such as `next: Node | None` or `children: list[Node]`, are shared as in Python. Linked lists, trees and graphs work the usual way, with `prev` and `parent` links and with `is`:
+
+```python
+class Node:
+    value: int
+    next: Node | None = None
+
+
+head = Node(1)
+tail = head
+for v in [2, 3]:
+    tail.next = Node(v)
+    tail = tail.next
+
+cur: Node | None = head
+while cur is not None:
+    print(cur.value, end=" ")
+    cur = cur.next
+print()
+```
+
+```text
+1 2 3 
+```
+
+The memory of nodes that point at each other in a circle is only freed when the program ends. Nodes are not shared if their class has subclasses, a base class or a protocol, is frozen, is given to an `extern` function, or if the program uses `async`, `spawn` or `Mutex`. The rule about two names applies to those.
+
+## Variables
+
+- A variable must be set on every path before it is read.
+- Two functions, classes, methods, fields or parameters can't have the same name.
+- A variable that starts as `None` gets its type from the next value.
+
+## Functions
+
+- A `lambda` copies the variables that it uses from its function when it is created.
+- Default values can only use constants.
+- One variable can't be given to two parameters that both change it.
+- All values of `**options` have one type, and `f(**d)` needs a function with a `**` parameter.
+- A list given as `*xs` to ordinary parameters must have exactly as many values as there are parameters left. This is checked when the program runs.
+- Generators get copies of their arguments. If a loop leaves a generator early, the `finally` blocks in the generator don't run.
+
+## Classes
+
+- Set a class variable through its class: `C.count = 1`.
+- `obj.items.append(1)` works for a property `items` that only does `return self._items`. A property that does more gives a copy, so changing that is an error.
+- `isinstance` tells Rat the type of a variable. For `pets[0]` or a field, store it in a variable first.
+- `is` works for `None`, enum members, `bool`s and nodes. Use `==` for everything else.
+
+## Not supported yet
+
+- Python packages, `bytes`
+- several base classes, classes inside classes
+- default values in a `lambda`
+- `x = yield`, and `yield` in an `async def`
+- generic protocols, `async` methods in protocols, inheritance with generic classes
+- `text.format(x)` where `text` is a variable
+- `a, b = zip(*rows)`; `for col in zip(*rows)` works
+
+Limits of single modules are listed in the [standard library](14-standard-library.md).
+
+Next: [Language reference](16-reference.md)

@@ -99,6 +99,10 @@ cargo build --release
 python3 benchmarks/compare.py
 ```
 
+## Documentation
+
+The [language guide](docs/README.md) explains all of Rat, from the first program to threads and Rust crates, with examples that you can run. It also has a [standard library](docs/14-standard-library.md) page, a [reference](docs/16-reference.md), and the [differences from Python](docs/15-differences-from-python.md).
+
 ## Language Tour
 
 - **Types:** `int` (`i64`), `float` (`f64`), `bool`, `str`, `None`, `T | None` / `Optional[T]`, `int | str` / `Union[int, str]`, `list[T]`, `dict[K, V]` (keeps insertion order), `hashdict[K, V]` (another name for `dict`), `set[T]`, `tuple[A, B, ...]`, `Callable[[A], R]`, `File`, `Task[T]`, `Mutex[T]`, classes, protocols (`List`/`Dict`/`Tuple` aliases accepted), and type aliases (`Grid = list[list[int]]`, `UserId = NewType("UserId", int)`, `type Row = list[int]`).
