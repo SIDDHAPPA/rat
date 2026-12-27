@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- A [VS Code extension](https://github.com/SIDDHAPPA/rat/tree/main/editors/vscode), with colours, live errors, completion, formatting and a run button.
+- `rat lsp` completes names on lines that aren't finished, and the members of imported modules.
+- `rat lsp` shows imported functions by their own names.
+
 ## 1.0.0
 
 The first release of Rat, a compiled language with Python's syntax. Rat checks the types of your program before it runs, then turns it into a native program through Rust.

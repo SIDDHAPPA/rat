@@ -2,3 +2,4 @@
 *.rs.bin
 .rat-cache
 .DS_Store
+*.vsix

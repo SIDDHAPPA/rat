@@ -95,6 +95,10 @@ rat help
 
 Compiled programs are kept in your own cache folder (`~/.cache/rat` on Linux, `~/Library/Caches/rat` on macOS, `%LOCALAPPDATA%\rat` on Windows), so running a program again starts at once. Programs that weren't run for 30 days are removed. Set `RAT_CACHE_DIR` to use another folder.
 
+## VS Code
+
+The extension in [editors/vscode](editors/vscode) adds colours, live errors, completion, formatting and a run button for `.rat` files. The guide tells you [how to install it](docs/13-tools-and-rust.md#editors).
+
 ## Benchmark
 
 Ten algorithms, each written once and run as Rat and as Python. Both print exactly the same output. The programs are in [`benchmarks/`](benchmarks/).

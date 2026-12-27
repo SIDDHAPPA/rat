@@ -1,0 +1,61 @@
+{
+  "name": "rat-language",
+  "displayName": "Rat",
+  "description": "Colours, live errors, completion and formatting for the Rat programming language",
+  "version": "1.0.0",
+  "publisher": "siddhappa",
+  "license": "MIT",
+  "repository": { "type": "git", "url": "https://github.com/SIDDHAPPA/rat.git", "directory": "editors/vscode" },
+  "homepage": "https://siddhappa.github.io/rat/",
+  "bugs": { "url": "https://github.com/SIDDHAPPA/rat/issues" },
+  "engines": { "vscode": "^1.75.0" },
+  "categories": ["Programming Languages", "Formatters"],
+  "keywords": ["rat", "rust", "python"],
+  "main": "./extension.js",
+  "activationEvents": ["onLanguage:rat"],
+  "extensionKind": ["workspace"],
+  "capabilities": { "untrustedWorkspaces": { "supported": true }, "virtualWorkspaces": false },
+  "contributes": {
+    "languages": [
+      {
+        "id": "rat",
+        "aliases": ["Rat", "rat"],
+        "extensions": [".rat"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "rat",
+        "scopeName": "source.rat",
+        "path": "./syntaxes/rat.tmLanguage.json",
+        "embeddedLanguages": { "meta.embedded.expression.rat": "rat" }
+      }
+    ],
+    "configuration": {
+      "title": "Rat",
+      "properties": {
+        "rat.path": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "Where the `rat` program is. Leave this empty to look in `PATH` and then in `~/.cargo/bin`."
+        }
+      }
+    },
+    "configurationDefaults": {
+      "[rat]": { "editor.tabSize": 4, "editor.insertSpaces": true, "editor.detectIndentation": false }
+    },
+    "taskDefinitions": [{ "type": "rat" }],
+    "commands": [
+      { "command": "rat.run", "title": "Run File", "category": "Rat", "icon": "$(play)" },
+      { "command": "rat.restart", "title": "Restart Language Server", "category": "Rat" }
+    ],
+    "menus": {
+      "editor/title/run": [
+        { "command": "rat.run", "when": "resourceLangId == rat && resourceScheme == file", "group": "navigation" }
+      ],
+      "commandPalette": [{ "command": "rat.run", "when": "editorLangId == rat" }]
+    }
+  }
+}

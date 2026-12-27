@@ -46,7 +46,16 @@ The exit status isn't 0 if a test failed, so it works in scripts and CI.
 
 ## Editors
 
-`rat lsp` speaks the Language Server Protocol over standard input and output. Set it as the server for `.rat` files in any editor that supports this. It gives errors while you type, types on hover, go to definition (also in other files), a list of symbols, completion, and hints for inferred types.
+For **VS Code** there is an extension with colours, errors while you type, completion, formatting and a run button. It isn't in the Marketplace yet, so make it from the source. You need Python for that:
+
+```bash
+git clone https://github.com/SIDDHAPPA/rat.git
+python3 rat/editors/vscode/package.py
+```
+
+Then choose **Extensions: Install from VSIX...** in the Command Palette, and open the file `rat/editors/vscode/rat-language-1.0.0.vsix`.
+
+**Other editors:** `rat lsp` speaks the Language Server Protocol over standard input and output. Set it as the server for `.rat` files in any editor that supports this. It gives errors while you type, types on hover, go to definition (also in other files), a list of symbols, completion, and hints for inferred types.
 
 ## Using Rust functions
 
