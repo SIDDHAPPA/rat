@@ -5,7 +5,7 @@ edition = "2021"
 description = "Rat: a compiled language with Python-like syntax and Rust speed and safety"
 license = "MIT"
 repository = "https://github.com/SIDDHAPPA/rat"
-homepage = "https://siddhappa.github.io/rat/"
+homepage = "https://ratlang.github.io/"
 
 [[bin]]
 name = "rat"

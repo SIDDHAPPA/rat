@@ -11,7 +11,7 @@ const FILES = [
   { language: "rat", scheme: "untitled" },
 ];
 const TYPING_PAUSE_MS = 200;
-const INSTALL_PAGE = "https://siddhappa.github.io/rat/01-getting-started.html";
+const INSTALL_PAGE = "https://ratlang.github.io/01-getting-started.html";
 
 let client = null;
 let diagnostics;

@@ -11,7 +11,7 @@ Support for [Rat](https://github.com/SIDDHAPPA/rat), a compiled language with Py
 
 ## Before you start
 
-The extension uses the `rat` program, so [install Rat](https://siddhappa.github.io/rat/01-getting-started.html) first. Without it, you only get colours.
+The extension uses the `rat` program, so [install Rat](https://ratlang.github.io/01-getting-started.html) first. Without it, you only get colours.
 
 If `rat` isn't in your `PATH` or in `~/.cargo/bin`, set `rat.path` in the settings.
 

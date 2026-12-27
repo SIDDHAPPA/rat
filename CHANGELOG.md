@@ -2,11 +2,11 @@
 
 ## 1.0.1
 
-- A VS Code extension, with colours, live errors, completion, formatting and a run button. Download `rat-vscode.vsix` below, and see [how to install it](https://siddhappa.github.io/rat/13-tools-and-rust.html#editors).
+- A VS Code extension, with colours, live errors, completion, formatting and a run button. Download `rat-vscode.vsix` below, and see [how to install it](https://ratlang.github.io/13-tools-and-rust.html#editors).
 - `rat lsp` completes names on lines that aren't finished, and the members of imported modules.
 - `rat lsp` shows imported functions by their own names.
 
-To install or update Rat, see the [install steps](https://siddhappa.github.io/rat/01-getting-started.html).
+To install or update Rat, see the [install steps](https://ratlang.github.io/01-getting-started.html).
 
 ## 1.0.0
 
@@ -22,11 +22,11 @@ The first release of Rat, a compiled language with Python's syntax. Rat checks t
 
 ### Install
 
-Rat needs [Rust](https://rustup.rs). Then see the [install steps](https://siddhappa.github.io/rat/01-getting-started.html). There are programs for Macs with Apple silicon (`macos-arm64`), and for Linux on Intel or AMD (`linux-x64`) and ARM (`linux-arm64`). On a Mac with an Intel processor, build Rat yourself.
+Rat needs [Rust](https://rustup.rs). Then see the [install steps](https://ratlang.github.io/01-getting-started.html). There are programs for Macs with Apple silicon (`macos-arm64`), and for Linux on Intel or AMD (`linux-x64`) and ARM (`linux-arm64`). On a Mac with an Intel processor, build Rat yourself.
 
 ### Good to know
 
-- Rat is its own language, and not every Python program runs in it. See the [differences from Python](https://siddhappa.github.io/rat/15-differences-from-python.html).
+- Rat is its own language, and not every Python program runs in it. See the [differences from Python](https://ratlang.github.io/15-differences-from-python.html).
 - Python packages, such as `numpy`, don't work in Rat.
 - There is no ready-made program for Windows, and Rat isn't tested there.
 
