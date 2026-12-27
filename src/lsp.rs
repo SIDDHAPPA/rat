@@ -503,6 +503,7 @@ struct DocState {
 }
 
 fn analyze_doc(src: &str, path: &str) -> DocState {
+    let src = &*crate::lexer::plain_lines(src);
     match modules::load_project(src, path) {
         Ok((mut program, map)) => {
             let raw_program = program.clone();

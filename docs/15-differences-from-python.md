@@ -15,6 +15,7 @@ Rat looks like Python, and most simple programs give the same output in both. It
 | `map`, `filter` | lazy | give a list |
 | `2 ** -1` | `0.5` | `ValueError`; write `2.0 ** -1` |
 | Base classes | several | one |
+| Line ends in files on Windows | writes `\r\n` | writes `\n`, as on every system |
 | Runs as | interpreted | native program |
 | Python packages | yes | no |
 

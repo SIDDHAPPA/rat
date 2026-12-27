@@ -39,7 +39,7 @@ def check(page: str, update: bool) -> tuple[int, list[str]]:
             shown = want
             if os.sep == "\\" and want is not None:
                 # The pages show paths as on a Mac or Linux.
-                shown, done.stdout = want.replace("\\", "/"), done.stdout.replace("\\", "/")
+                shown, done.stdout = (re.sub(r"\\+", "/", text) for text in (want, done.stdout))
             where = f"{os.path.relpath(page, HERE)}:{text.count(chr(10), 0, m.start()) + 1}"
             if want is None:
                 if done.returncode != 0:

@@ -200,6 +200,23 @@ fn a_byte_order_mark_is_ignored() {
     assert_eq!(stdout.trim(), "ok");
 }
 
+#[test]
+fn files_with_windows_line_ends() {
+    let dir = TempDir::new("crlf");
+    dir.write("other.rat", "text = \"\"\"x\r\ny\"\"\"\r\n");
+    let text = "import other\r\nt = \"\"\"\\\r\na\r\nb\"\"\"  # three\r\nprint(len(t), len(other.text), repr(t))\r\n";
+    let file = dir.write("a.rat", text);
+    let (ok, stdout, stderr) = rat(&["run", file.to_str().unwrap()]);
+    assert!(ok, "{}", stderr);
+    assert_eq!(stdout, "3 3 'a\\nb'\n");
+
+    // Formatting keeps them.
+    assert!(rat(&["fmt", "--check", file.to_str().unwrap()]).0);
+    fs::write(&file, "x=1\r\nprint( x )\r\n").unwrap();
+    assert!(rat(&["fmt", file.to_str().unwrap()]).0);
+    assert_eq!(fs::read_to_string(&file).unwrap(), "x = 1\r\nprint(x)\r\n");
+}
+
 #[cfg(unix)]
 #[test]
 fn folder_links_that_loop_are_visited_once() {

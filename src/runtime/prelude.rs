@@ -355,7 +355,7 @@ fn rat_on_big_stack(run: fn()) {
 
 // Usable stack per thread. The rest of the thread's stack is headroom for the runtime.
 const RAT_THREAD_STACK: usize = 8 * 1024 * 1024;
-const RAT_STACK_BUDGET: usize = if cfg!(windows) { 700 * 1024 } else { 7 * 1024 * 1024 };
+const RAT_STACK_BUDGET: usize = 7 * 1024 * 1024;
 
 /// Lowest usable stack address of the main thread, checked first because reading the
 /// thread-local limit is slow.

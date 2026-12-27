@@ -1172,6 +1172,14 @@ impl<'a> Lexer<'a> {
     }
 }
 
+/// The text with `\n` at the end of each line. Windows editors write `\r\n`.
+pub fn plain_lines(src: &str) -> std::borrow::Cow<'_, str> {
+    if src.contains('\r') {
+        return src.replace("\r\n", "\n").replace('\r', "\n").into();
+    }
+    src.into()
+}
+
 pub fn lex(src: &str) -> Result<Vec<Token>, Diagnostic> {
     // Some editors start a file with a byte order mark.
     match src.strip_prefix('\u{feff}') {

@@ -19,6 +19,7 @@ jobs:
         include:
           - { name: programs, run: cargo test --release --test run_programs }
           - { name: other suites, run: cargo test --release --no-fail-fast --bins --lib --test cache_dir --test check_errors --test lsp_test --test rat_test_cmd --test runtime_errors --test simultaneous_runs }
+          - { name: extension, run: "choco install vscode -y --no-progress; $env:CODE = \"C:\\Program Files\\Microsoft VS Code\\bin\\code.cmd\"; python editors/vscode/test/run.py" }
           - { name: examples, run: python docs/check_examples.py }
     name: ${{ matrix.name }}
     runs-on: windows-latest

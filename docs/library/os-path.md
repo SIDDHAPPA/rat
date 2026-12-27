@@ -82,11 +82,11 @@ Replaces `~` at the start with your home folder.
 ```python
 import os
 
-print(os.path.normpath("a/./b/../c"), os.path.relpath("a/b", "a/c"), os.path.isabs("/tmp"), os.path.exists("nothing"))
+print(os.path.normpath("a/./b/../c"), os.path.relpath("a/b", "a/c"), os.path.isabs("a/b"), os.path.exists("nothing"))
 print(os.path.join("a", "/b"), os.path.split("a/b.txt"))
 ```
 
 ```text
-a/c ../b True False
+a/c ../b False False
 /b ('a', 'b.txt')
 ```

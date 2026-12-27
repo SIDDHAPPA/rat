@@ -3,7 +3,7 @@ use crate::library_calls::Known;
 use crate::check::builtins::{MATH_CONSTANTS, MATH_FUNCTIONS, OS_FUNCTIONS, SYS_FUNCTIONS};
 use crate::constants;
 use crate::diagnostics::{Diagnostic, SourceMap};
-use crate::lexer::{lex, set_file};
+use crate::lexer::{lex, plain_lines, set_file};
 use crate::{members, names};
 use crate::parser::parse_with;
 use std::collections::{HashMap, HashSet};
@@ -15,6 +15,7 @@ pub fn load_project(
     main_path: &str,
 ) -> Result<(Program, SourceMap), (Vec<Diagnostic>, SourceMap)> {
     let mut map = SourceMap::default();
+    let main_src = &*plain_lines(main_src);
     let main_file = map.add(main_path, main_src);
     let base_dir = Path::new(main_path)
         .parent()
@@ -570,7 +571,7 @@ fn load_module(
         path = PathBuf::from(format!("<{}>", module));
     }
     let src = match bundled.map_or_else(|| fs::read_to_string(&path), |src| Ok(src.to_string())) {
-        Ok(s) => s,
+        Ok(s) => plain_lines(&s).into_owned(),
         Err(_) => {
             diags.push(Diagnostic::new(
                 format!(
