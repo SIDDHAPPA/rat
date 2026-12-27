@@ -1,10 +1,12 @@
 # Changelog
 
-## Unreleased
+## 1.0.1
 
-- A [VS Code extension](https://github.com/SIDDHAPPA/rat/tree/main/editors/vscode), with colours, live errors, completion, formatting and a run button.
+- A VS Code extension, with colours, live errors, completion, formatting and a run button. Download `rat-vscode.vsix` below, and see [how to install it](https://siddhappa.github.io/rat/13-tools-and-rust.html#editors).
 - `rat lsp` completes names on lines that aren't finished, and the members of imported modules.
 - `rat lsp` shows imported functions by their own names.
+
+To install or update Rat, see the [install steps](https://siddhappa.github.io/rat/01-getting-started.html).
 
 ## 1.0.0
 
