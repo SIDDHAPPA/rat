@@ -1,0 +1,28 @@
+class Item:
+    key: int
+    parts: list[int]
+def spoil(i: Item) -> int:
+    i.parts.append(i.key)
+    return i.key
+class B:
+    items: list[Item]
+    def go(self) -> None:
+        self.items.sort(key=lambda i: spoil(i))
+class C:
+    items: list[Item]
+    def __init__(self, a: list[Item]) -> None:
+        self.items = a[:]
+        self.items.sort(key=lambda i: spoil(i))
+def f(items: list[Item]) -> None:
+    items.sort(key=lambda i: spoil(i))
+xs = [Item(2, []), Item(1, [])]
+xs.sort(key=lambda i: spoil(i))
+print(xs)
+f(xs)
+print(xs)
+xs.sort(key=spoil)
+print(xs)
+b = B([Item(2, []), Item(1, [])])
+b.go()
+print(b.items)
+print(C([Item(2, []), Item(1, [])]).items)

@@ -1,0 +1,16 @@
+class K:
+    def __init__(self, xs: list[int]) -> None:
+        self.xs = xs
+
+    def add(self) -> None:
+        self.xs.append(1)
+
+    def add_two(self) -> None:
+        self.add()
+        self.add()
+
+
+xs = [0]
+k = K(xs)
+k.add_two()
+print(k.xs, xs)

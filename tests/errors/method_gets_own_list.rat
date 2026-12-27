@@ -1,0 +1,12 @@
+class Log:
+    lines: list[int] = []
+
+    def note(self, xs: list[int]) -> None:
+        xs.append(1)
+        xs.append(len(self.lines))
+
+
+log = Log()
+log.note([])
+log.note(log.lines[:])
+log.note(log.lines)

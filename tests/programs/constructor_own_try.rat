@@ -186,7 +186,7 @@ class Child(Base):
         finally:
             print("child")
         if self.head is not None:
-            self.head.val = 1
+            self.tag += str(self.head.val)
         self.size = 6 // (k - 2)
 
 

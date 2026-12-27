@@ -1,0 +1,2 @@
+this call may change `log.lines` while it also uses it as `xs`
+12:1

@@ -25,7 +25,7 @@ class Stack:
         xs.append(len(self.log))
 
     def run(self):
-        self.note(self.log)
+        self.note(self.log[:])
 
 
 def grow(xs: list[int]) -> list[int]:
@@ -35,7 +35,7 @@ def grow(xs: list[int]) -> list[int]:
 
 def grow_twice(xs: list[int]):
     # `xs` gets a new value, but the caller keeps the change that `grow` made.
-    xs = grow(xs)
+    xs = grow(xs)[:]
     xs.append(100)
 
 
@@ -100,7 +100,7 @@ s = Stack(None, 2, [])
 for v in [5, 1, 7]:
     s.push(v)
 s.run()
-s.note(s.log)
+s.note(s.log[:])
 print(s)
 
 nums = [1]

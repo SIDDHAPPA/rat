@@ -2591,24 +2591,18 @@ fn rat_sort_by_key_or<T: Clone, K: PartialOrd>(
     order: Option<&mut RatOrder>,
 ) -> Result<(), RatPayload> {
     let mut keys = Vec::with_capacity(xs.len());
-    if key.only_reads {
-        // It needs no copies of the items.
-        let mut items: Vec<(T,)> = std::mem::take(xs).into_iter().map(|x| (x,)).collect();
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            for x in &mut items {
-                keys.push(key.call_or(x)?);
-            }
-            Ok(())
-        }));
-        xs.extend(items.into_iter().map(|(x,)| x));
-        match result {
-            Ok(result) => result?,
-            Err(panic) => std::panic::resume_unwind(panic),
+    // `key` gets the items themselves, not copies: it may change them.
+    let mut items: Vec<(T,)> = std::mem::take(xs).into_iter().map(|x| (x,)).collect();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        for x in &mut items {
+            keys.push(key.call_or(x)?);
         }
-    } else {
-        for x in xs.iter() {
-            keys.push(key.call_or(&mut (x.clone(),))?);
-        }
+        Ok(())
+    }));
+    xs.extend(items.into_iter().map(|(x,)| x));
+    match result {
+        Ok(result) => result?,
+        Err(panic) => std::panic::resume_unwind(panic),
     }
     let moved = if rat_has_total_order(&keys, may_be_odd) {
         let mut keys: Vec<(K, usize)> = keys.into_iter().zip(0..).collect();

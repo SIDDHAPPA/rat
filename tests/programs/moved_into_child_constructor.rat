@@ -23,7 +23,7 @@ class Base:
         if i >= 0:
             self.next = next
         if self.next is not None:
-            self.next.size += 1
+            self.size = self.next.size + 1
 
 
 class Child(Base):
@@ -34,7 +34,6 @@ class Child(Base):
         self.n = 0
         if self.next is not None:
             self.n = self.next.size
-            self.next.size = 3
         if i % 4 == 3:
             raise ValueError("child")
 

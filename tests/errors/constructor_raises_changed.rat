@@ -1,0 +1,12 @@
+class K:
+    def __init__(self, xs: list[int]) -> None:
+        self.xs = xs
+        self.xs.append(1)
+        raise ValueError("bad")
+
+
+xs = [0]
+try:
+    k = K(xs)
+except ValueError as e:
+    print(e, xs)

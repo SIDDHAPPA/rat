@@ -1,0 +1,81 @@
+# Lists that are stored and then changed, where nobody can see the difference.
+class K:
+    def __init__(self, xs: list[int], bad: bool = False) -> None:
+        self.xs = xs
+        self.n = 0
+        self.xs.append(1)
+        if bad:
+            raise ValueError("bad")
+
+    def tick(self) -> int:
+        self.n += 1
+        return self.n
+
+    def reset(self) -> None:
+        self.xs = []
+        self.xs.append(7)
+
+    def add(self, x: int) -> None:
+        self.xs.append(x)
+
+
+class Changes:
+    def __init__(self, xs: list[int], bad: bool) -> None:
+        xs.append(1)
+        self.n = len(xs)
+        if bad:
+            raise ValueError("bad")
+        xs.append(2)
+
+
+print(K([1, 2]).xs)
+xs = [5]
+k = K(xs)
+k.add(6)
+print(k.xs, k.tick(), k.tick())
+ys = [1]
+k = K(ys[:])
+k.add(3)
+print(k.xs, ys)
+zs = [2]
+k.xs = zs
+k.reset()
+k.add(8)
+print(k.xs, zs)
+try:
+    k = K([3], True)
+except ValueError as e:
+    print(e, k.xs)
+for bad in [True, False]:
+    try:
+        print(Changes(zs, bad).n)
+    except ValueError as e:
+        print(e, zs)
+print(zs)
+xs = [9]
+k = K(xs)
+xs = k.xs
+print(xs)
+
+
+# A method that gets a part of its own object, and then replaces that part.
+class Queue:
+    items: list[int] = []
+    seen: int = 0
+
+    def refill(self, old: list[int]) -> None:
+        self.items = []
+        for x in old:
+            self.items.append(x * 2)
+        self.seen += len(old)
+
+    def total(self, xs: list[int]) -> int:
+        self.seen += 1
+        return sum(xs) + self.seen
+
+
+queue = Queue()
+queue.items.append(4)
+queue.refill(queue.items)
+queue.refill(queue.items)
+print(queue, queue.total(queue.items))

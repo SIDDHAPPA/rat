@@ -1,0 +1,16 @@
+class K:
+    def __init__(self, xs: list[int], bad: bool) -> None:
+        self.xs = xs
+        if bad:
+            self.xs.append(1)
+            raise ValueError("bad")
+
+
+def make(xs: list[int]) -> int:
+    try:
+        return len(K(xs, True).xs)
+    except ValueError:
+        return len(xs)
+
+
+print(make([0]))

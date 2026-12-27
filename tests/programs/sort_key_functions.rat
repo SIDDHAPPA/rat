@@ -1,4 +1,7 @@
 # Keys that are functions or variables, and constructors where nothing fails after sorting.
+import copy
+
+
 class Item:
     key: int
     name: str
@@ -25,7 +28,7 @@ def among(i: Item) -> int:
 
 
 def order(items: list[Item], key: Callable[[Item], int]) -> list[Item]:
-    out = sorted(items, key=key)
+    out = sorted(copy.deepcopy(items), key=key)
     items.sort(key=key, reverse=True)
     print([i.key for i in items])
     return out
@@ -70,8 +73,8 @@ class Nums:
     big: list[Item]
 
     def __init__(self, nums: list[int], big: list[Item], bad: int):
-        self.nums = nums
-        self.big = big
+        self.nums = nums[:]
+        self.big = big[:]
         self.nums.append(bad)
         self.n = 10 // bad
         self.nums.sort()
@@ -85,7 +88,7 @@ class Safe:
     last: int
 
     def __init__(self, nums: list[int], last: int):
-        self.nums = nums
+        self.nums = nums[:]
         self.nums.sort(reverse=True)
         self.nums.reverse()
         self.last = last
@@ -96,7 +99,7 @@ class Floats:
     n: int = 0
 
     def __init__(self, nums: list[float], bad: int):
-        self.nums = nums
+        self.nums = nums[:]
         self.nums.sort()
         self.n = 1 // bad
         self.nums.sort(reverse=True)

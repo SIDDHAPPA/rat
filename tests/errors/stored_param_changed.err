@@ -1,0 +1,2 @@
+this changes `xs`, but not `self.xs`, which has its own copy
+6:9

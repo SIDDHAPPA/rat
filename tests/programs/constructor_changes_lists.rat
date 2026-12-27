@@ -1,4 +1,6 @@
-# Lists, dicts and strings that a constructor changes are given back as they were.
+# Constructors that change their own copies of lists and dicts, and then fail.
+import copy
+
 class T:
     kids: list[str]
     names: dict[str, list[int]]
@@ -6,10 +8,10 @@ class T:
     grid: list[list[int]]
 
     def __init__(self, kids: list[str], names: dict[str, list[int]], s: str, grid: list[list[int]], k: int):
-        self.kids = kids
-        self.names = names
+        self.kids = kids[:]
+        self.names = copy.deepcopy(names)
         self.s = s
-        self.grid = grid
+        self.grid = copy.deepcopy(grid)
         if k >= 100:
             return
         for i in range(3):
@@ -37,7 +39,7 @@ class Rows:
     n: int
 
     def __init__(self, rows: list[int], k: int):
-        self.rows = rows
+        self.rows = rows.copy()
         self.n = len(rows)
         if k < 3:
             self.rows.append(9)

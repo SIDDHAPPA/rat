@@ -33,7 +33,7 @@ print(rows)
 rows.sort(key=lambda r: r.pop())
 print(rows)
 rows = [[3, 1], [2], [1, 5, 0]]
-print(sorted(rows, key=lambda r: r.pop()), rows)
+print(sorted([r[:] for r in rows], key=lambda r: r.pop()), rows)
 rows.sort(key=lambda r: [x * 2 for x in r if x > 1])
 print(rows)
 xs = items()

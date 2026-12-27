@@ -1,0 +1,13 @@
+class K:
+    xs: list[int] = []
+
+    def put(self, xs: list[int]) -> None:
+        self.xs = xs
+        xs.append(1)
+
+
+k = K()
+k.put([0])
+xs = [0]
+k.put(xs)
+print(k.xs, xs)

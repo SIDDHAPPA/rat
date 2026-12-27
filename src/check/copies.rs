@@ -5,7 +5,7 @@
 //! this looks for a change of one side of such a pair, followed by a use of the other.
 
 use super::calls::{bodies, changed_places};
-use super::{CallInfo, CallKind, Typed};
+use super::{CallInfo, CallKind, ParamMode, Typed};
 use crate::ast::*;
 use crate::constants::constant_read;
 use crate::diagnostics::{Diagnostic, Span};
@@ -16,6 +16,8 @@ use std::collections::{HashMap, HashSet};
 /// Longer places end in `Step::More`.
 const MAX_STEPS: usize = 4;
 const MAX_PAIRS: usize = 200;
+/// Marks what a parameter was at the start of the function, after it got another value.
+const AT_START: char = '@';
 const COPY_HELP: &str = "in Python they are one object: change it through one name only, or put the changed value back. \
                          If you want a copy, write `copy.deepcopy(...)`";
 
@@ -65,6 +67,16 @@ struct Summary {
     pairs: Vec<[Place; 2]>,
     /// Arguments that would be changed in Python.
     lost: Vec<(Place, Change)>,
+    /// The same, if the call ends with an exception.
+    lost_if_raised: Vec<(Place, Change)>,
+    /// Parts of arguments and global variables that are changed in place.
+    changes: Vec<Place>,
+    /// Parts of arguments that always have another value afterwards.
+    sets: Vec<Place>,
+    /// Parts of arguments that are used after something else that the caller can see was changed.
+    late: Vec<(Place, Place)>,
+    /// Can it end with an exception?
+    may_raise: bool,
 }
 
 impl Place {
@@ -119,14 +131,25 @@ impl Place {
         self.contains(other) || other.contains(self)
     }
 
+    /// Does a use of this place show a change of `changed`?
+    fn sees(&self, changed: &Place) -> bool {
+        match self.steps.split_last() {
+            // The number of items.
+            Some((Step::Field(f), list)) if f.is_empty() => self.root == changed.root && *list == changed.steps,
+            _ => self.contains(changed),
+        }
+    }
+
     fn show(&self) -> String {
         let mut out = match self.is_in_object() {
             true if self.base.is_empty() => self.root.trim_matches(['<', '>']).to_string(),
             true => self.base.clone(),
-            false => self.root.clone(),
+            false => self.root.trim_end_matches(AT_START).to_string(),
         };
         for s in &self.steps {
             match s {
+                // The number of items.
+                Step::Field(f) if f.is_empty() => break,
                 Step::Field(f) => out.push_str(&format!(".{}", f)),
                 Step::Item(Some(i)) => out.push_str(&format!("[{}]", i)),
                 Step::Item(None) => out.push_str("[...]"),
@@ -149,12 +172,17 @@ pub fn check_copies(program: &Program, typed: &Typed, diags: &mut Vec<Diagnostic
         current: Summary::default(),
         rebound: HashSet::new(),
         copied_fields: Vec::new(),
+        raised: Vec::new(),
+        is_init: false,
+        fresh: Vec::new(),
+        touched: Vec::new(),
+        sets: None,
     };
     for (key, f) in &fns {
         finder.reads.insert(key.clone(), super::calls::fields_used(f));
     }
     // A function can call others that come later.
-    for _ in 0..4 {
+    for _ in 0..20 {
         let mut changed = false;
         for (key, f) in &fns {
             let new = finder.function(f);
@@ -195,6 +223,16 @@ struct Finder<'a> {
     rebound: HashSet<String>,
     /// Parts of shared objects that were copied to the same part of another one.
     copied_fields: Vec<Place>,
+    /// Changed pairs at places where an exception leaves the block.
+    raised: Vec<Pair>,
+    /// Is this an `__init__`?
+    is_init: bool,
+    /// Parameters and parts of them that have another value than at the start.
+    fresh: Vec<Place>,
+    /// Whole parameters that were changed in place so far.
+    touched: Vec<Place>,
+    /// Those that have one at every end of the function so far.
+    sets: Option<Vec<Place>>,
 }
 
 /// Parts of a value that are the same as a place.
@@ -206,8 +244,22 @@ impl Finder<'_> {
         self.rebound.clear();
         self.current = Summary::default();
         self.params = f.params.iter().map(|p| p.name.clone()).collect();
+        self.raised.clear();
+        self.fresh.clear();
+        self.touched.clear();
+        self.sets = None;
+        self.is_init = f.name == "__init__";
         self.block(&f.body);
-        self.end();
+        if !leaves(&f.body) {
+            self.end();
+        }
+        let sets = self.sets.take().unwrap_or_default();
+        self.current.sets = sets.into_iter().filter(|p| !p.steps.is_empty()).collect();
+        for p in std::mem::take(&mut self.raised) {
+            if let Some(lost) = self.lost_for_caller(&p).filter(|l| !self.current.lost_if_raised.contains(l)) {
+                self.current.lost_if_raised.push(lost);
+            }
+        }
         std::mem::take(&mut self.current)
     }
 
@@ -221,38 +273,54 @@ impl Finder<'_> {
     }
 
     fn is_param(&self, name: &str) -> bool {
-        self.params.iter().any(|p| p == name) && !self.rebound.contains(name)
+        name.ends_with(AT_START) || self.params.iter().any(|p| p == name) && !self.rebound.contains(name)
     }
 
     /// The function ends here. Its caller can still use `self` and the arguments.
     fn end(&mut self) {
+        match &mut self.sets {
+            Some(sets) => sets.retain(|p| self.fresh.contains(p)),
+            None => self.sets = Some(self.fresh.clone()),
+        }
         for p in self.pairs.clone() {
-            if let Some(change) = &p.changed {
-                let (from, to) = (&p.sides[change.side], &p.sides[1 - change.side]);
-                let is_local = !self.is_param(&from.root) && !is_global(&from.root);
-                if is_local && (is_global(&to.root) || to.is_in_object()) {
-                    self.report(change);
-                } else if is_local && self.is_param(&to.root) {
-                    let lost = (to.clone(), change.clone());
-                    if !self.current.lost.contains(&lost) {
-                        self.current.lost.push(lost);
-                    }
-                }
+            if let Some(lost) = self.lost_for_caller(&p).filter(|l| !self.current.lost.contains(l)) {
+                self.current.lost.push(lost);
             }
             let both = p.sides.iter().all(|s| self.is_param(&s.root) || s.is_in_object());
-            if both && p.sides[0].root != p.sides[1].root && !self.current.pairs.contains(&p.sides) {
+            let is_part = |s: &Place| !s.steps.is_empty();
+            let is_new = p.sides[0].root != p.sides[1].root || p.sides.iter().all(is_part);
+            if both && is_new && !self.current.pairs.contains(&p.sides) {
                 self.current.pairs.push(p.sides);
             }
         }
     }
 
+    /// The part of an argument that doesn't have a change that it has in Python. Reports the
+    /// change if other code can see that without the argument.
+    fn lost_for_caller(&mut self, p: &Pair) -> Option<(Place, Change)> {
+        let change = p.changed.as_ref()?;
+        let (from, to) = (&p.sides[change.side], &p.sides[1 - change.side]);
+        let is_local = !self.is_param(&from.root) && !is_global(&from.root);
+        // Nobody has the new object under a name yet, but it is there to be used.
+        let is_new = self.is_init && to.root == "self";
+        if is_global(&to.root) || is_new || is_local && to.is_in_object() {
+            self.report(change);
+            return None;
+        }
+        (self.is_param(&to.root) || to.is_in_object()).then(|| (to.clone(), change.clone()))
+    }
+
     fn report(&mut self, change: &Change) {
         // Values that were read before an assignment have a hidden name.
         let name = |n: &str| match n.starts_with(crate::parser::CHAIN_NAME) {
+            _ if n.starts_with("the ") => n.to_string(),
             true => "the value read before it".to_string(),
             false => format!("`{}`", n),
         };
-        let (from, to) = (name(&change.from), name(&change.to));
+        let (from, to) = match change.from == change.to {
+            true => (name(&change.from), "what the caller gave".to_string()),
+            false => (name(&change.from), name(&change.to)),
+        };
         let msg = format!("this changes {}, but not {}, which has its own copy", from, to);
         if !self.found.iter().any(|o| o.span == change.span) {
             self.found.push(Diagnostic::new(msg, change.span).with_help(COPY_HELP));
@@ -261,6 +329,14 @@ impl Finder<'_> {
 
     /// The program uses `place`.
     fn read(&mut self, place: &Place, only: Option<&HashSet<String>>) {
+        self.read_late(place, only);
+        // Another name for an argument.
+        for p in self.pairs.clone() {
+            for side in (0..2).filter(|s| p.sides[*s].contains(place)) {
+                let rest = place.steps.get(p.sides[side].steps.len()..).unwrap_or_default();
+                self.read_late(&p.sides[1 - side].with(rest), only);
+            }
+        }
         let mut i = 0;
         while i < self.pairs.len() {
             let p = self.pairs[i].clone();
@@ -282,11 +358,66 @@ impl Finder<'_> {
         }
     }
 
+    /// Remembers uses of an argument that would see an earlier change of another one in Python, if
+    /// both are the same object.
+    fn read_late(&mut self, place: &Place, only: Option<&HashSet<String>>) {
+        let is_start = place.root.ends_with(AT_START);
+        if !is_start && !self.params.contains(&place.root) {
+            return;
+        }
+        let place = &Place { root: place.root.trim_end_matches(AT_START).to_string(), ..place.clone() };
+        let fields = only.map(|names| {
+            let mut names: Vec<&String> = names.iter().collect();
+            names.sort();
+            names.into_iter().map(|f| place.with(&[Step::Field(f.clone())])).collect()
+        });
+        for place in fields.unwrap_or_else(|| vec![place.clone()]) {
+            if !is_start && self.fresh.iter().any(|p| p.contains(&place)) {
+                continue;
+            }
+            for changed in self.current.changes.iter().chain(&self.touched).filter(|c| c.root != place.root) {
+                let late = (place.clone(), changed.clone());
+                if !self.current.late.contains(&late) && self.current.late.len() < MAX_PAIRS {
+                    self.current.late.push(late);
+                }
+            }
+        }
+    }
+
     /// `place` is changed in place.
     fn change(&mut self, place: &Place, span: Span) {
         if self.copied_fields.iter().any(|p| p.contains(place)) && !self.found.iter().any(|o| o.span == span) {
             let msg = format!("this changes `{}`, but another object got its own copy of that", place.show());
             self.found.push(Diagnostic::new(msg, span).with_help(COPY_HELP));
+        }
+        self.change_known(place, span);
+    }
+
+    /// The same, if the change itself was already looked at.
+    fn change_known(&mut self, place: &Place, span: Span) {
+        let is_whole = self.params.contains(&place.root) && place.steps.is_empty() && !self.fresh.contains(place);
+        if is_whole && place.root != "self" && !self.touched.contains(place) {
+            self.touched.push(place.clone());
+        }
+        // That a whole argument is changed is known where the call is: it can depend on the call.
+        let is_part = self.params.contains(&place.root) && !place.steps.is_empty();
+        let is_visible = is_part || place.is_in_object() || is_global(&place.root);
+        if is_visible && !self.fresh.iter().any(|p| p.contains(place)) {
+            let own = Place { base: String::new(), ..place.clone() };
+            if !self.current.changes.contains(&own) {
+                self.current.changes.push(own);
+            }
+        }
+        // Then neither side has both changes.
+        let is_other = |p: &&Pair| p.changed.as_ref().is_some_and(|c| p.sides[1 - c.side].contains(place) && !p.sides[c.side].contains(place));
+        let both: Vec<Pair> = self.pairs.iter().filter(is_other).cloned().collect();
+        for mut p in both {
+            let Some(old) = p.changed.take() else { continue };
+            let (from, to) = (p.sides[1 - old.side].show(), p.sides[old.side].show());
+            p.changed = Some(Change { side: 1 - old.side, span, from, to });
+            if !self.pairs.contains(&p) && self.pairs.len() < MAX_PAIRS {
+                self.pairs.push(p);
+            }
         }
         for p in &mut self.pairs {
             if p.changed.is_none() {
@@ -306,6 +437,15 @@ impl Finder<'_> {
         if place.steps.is_empty() && self.params.contains(&place.root) {
             self.rebound.insert(place.root.clone());
         }
+        if place.steps.is_empty() && self.params.contains(&place.root) && !self.fresh.contains(place) {
+            for side in self.pairs.iter_mut().flat_map(|p| &mut p.sides).filter(|s| s.root == place.root) {
+                side.root.push(AT_START);
+            }
+        }
+        let is_field = place.steps.iter().all(|s| matches!(s, Step::Field(_)));
+        if is_field && self.params.contains(&place.root) && !self.fresh.contains(place) {
+            self.fresh.push(place.clone());
+        }
         for p in &mut self.pairs {
             for side in p.sides.iter_mut().filter(|s| place.steps.is_empty() && mentions(&s.base, &place.root)) {
                 side.base.clear();
@@ -317,7 +457,7 @@ impl Finder<'_> {
             for side in 0..2 {
                 if place.contains(&p.sides[side]) && is_same(&p.sides[side]) {
                     // Its last value was changed, and the other side doesn't have that.
-                    if p.changed.as_ref().is_some_and(|c| c.side == side) && place.steps.is_empty() {
+                    if p.changed.as_ref().is_some_and(|c| c.side == side) {
                         p.sides[side].root.clear();
                     } else {
                         return false;
@@ -483,9 +623,27 @@ impl Finder<'_> {
         }
     }
 
+    /// The functions that a call may run, with what they do.
+    fn called(&self, kind: &CallKind) -> Vec<(String, Summary)> {
+        let mut keys: Vec<String> = kind.function_key().into_iter().collect();
+        let (classes, method) = match kind {
+            CallKind::ClassMethod { class_name, method } => (self.typed.class_descendants.get(class_name), method.as_str()),
+            CallKind::ProtocolMethod { protocol, method } => (self.typed.protocol_impls.get(protocol), method.as_str()),
+            _ => (None, ""),
+        };
+        keys.extend(classes.into_iter().flatten().map(|c| format!("{}::{}", c, method)));
+        keys.into_iter().filter_map(|k| self.summaries.get(&k).map(|s| (k.clone(), s.clone()))).collect()
+    }
+
     /// The places that a call gives as the parameter `name`.
     fn given(&self, info: &CallInfo, callee: &Expr, args: &[CallArg], name: &str) -> Vec<Place> {
-        if name.starts_with('<') {
+        self.given_to(&info.kind.function_key().unwrap_or_default(), info, callee, args, name)
+    }
+
+    /// The same, for the function `key`.
+    fn given_to(&self, key: &str, info: &CallInfo, callee: &Expr, args: &[CallArg], name: &str) -> Vec<Place> {
+        let name = name.trim_end_matches(AT_START);
+        if name.starts_with('<') || is_global(name) {
             return vec![Place::new(name, Vec::new())];
         }
         let value = if name == "self" {
@@ -494,7 +652,7 @@ impl Finder<'_> {
                 _ => None,
             }
         } else {
-            let sig = info.kind.function_key().and_then(|k| self.typed.func_sigs.get(&k));
+            let sig = self.typed.func_sigs.get(key);
             let i = sig.and_then(|s| s.params.iter().position(|p| p.name == name));
             i.and_then(|i| *info.arg_map.get(i)?).and_then(|i| args.get(i)).map(|a| &a.value)
         };
@@ -520,6 +678,37 @@ impl Finder<'_> {
     }
 
     fn expr(&mut self, e: &Expr) {
+        self.parts(e);
+        if self.can_raise(e) {
+            self.raise();
+        }
+    }
+
+    /// There may be an exception here. What handles it doesn't get what comes after this.
+    fn raise(&mut self) {
+        self.current.may_raise = true;
+        let changed = self.pairs.iter().filter(|p| p.changed.is_some());
+        let new: Vec<Pair> = changed.filter(|p| !self.raised.contains(p)).cloned().collect();
+        self.raised.extend(new);
+    }
+
+    /// Can `e` itself raise an exception, apart from its parts?
+    fn can_raise(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Index { .. } | ExprKind::Await(_) => true,
+            ExprKind::Binary { op, right, .. } => can_divide_by_zero(matches!(op, BinOp::Div | BinOp::FloorDiv | BinOp::Mod), right),
+            ExprKind::Call { .. } => match self.typed.call_info.get(&e.id).map(|i| &i.kind) {
+                Some(CallKind::Builtin(f)) => matches!(f.as_str(), "int" | "float" | "next" | "open" | "input" | "min" | "max"),
+                Some(CallKind::BuiltinMethod { method }) => matches!(method.as_str(), "pop" | "remove" | "index" | "popitem"),
+                Some(CallKind::CallableValue | CallKind::MathFn(_)) => true,
+                // For functions, `call` looks at what was changed before that.
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    fn parts(&mut self, e: &Expr) {
         if let Some(place) = self.place(e) {
             self.indexes_of(e);
             self.read(&place, None);
@@ -595,15 +784,34 @@ impl Finder<'_> {
             self.change(&place, e.span);
         }
         let Some(info) = info else { return };
-        let lost = info.kind.function_key().and_then(|k| self.summaries.get(&k)).map(|s| s.lost.clone());
-        for (place, change) in lost.unwrap_or_default() {
-            for given in self.given(&info, callee, args, &place.root) {
-                let sides = [Place::new("", Vec::new()), given.with(&place.steps)];
-                let pair = Pair { sides, changed: Some(Change { side: 0, ..change.clone() }) };
-                if !self.pairs.contains(&pair) && self.pairs.len() < MAX_PAIRS {
-                    self.pairs.push(pair);
+        self.check_key(e, &info.kind, args);
+        let called = self.called(&info.kind);
+        let may_raise = called.iter().any(|(_, s)| s.may_raise);
+        if may_raise {
+            self.raise();
+        }
+        for (key, summary) in &called {
+            self.check_late(key, summary, e, &info, callee, args);
+            for place in &summary.changes {
+                for given in self.given_to(key, &info, callee, args, &place.root) {
+                    self.change_known(&given.with(&place.steps), e.span);
                 }
             }
+        }
+        if may_raise {
+            self.raise();
+        }
+        if let Some(((key, first), rest)) = called.split_first() {
+            for place in first.sets.iter().filter(|p| rest.iter().all(|(_, s)| s.sets.contains(p))) {
+                // Only the place itself: other names still have the old value.
+                if let Some(given) = self.given_to(key, &info, callee, args, &place.root).first() {
+                    self.set(&given.with(&place.steps), e.span);
+                }
+            }
+        }
+        for (key, summary) in called {
+            self.add_lost(&key, summary.lost, false, &info, callee, args);
+            self.add_lost(&key, summary.lost_if_raised, true, &info, callee, args);
         }
         match (&info.kind, &callee.kind) {
             (CallKind::BuiltinMethod { method }, ExprKind::Attr { value, .. }) => {
@@ -652,11 +860,123 @@ impl Finder<'_> {
                         .collect();
                     // Only the place itself: the others are known to be the same as that one.
                     if let Some(p) = self.given(&info, callee, args, &a.root).first() {
-                        self.add(&p.with(&a.steps), &same);
+                        let target = p.with(&a.steps);
+                        // `self.f(self.xs)` stores a copy that misses what `f` changes in `self.xs`.
+                        let changes = summary.changes.iter().filter(|c| c.root != b.root && !c.is_in_object());
+                        let changes: Vec<Place> = changes
+                            .flat_map(|c| self.given(&info, callee, args, &c.root).into_iter().map(|g| g.with(&c.steps)))
+                            .collect();
+                        for (_, from) in same.iter().filter(|(_, p)| !target.overlaps(p) && changes.iter().any(|c| p.contains(c))) {
+                            let change = Change { side: 1, span: e.span, from: from.show(), to: target.show() };
+                            self.pairs.push(Pair { sides: [target.clone(), from.clone()], changed: Some(change) });
+                        }
+                        self.add(&target, &same);
                     }
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Reports `self.f(self.items)` if `f` changes `self.items` and then uses its parameter, which
+    /// is a copy, or the other way around.
+    fn check_late(&mut self, key: &str, summary: &Summary, e: &Expr, info: &CallInfo, callee: &Expr, args: &[CallArg]) {
+        for (used, changed) in &summary.late {
+            // Those have a check of their own.
+            if changed.is_in_object() || self.found.iter().any(|o| o.span == e.span) {
+                continue;
+            }
+            let places = |p: &Place| -> Vec<Place> {
+                let given = self.given_to(key, info, callee, args, &p.root);
+                given.iter().map(|g| g.with(&p.steps)).collect()
+            };
+            let (used_places, changed_places) = (places(used), places(changed));
+            // A new value for `self.xs` doesn't change the list that was there.
+            if let Some(place) = used_places.iter().find(|u| changed_places.iter().any(|c| u.sees(c))) {
+                let name = if used.steps.is_empty() { used } else { changed };
+                let msg = format!("this call may change `{}` while it also uses it as `{}`", place.show(), name.show());
+                let help = "give the function a copy such as `xs[:]`, or let it use only one of the two names";
+                self.found.push(Diagnostic::new(msg, e.span).with_help(help));
+                continue;
+            }
+            for (used, changed) in used_places.iter().zip(&changed_places) {
+                let is_own = |p: &Place| self.params.contains(&p.root) && !self.fresh.iter().any(|f| f.contains(p));
+                let late = (used.clone(), changed.clone());
+                let is_new = used.root != changed.root && !self.current.late.contains(&late);
+                if is_new && is_own(used) && is_own(changed) && self.current.late.len() < MAX_PAIRS {
+                    self.current.late.push(late);
+                }
+            }
+        }
+    }
+
+    /// `sorted(xs, key=f)` gives `f` copies of the items.
+    fn check_key(&mut self, e: &Expr, kind: &CallKind, args: &[CallArg]) {
+        let CallKind::Builtin(name) = kind else { return };
+        let (function, items) = match (name.as_str(), args) {
+            ("map" | "filter", [f, items, ..]) => (f, items),
+            ("sorted" | "min" | "max", [items, ..]) => {
+                let Some(key) = args.iter().find(|a| a.name.as_deref() == Some("key")) else { return };
+                (key, items)
+            }
+            _ => return,
+        };
+        let changes = match &function.value.kind {
+            ExprKind::Lambda { params, body } => {
+                let mut found = false;
+                body.walk(&mut |e| {
+                    let places = changed_places(e, self.typed).into_iter().filter_map(|p| self.place(p));
+                    found |= places.into_iter().any(|p| params.first().is_some_and(|own| own.name == p.root));
+                });
+                found
+            }
+            ExprKind::Name(n) if self.typed.func_sigs.contains_key(n) => {
+                self.typed.func_sigs[n].param_modes.first() == Some(&ParamMode::BorrowMut)
+            }
+            _ => self.typed.callables.as_ref().is_some_and(|c| c.may_change(&function.value, 0)),
+        };
+        if !changes {
+            return;
+        }
+        for (steps, place) in self.same_items(&items.value) {
+            if steps.len() == 1 {
+                let (from, to) = ("the item in the function".to_string(), place.show());
+                let change = Change { side: 0, span: e.span, from, to };
+                self.pairs.push(Pair { sides: [Place::new("", Vec::new()), place], changed: Some(change) });
+            }
+        }
+    }
+
+    /// Remembers which arguments miss a change after a call of the function `key`.
+    fn add_lost(
+        &mut self,
+        key: &str,
+        lost: Vec<(Place, Change)>,
+        if_raised: bool,
+        info: &CallInfo,
+        callee: &Expr,
+        args: &[CallArg],
+    ) {
+        for (place, change) in lost {
+            let given = self.given_to(key, info, callee, args, &place.root);
+            let mut places: Vec<Place> = given.iter().map(|g| g.with(&place.steps)).collect();
+            // Other names of the same object miss it too.
+            for p in &self.pairs {
+                for side in 0..2 {
+                    let (own, other) = (&p.sides[side], &p.sides[1 - side]);
+                    let rest = places.iter().find(|p| own.contains(p)).map(|p| p.steps.get(own.steps.len()..).unwrap_or_default().to_vec());
+                    let new = rest.filter(|_| !other.root.is_empty()).map(|rest| other.with(&rest));
+                    places.extend(new.filter(|n| !places.contains(n)));
+                }
+            }
+            for place in places {
+                let sides = [Place::new("", Vec::new()), place];
+                let pair = Pair { sides, changed: Some(Change { side: 0, ..change.clone() }) };
+                let pairs = if if_raised { &mut self.raised } else { &mut self.pairs };
+                if !pairs.contains(&pair) && pairs.len() < MAX_PAIRS {
+                    pairs.push(pair);
+                }
+            }
         }
     }
 
@@ -737,6 +1057,18 @@ impl Finder<'_> {
         self.assign_same(target, same);
     }
 
+    /// `x = C(...)`, where `__init__` gives one list to two fields.
+    fn add_new_object(&mut self, target: &Expr, value: &Expr) {
+        let (Some(info), Some(place)) = (self.typed.call_info.get(&value.id), self.place(target)) else { return };
+        let CallKind::ClassInit(class) = &info.kind else { return };
+        let Some(summary) = self.summaries.get(&format!("{}::__init__", class)) else { return };
+        for [a, b] in summary.pairs.clone() {
+            if a.root == "self" && b.root == "self" {
+                self.add(&place.with(&a.steps), &vec![(Vec::new(), place.with(&b.steps))]);
+            }
+        }
+    }
+
     fn assign_same(&mut self, target: &Expr, mut same: Same) {
         if let ExprKind::Tuple(items) = &target.kind {
             for (i, t) in items.iter().enumerate() {
@@ -754,7 +1086,18 @@ impl Finder<'_> {
         }
         self.indexes(target);
         let Some(place) = self.place(target) else { return };
-        self.set(&place, target.span);
+        if place.steps.is_empty() && self.params.contains(&place.root) && !self.fresh.contains(&place) {
+            // `xs = xs or []` may still be what the caller gave.
+            for (_, from) in same.iter_mut().filter(|(_, from)| from.root == place.root) {
+                from.root.push(AT_START);
+            }
+        }
+        // `self.xs = self.xs or []` may leave it as it is.
+        let may_stay = same.iter().any(|(steps, from)| steps.is_empty() && *from == place);
+        match place.steps.split_last() {
+            Some((_, outer)) if may_stay => self.change(&Place { steps: outer.to_vec(), ..place.clone() }, target.span),
+            _ => self.set(&place, target.span),
+        }
         same.retain(|(_, from)| !place.contains(from));
         self.add(&place, &same);
     }
@@ -763,9 +1106,18 @@ impl Finder<'_> {
     fn branches<'e>(&mut self, blocks: impl IntoIterator<Item = &'e [Stmt]>, may_skip: bool) {
         let before = self.pairs.clone();
         let mut after = if may_skip { before.clone() } else { Vec::new() };
+        let fresh = self.fresh.clone();
+        let mut fresh_after = may_skip.then(|| fresh.clone());
         for b in blocks {
             self.pairs = before.clone();
+            self.fresh.clone_from(&fresh);
             self.block(b);
+            if !leaves(b) {
+                match &mut fresh_after {
+                    Some(all) => all.retain(|p| self.fresh.contains(p)),
+                    None => fresh_after = Some(self.fresh.clone()),
+                }
+            }
             // What comes after it only runs if it doesn't leave.
             if !leaves(b) {
                 for p in self.pairs.drain(..) {
@@ -775,6 +1127,7 @@ impl Finder<'_> {
                 }
             }
         }
+        self.fresh = fresh_after.unwrap_or(fresh);
         after.truncate(MAX_PAIRS);
         self.pairs = after;
     }
@@ -797,10 +1150,14 @@ impl Finder<'_> {
                     None => self.expr(value),
                 }
                 self.assign(target, value);
+                self.add_new_object(target, value);
             }
             StmtKind::AugAssign { target, op, value } => {
                 self.expr(value);
                 self.indexes(target);
+                if can_divide_by_zero(matches!(op, AugOp::Div | AugOp::FloorDiv | AugOp::Mod), value) {
+                    self.raise();
+                }
                 let Some(place) = self.place(target) else { return };
                 let in_place = self.typed.node_types.get(&target.id).is_some_and(|t| t.changes_in_place(*op));
                 if in_place {
@@ -825,8 +1182,14 @@ impl Finder<'_> {
                 }
                 self.end();
             }
-            StmtKind::Raise(e, cause) => self.exprs(e.iter().chain(cause)),
-            StmtKind::Assert { cond, msg } => self.exprs(std::iter::once(cond).chain(msg)),
+            StmtKind::Raise(e, cause) => {
+                self.exprs(e.iter().chain(cause));
+                self.raise();
+            }
+            StmtKind::Assert { cond, msg } => {
+                self.exprs(std::iter::once(cond).chain(msg));
+                self.raise();
+            }
             StmtKind::Delete(targets) => {
                 for t in targets {
                     self.indexes(t);
@@ -863,8 +1226,16 @@ impl Finder<'_> {
                 self.block(body);
             }
             StmtKind::Try { body, handlers, else_body, finally_body } => {
+                let outer = std::mem::take(&mut self.raised);
                 self.branches([body.as_slice()], true);
-                self.branches(handlers.iter().map(|h| h.body.as_slice()), true);
+                let raised = std::mem::replace(&mut self.raised, outer);
+                let normal = self.pairs.clone();
+                let add = |pairs: &mut Vec<Pair>, more: Vec<Pair>| {
+                    more.into_iter().for_each(|p| if !pairs.contains(&p) { pairs.push(p) });
+                };
+                add(&mut self.pairs, raised);
+                self.branches(handlers.iter().map(|h| h.body.as_slice()), handlers.is_empty());
+                add(&mut self.pairs, normal);
                 self.branches(else_body.as_deref(), true);
                 self.block(finally_body.as_deref().unwrap_or_default());
             }
@@ -879,7 +1250,11 @@ impl Finder<'_> {
 
     /// Does `to = from` put a changed copy back?
     fn is_back(&self, from: &Place, to: &Place) -> bool {
-        self.pairs.iter().any(|p| (0..2).any(|s| p.sides[s] == *from && to.contains(&p.sides[1 - s])))
+        self.pairs.iter().any(|p| {
+            // Not if `to` is the side that was changed.
+            let is_old = |s: usize| p.changed.as_ref().is_some_and(|c| c.side == 1 - s);
+            (0..2).any(|s| p.sides[s] == *from && to.contains(&p.sides[1 - s]) && !is_old(s))
+        })
     }
 }
 
@@ -923,6 +1298,10 @@ fn item(index: &Expr) -> Step {
         ExprKind::Str(s) => Some(format!("{:?}", s)),
         _ => None,
     })
+}
+
+fn can_divide_by_zero(divides: bool, by: &Expr) -> bool {
+    divides && !matches!(by.kind, ExprKind::Int(n) if n != 0)
 }
 
 fn leaves(block: &[Stmt]) -> bool {

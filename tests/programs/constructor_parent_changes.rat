@@ -12,7 +12,7 @@ class Base:
         self.items = items
         self.items.append(val)
         if val % 4 == 1:
-            self.next = next
+            self.next = copy.deepcopy(next)
         elif val % 4 == 2:
             self.other = copy.deepcopy(next)
             return

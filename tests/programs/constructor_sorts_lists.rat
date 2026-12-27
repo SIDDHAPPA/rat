@@ -1,4 +1,6 @@
-# Constructors that sort or reverse a stored list, and then fail.
+# Constructors that sort or reverse their copy of a list, and then fail.
+import copy
+
 class Item:
     key: int
     name: str
@@ -27,9 +29,9 @@ class Box:
     n: int = 0
 
     def __init__(self, items: list[Item], names: list[str], nums: list[int], how: int, bad: int):
-        self.items = items
-        self.names = names
-        self.nums = nums
+        self.items = copy.deepcopy(items)
+        self.names = names[:]
+        self.nums = nums.copy()
         if how == 0:
             self.items.sort(key=lambda i: i.key)
         elif how == 1:
@@ -98,7 +100,7 @@ for how in range(7):
 
 # sorted, and sort outside constructors
 xs = [Item(3, "c", [1]), Item(1, "a", []), Item(2, "b", [])]
-print([i.name for i in sorted(xs, key=lambda i: spoil(i))], [len(i.parts) for i in xs])
+print([i.name for i in sorted(copy.deepcopy(xs), key=lambda i: spoil(i))], [len(i.parts) for i in xs])
 print([i.name for i in sorted(xs, key=lambda i: i.key, reverse=True)])
 xs.append(Item(13, "p", []))
 try:

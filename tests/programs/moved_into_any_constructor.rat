@@ -54,10 +54,10 @@ class Items:
 
     def __init__(self, xs: list[int], x: int):
         self.xs = xs
-        self.xs.append(x)
-        self.n = len(self.xs)
         if x % 4 == 3:
             raise ValueError("items")
+        self.xs.append(x)
+        self.n = len(self.xs)
 
 
 class Lists:
