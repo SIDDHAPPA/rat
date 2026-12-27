@@ -42,7 +42,9 @@ fn check_all_runtime_errors() {
             name,
             output.status
         );
-        let stderr = String::from_utf8_lossy(&output.stderr);
+        // Windows shows `\` in paths.
+        let stderr = String::from_utf8_lossy(&output.stderr).replace('\\', "/");
+        let expected = expected.replace('\\', "/");
         assert!(
             stderr.contains(&expected),
             "for {}: expected stderr containing {:?}, got:\n{}",

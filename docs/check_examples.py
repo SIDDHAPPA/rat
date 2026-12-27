@@ -34,18 +34,22 @@ def check(page: str, update: bool) -> tuple[int, list[str]]:
             name = named[1] if named else "example.rat"
             with open(os.path.join(folder, name), "w", encoding="utf-8") as f:
                 f.write(code)
-            done = subprocess.run([RAT, "check" if want is None else "run", name], cwd=folder, text=True,
+            done = subprocess.run([RAT, "check" if want is None else "run", name], cwd=folder, encoding="utf-8",
                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            shown = want
+            if os.sep == "\\" and want is not None:
+                # The pages show paths as on a Mac or Linux.
+                shown, done.stdout = want.replace("\\", "/"), done.stdout.replace("\\", "/")
             where = f"{os.path.relpath(page, HERE)}:{text.count(chr(10), 0, m.start()) + 1}"
             if want is None:
                 if done.returncode != 0:
                     problems.append(f"{where}\n{done.stdout}")
-            elif done.stdout != want:
+            elif done.stdout != shown:
                 problems.append(f"{where}\n--- shown\n{want}--- real\n{done.stdout}")
                 new += [text[at:m.start(3)], done.stdout]
                 at = m.end(3)
     if update and new:
-        with open(page, "w", encoding="utf-8") as f:
+        with open(page, "w", encoding="utf-8", newline="\n") as f:
             f.write("".join(new) + text[at:])
     return count, problems
 

@@ -13,6 +13,8 @@ print(path, os.path.basename(path), os.path.dirname(path), os.path.splitext(path
 logs/2024/app.txt app.txt logs/2024 ('logs/2024/app', '.txt')
 ```
 
+On Windows, the functions put `\` between the parts and know drives such as `C:`, as in Python. You can still write `/` in your programs.
+
 ## Parts
 
 ### `join(a: str, *parts: str) -> str`

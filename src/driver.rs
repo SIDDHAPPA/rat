@@ -229,6 +229,9 @@ pub fn compile_project_to_binary(
         if all_path_deps {
             cmd.arg("--offline");
         }
+        if cfg!(windows) && std::env::var_os("RUSTFLAGS").is_none() {
+            cmd.env("RUSTFLAGS", WINDOWS_FLAGS.join(" "));
+        }
         let output = match cmd.output() {
             Ok(o) => o,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -371,6 +374,9 @@ fn install(bin: &Path, to: &Path) -> std::io::Result<()> {
     done
 }
 
+/// Windows programs contain the C library, so that they also run where it isn't installed.
+const WINDOWS_FLAGS: &[&str] = if cfg!(windows) { &["-C", "target-feature=+crt-static"] } else { &[] };
+
 /// Compiles `rust_src` in the folder `dir`. Errors name `kept`, where the Rust file ends up.
 fn compile_in(dir: &Path, rust_src: &str, bin_name: &str, kept: &Path) -> Result<PathBuf, String> {
     let rs_path = dir.join("main.rs");
@@ -385,8 +391,9 @@ fn compile_in(dir: &Path, rust_src: &str, bin_name: &str, kept: &Path) -> Result
             "-O",
             "-C",
             "overflow-checks=on",
-            "-o",
         ])
+        .args(WINDOWS_FLAGS)
+        .arg("-o")
         .arg(&bin_path)
         .arg(&rs_path)
         .output();

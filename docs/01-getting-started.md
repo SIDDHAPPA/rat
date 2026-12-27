@@ -2,7 +2,7 @@
 
 ## Install
 
-Rat needs the Rust compiler. Install it from [rustup.rs](https://rustup.rs). Then run the command for your computer.
+Rat needs the Rust compiler. Install it from [rustup.rs](https://rustup.rs). On Windows, it also installs the C++ Build Tools from Microsoft, which Rust needs. Then run the command for your computer.
 
 Mac with Apple silicon:
 
@@ -20,6 +20,13 @@ Linux on ARM:
 
 ```bash
 curl -fL https://github.com/SIDDHAPPA/rat/releases/latest/download/rat-linux-arm64.tar.gz | tar xz -C ~/.cargo/bin rat
+```
+
+Windows, in PowerShell:
+
+```bash
+curl.exe -fLO https://github.com/SIDDHAPPA/rat/releases/latest/download/rat-windows-x64.zip
+tar -xf rat-windows-x64.zip -C $HOME\.cargo\bin rat.exe
 ```
 
 This puts `rat` next to the Rust tools, in `~/.cargo/bin`. To update Rat later, run the same command again.
@@ -66,6 +73,8 @@ To get a program that runs without Rat installed, build it:
 rat build hello.rat -o hello
 ./hello
 ```
+
+On Windows, the program is called `hello.exe`.
 
 ## Where a program starts
 

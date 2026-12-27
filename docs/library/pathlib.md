@@ -21,6 +21,8 @@ reports/may.txt True all good
 may.txt
 ```
 
+On Windows, paths are shown with `\`, as in Python: `reports\may.txt`. You can still write `/` in your programs.
+
 ## Make a path
 
 ### `Path(*parts: str)`

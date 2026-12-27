@@ -52,7 +52,7 @@ written
 
 | Name | Value |
 |---|---|
-| `sys.platform` | `"darwin"` on a Mac, `"linux"` on Linux |
+| `sys.platform` | `"darwin"` on a Mac, `"linux"` on Linux, `"win32"` on Windows |
 | `sys.maxsize` | the largest `int`, 9223372036854775807 |
 | `sys.byteorder` | `"little"` |
 | `sys.getrecursionlimit()` | how deep functions can call each other, about |

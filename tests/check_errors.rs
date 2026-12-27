@@ -33,6 +33,9 @@ fn check_all() {
         let (diags, map) = compile_project(&src, &full_path)
             .expect_err(&format!("expected compile error for {}, but it compiled", name));
         let rendered: String = diags.iter().map(|d| render_with(d, &map)).collect();
+        // Windows shows `\` in paths.
+        let rendered = rendered.replace('\\', "/");
+        let expected_msg = &expected_msg.replace('\\', "/");
 
         assert!(
             rendered.contains(expected_msg),

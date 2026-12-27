@@ -114,10 +114,10 @@ walk_example/inner [] ['note.txt']
 
 ## Constants
 
-| Name | Value |
-|---|---|
-| `os.sep` | `/` |
-| `os.linesep` | the line end, `"\n"` |
-| `os.name` | `"posix"` |
+| Name | Mac and Linux | Windows |
+|---|---|---|
+| `os.sep` | `"/"` | `"\\"` |
+| `os.linesep`, the line end | `"\n"` | `"\r\n"` |
+| `os.name` | `"posix"` | `"nt"` |
 
 > **See also:** [`os.path`](os-path.md) for paths as text.

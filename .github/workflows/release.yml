@@ -22,8 +22,15 @@ jobs:
           - { name: macos-arm64, os: macos-latest, target: aarch64-apple-darwin }
           - { name: linux-x64, os: ubuntu-latest, target: x86_64-unknown-linux-musl }
           - { name: linux-arm64, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
+          - { name: windows-x64, os: windows-latest, target: x86_64-pc-windows-msvc }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Only has an effect on Windows, where the program would need extra files otherwise.
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust
@@ -37,11 +44,23 @@ jobs:
       - name: Build
         run: cargo build --release --locked --target ${{ matrix.target }}
       - name: Package
+        if: runner.os != 'Windows'
         run: |
           mkdir package
           cp target/${{ matrix.target }}/release/rat LICENSE README.md package/
           tar czf rat-${{ matrix.name }}.tar.gz -C package rat LICENSE README.md
+      - name: Package for Windows
+        if: runner.os == 'Windows'
+        run: |
+          mkdir package installed
+          cp target/${{ matrix.target }}/release/rat.exe LICENSE README.md package/
+          (cd package && 7z a ../rat-${{ matrix.name }}.zip rat.exe LICENSE README.md)
+          # The tar of Windows, as in the install steps.
+          "$SYSTEMROOT/System32/tar.exe" -xf rat-${{ matrix.name }}.zip -C installed rat.exe
+          installed/rat.exe --version
+          RAT="$PWD/installed/rat.exe" python docs/check_examples.py
       - name: Run the examples in the guide with the packaged program
+        if: runner.os != 'Windows'
         run: |
           mkdir installed
           tar xzf rat-${{ matrix.name }}.tar.gz -C installed rat
@@ -50,7 +69,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: rat-${{ matrix.name }}
-          path: rat-${{ matrix.name }}.tar.gz
+          path: rat-${{ matrix.name }}.*
           if-no-files-found: error
 
   publish:

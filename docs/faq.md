@@ -26,7 +26,7 @@ Programs for the command line, for calculating, and for working with text and fi
 
 ### Which computers does it run on?
 
-There are ready-made programs for Macs with Apple silicon and for Linux. On other computers, [build it yourself](01-getting-started.md#install). Rat isn't tested on Windows.
+There are ready-made programs for Macs with Apple silicon, for Linux, and for Windows on Intel or AMD. On other computers, [build it yourself](01-getting-started.md#install).
 
 ### Why does the first run take longer?
 

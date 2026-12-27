@@ -251,7 +251,9 @@ fn complete_at_end(src: &str) -> String {
         .expect("failed to spawn rat lsp");
     let mut stdin = child.stdin.take().unwrap();
     let mut stdout = BufReader::new(child.stdout.take().unwrap());
-    let uri = concat!("file://", env!("CARGO_MANIFEST_DIR"), "/editors/vscode/test/files/main.rat");
+    // `file:///c%3A/...` on Windows, as VS Code writes it.
+    let root = env!("CARGO_MANIFEST_DIR").replace('\\', "/").replace(':', "%3A");
+    let uri = format!("file:///{}/editors/vscode/test/files/main.rat", root.trim_start_matches('/'));
     let text = src.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n");
     send(&mut stdin, &format!(
         r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"{uri}","languageId":"rat","version":1,"text":"{text}"}}}}}}"#

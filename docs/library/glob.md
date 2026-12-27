@@ -33,4 +33,4 @@ os.rmdir("glob_example")
 ['glob_example/a.txt', 'glob_example/b.txt', 'glob_example/deep/d.txt']
 ```
 
-Sort the result if the order matters.
+Sort the result if the order matters. Names that start with a dot are only found by patterns that start with a dot, such as `.*`.

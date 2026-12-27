@@ -69,6 +69,13 @@ Linux on ARM:
 curl -fL https://github.com/SIDDHAPPA/rat/releases/latest/download/rat-linux-arm64.tar.gz | tar xz -C ~/.cargo/bin rat
 ```
 
+Windows, in PowerShell:
+
+```bash
+curl.exe -fLO https://github.com/SIDDHAPPA/rat/releases/latest/download/rat-windows-x64.zip
+tar -xf rat-windows-x64.zip -C $HOME\.cargo\bin rat.exe
+```
+
 This puts `rat` next to the Rust tools, in `~/.cargo/bin`. To update Rat later, run the same command again.
 
 On other computers, such as a Mac with an Intel processor, build it yourself:
