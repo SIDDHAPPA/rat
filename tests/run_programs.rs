@@ -18,7 +18,9 @@ fn run_program(path: &Path) -> Result<(), String> {
         format!("compile failed:\n{}", rendered)
     })?;
     let bin = compile_project_to_binary(&proj, None).map_err(|e| format!("build failed:\n{}", e))?;
+    // Times are shown in the local time zone, so use the same one on every machine.
     let output = Command::new(&bin)
+        .env("TZ", "IST-5:30")
         .output()
         .map_err(|e| format!("failed to run: {}", e))?;
     if !output.status.success() {

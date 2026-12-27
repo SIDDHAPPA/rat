@@ -504,11 +504,11 @@ impl Tracer<'_> {
             }
         };
         let is_direct = matches!(info.kind, CallKind::CallableValue);
+        let arg_map: Vec<Option<usize>> =
+            if is_direct { (0..args.len()).map(Some).collect() } else { info.arg_map.clone() };
         let mut result = Targets::new();
         for key in keys {
-            let count = if is_direct { args.len() } else { info.arg_map.len() };
-            for i in 0..count {
-                let arg = if is_direct { Some(i) } else { info.arg_map[i] };
+            for (i, arg) in arg_map.iter().enumerate() {
                 let Some(arg) = arg.filter(|a| *a < args.len()) else {
                     continue;
                 };
