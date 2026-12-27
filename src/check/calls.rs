@@ -2,7 +2,6 @@
 
 use crate::ast::*;
 use crate::check::builtins::is_mutating_builtin_method;
-use crate::check::modes::callable_may_change;
 use crate::check::{is_read_only_method, CallInfo, CallKind, ParamMode, Typed, GLOBALS_ID};
 use crate::diagnostics::{Diagnostic, Span};
 use crate::parser::CHAIN_NAME;
@@ -13,7 +12,7 @@ use crate::types::{unmangle_display, Type};
 use std::collections::{HashMap, HashSet};
 
 /// Every function body with its signature key.
-fn bodies<'a>(program: &'a Program, typed: &Typed) -> Vec<(String, &'a FnDef)> {
+pub fn bodies<'a>(program: &'a Program, typed: &Typed) -> Vec<(String, &'a FnDef)> {
     let mut out = Vec::new();
     for item in &program.items {
         match item {
@@ -136,7 +135,7 @@ fn same_simple_index(a: &Expr, b: &Expr) -> bool {
 }
 
 /// The variables that the call `expr` itself definitely modifies in place.
-fn changed_by_call<'a>(expr: &'a Expr, typed: &Typed) -> Vec<&'a str> {
+fn changed_by_call<'a>(expr: &'a Expr, typed: &'a Typed) -> Vec<&'a str> {
     let ExprKind::Call { callee, args } = &expr.kind else {
         return Vec::new();
     };
@@ -154,13 +153,16 @@ fn changed_by_call<'a>(expr: &'a Expr, typed: &Typed) -> Vec<&'a str> {
             places.push(recv.as_ref());
         }
     }
-    // Otherwise any `Callable` might change its arguments, which is not definite.
-    if matches!(cinfo.kind, CallKind::CallableValue) && typed.changing_callables.is_some() {
-        let changed = args.iter().enumerate().filter(|(i, a)| {
-            typed.node_types.get(&a.value.id).is_some_and(|t| t.is_mutable_value())
-                && callable_may_change(typed, callee, *i)
-        });
-        places.extend(changed.map(|(_, a)| &a.value));
+    if let Some(callables) = &typed.callables {
+        let is_mutable = |e: &Expr| typed.node_types.get(&e.id).is_some_and(|t| t.is_mutable_value());
+        if matches!(cinfo.kind, CallKind::CallableValue) {
+            let changed = args.iter().enumerate().filter(|(i, _)| callables.may_change(callee, *i));
+            places.extend(changed.map(|(_, a)| &a.value).filter(|e| is_mutable(e)));
+        } else if let Some(key) = cinfo.kind.function_key() {
+            let changed = callables.changed_by_given(typed, &key, cinfo, callee, args).into_iter();
+            let changed = changed.filter(|(place, given, i)| is_mutable(place) && callables.may_change(given, *i));
+            places.extend(changed.map(|(place, _, _)| place));
+        }
     }
     if let Some(m) = call_modes(cinfo, callee, args, typed) {
         places.extend(m.receiver.filter(|(_, is_mut)| *is_mut).map(|(r, _)| r));

@@ -1,0 +1,10 @@
+def grow(xs: list[int]) -> None:
+    xs.append(1)
+def show(xs: list[int]) -> None:
+    print(xs)
+fs: list[Callable[[list[int]], None]] = [show]
+fs.append(grow)
+rows = [[1], [2]]
+for row in rows:
+    for f in fs:
+        f(row)

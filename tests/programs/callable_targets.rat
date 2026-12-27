@@ -1,0 +1,50 @@
+# A loop item can be given to a function that only reads it, although others of the same type change theirs.
+class Handlers:
+    read: Callable[[list[int]], int]
+    write: Callable[[list[int]], int]
+
+class Runner:
+    runs: int
+
+    def run(self, xs: list[int], f: Callable[[list[int]], int]) -> int:
+        self.runs += 1
+        return f(xs)
+
+def grow(xs: list[int]) -> int:
+    xs.append(1)
+    return len(xs)
+
+def size(xs: list[int]) -> int:
+    return len(xs)
+
+def once(xs: list[int], f: Callable[[list[int]], int]) -> int:
+    return f(xs)
+
+def twice(f: Callable[[list[int]], int], xs: list[int]) -> int:
+    return once(xs, f) + once(xs, f)
+
+def generic[T](x: T, f: Callable[[T], int]) -> int:
+    return f(x)
+
+def adder(k: int) -> Callable[[list[int]], int]:
+    return lambda v: len(v) + k
+
+def each(rows: list[list[int]], f: Callable[[list[int]], int]) -> None:
+    for row in rows:
+        print("each", f(row))
+
+ys = [5]
+change: Callable[[list[int]], int] = grow
+look: Callable[[list[int]], int] = size
+h = Handlers(size, grow)
+r = Runner(0)
+plus = adder(10)
+print(change(ys), once(ys, grow), twice(grow, ys), generic(ys, grow))
+print(h.write(ys), r.run(ys, grow), ys)
+
+rows = [[1], [2, 3]]
+for row in rows:
+    print(look(row), once(row, size), twice(size, row), generic(row, lambda v: v[0]))
+    print(h.read(row), r.run(row, size), plus(row))
+each(rows, size)
+print(rows, r.runs)

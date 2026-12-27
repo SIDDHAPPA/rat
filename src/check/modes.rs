@@ -1,7 +1,8 @@
 use crate::ast::*;
 use crate::check::is_read_only_method;
 use crate::check::builtins::is_mutating_builtin_method;
-use crate::check::{CallInfo, ChangingCallables, CallKind, FuncSig, ParamMode, Typed};
+use crate::check::{CallInfo, CallKind, FuncSig, ParamMode, Typed};
+use crate::check::callables::{lambda_key, Change};
 use crate::nest::{is_inner, is_shared};
 use crate::types::Type;
 use std::collections::{HashMap, HashSet};
@@ -69,7 +70,7 @@ pub fn analyze_modes(program: &Program, typed: &mut Typed) {
         let snapshot_sigs = typed.func_sigs.clone();
         typed.rebound_params.clear();
 
-        changed |= find_changing_callables(program, typed);
+        changed |= find_changing(program, typed);
 
         for (sig_key, fdef) in &fn_bodies {
             let mut rebound: HashSet<String> = HashSet::new();
@@ -85,10 +86,25 @@ pub fn analyze_modes(program: &Program, typed: &mut Typed) {
                         changed_here.extend(changed_inside.get(n).into_iter().flatten().cloned());
                     }
                 });
-                mutated.extend(changed_here.into_iter().filter(|n| !replaced.contains(n)));
+                mutated.extend(changed_here.into_iter().filter(|n| {
+                    !replaced.contains(conditional_parts(n).map_or(n.as_str(), |(root, _, _)| root))
+                }));
                 if let StmtKind::Assign { target, .. } = &stmt.kind {
                     mark_target(typed, target, &mut replaced, &mut HashSet::new());
                 }
+            }
+
+            if let Some(mut callables) = typed.callables.take() {
+                for name in mutated.clone() {
+                    let Some((root, param, i)) = conditional_parts(&name) else { continue };
+                    let (is_sure, is_new) = callables.add_conditional(typed, sig_key, root, param, i);
+                    if is_sure {
+                        mutated.insert(root.to_string());
+                    }
+                    changed |= is_new;
+                    mutated.remove(&name);
+                }
+                typed.callables = Some(callables);
             }
 
             if is_inner(sig_key) {
@@ -283,136 +299,80 @@ pub fn analyze_modes(program: &Program, typed: &mut Typed) {
     }
 }
 
-/// Adds to `changing_callables` what the modes so far say. Returns whether there was something new.
-fn find_changing_callables(program: &Program, typed: &mut Typed) -> bool {
-    let Some(callables) = &typed.changing_callables else {
+/// Adds the functions that change an argument, by what the modes say so far. Returns whether there
+/// was something new.
+fn find_changing(program: &Program, typed: &mut Typed) -> bool {
+    let Some(mut callables) = typed.callables.take() else {
         return false;
     };
-    let mut found = HashSet::new();
-    let mut visit = |e: &Expr| {
-        if let Some(sig) = typed.fn_values.get(&e.id).and_then(|f| typed.func_sigs.get(f)) {
-            let params: Vec<Type> = sig.params.iter().map(|p| p.ty.clone()).collect();
-            let changed = sig.param_modes.iter().enumerate().filter(|(_, m)| **m == ParamMode::BorrowMut);
-            found.extend(changed.map(|(i, _)| (params.clone(), i, sig.ret != Type::None)));
-        }
-        if let (ExprKind::Lambda { params, body }, Some(Type::Fn(types, ret))) = (&e.kind, typed.node_types.get(&e.id)) {
+    let mut is_new = callables.add_from_modes(typed);
+    typed.callables = Some(callables);
+    let mut found = Vec::new();
+    walk_program(program, &mut |e| {
+        if let ExprKind::Lambda { params, body } = &e.kind {
             let mut mutated = HashSet::new();
             visit_expr(body, &typed.func_sigs, typed, &mut HashSet::new(), &mut mutated);
             let changed = params.iter().enumerate().filter(|(_, p)| mutated.contains(&p.name));
-            found.extend(changed.map(|(i, _)| (types.clone(), i, **ret != Type::None)));
+            found.extend(changed.map(|(i, _)| (lambda_key(e.id), i)));
         }
-    };
-    walk_program(program, &mut visit);
-    found.retain(|f| !callables.known.contains(f));
-    let is_new = !found.is_empty();
-    typed.changing_callables.iter_mut().for_each(|c| c.known.extend(found.drain()));
+    });
+    if let Some(callables) = &mut typed.callables {
+        for (key, i) in found {
+            is_new |= callables.add_changing(key, i);
+        }
+    }
     is_new
 }
 
+/// Visits every expression, also in default values.
 fn walk_program(program: &Program, visit: &mut dyn FnMut(&Expr)) {
     for f in crate::constants::functions(program) {
+        f.params.iter().filter_map(|p| p.default.as_ref()).for_each(|d| d.walk(visit));
         walk_stmts(&f.body, visit);
     }
     for item in &program.items {
-        if let TopItem::Stmt(s) = item {
-            walk_stmts(std::slice::from_ref(s), visit);
-        }
-    }
-}
-
-/// Finds the functions that generic code gets, through its parameters or in a field.
-pub fn callables_in_generic(program: &Program, typed: &Typed) -> ChangingCallables {
-    fn add(ty: &Type, out: &mut HashSet<Vec<Type>>) {
-        match ty {
-            Type::Fn(params, _) => {
-                out.insert(params.clone());
-            }
-            Type::List(t) | Type::Optional(t) | Type::Mutex(t) | Type::Gen(t) | Type::Task(t) => add(t, out),
-            Type::Dict(_, t) | Type::HashDict(_, t) => add(t, out),
-            Type::Tuple(ts) | Type::Union(ts) | Type::GenericClass(_, ts) | Type::Enum(_, ts) => {
-                ts.iter().for_each(|t| add(t, out));
+        match item {
+            TopItem::Stmt(s) => walk_stmts(std::slice::from_ref(s), visit),
+            TopItem::Class(c) => {
+                c.fields.iter().filter_map(|f| f.default.as_ref()).for_each(|d| d.walk(visit));
             }
             _ => {}
         }
     }
-    let is_plain_fn = |key: &str| typed.func_sigs.get(key).is_some_and(|s| s.type_params.is_empty());
-    let is_plain_class = |name: &str| typed.classes.get(name).is_some_and(|c| c.type_params.is_empty());
-    let mut in_generic = HashSet::new();
-    walk_program(program, &mut |e| {
-        let ExprKind::Call { args, .. } = &e.kind else {
-            return;
-        };
-        let is_plain = match typed.call_info.get(&e.id).map(|c| &c.kind) {
-            Some(CallKind::UserFn(f)) => is_plain_fn(f),
-            Some(CallKind::ClassInit(c) | CallKind::ClassFieldInit(c)) => is_plain_class(c),
-            Some(CallKind::ClassMethod { class_name, method }) => {
-                is_plain_class(class_name) && is_plain_fn(&format!("{}::{}", class_name, method))
-            }
-            Some(CallKind::Builtin(_)) => true,
-            _ => false,
-        };
-        if !is_plain {
-            args.iter().filter_map(|a| typed.node_types.get(&a.value.id)).for_each(|t| add(t, &mut in_generic));
-        }
-    });
-    // `box.f = change`
-    let mut stored = |stmts: &[Stmt]| visit_assigned(stmts, &mut |value| {
-        typed.node_types.get(&value.id).into_iter().for_each(|t| add(t, &mut in_generic));
-    });
-    for f in crate::constants::functions(program) {
-        stored(&f.body);
-    }
-    for item in &program.items {
-        if let TopItem::Stmt(s) = item {
-            stored(std::slice::from_ref(s));
-        }
-    }
-    ChangingCallables { known: HashSet::new(), in_generic }
 }
 
-/// Visits every value that is stored in a field or an item.
-fn visit_assigned(stmts: &[Stmt], visit: &mut dyn FnMut(&Expr)) {
-    for s in stmts {
-        if let StmtKind::Assign { target, value, .. } = &s.kind {
-            if !matches!(target.kind, ExprKind::Name(_)) {
-                visit(value);
-            }
-        }
-        s.blocks().into_iter().for_each(|b| visit_assigned(b, visit));
-    }
+/// Stands for `root` where it only changes if the function in the parameter `param` changes its
+/// argument `i`.
+fn conditional_name(root: &str, param: usize, i: usize) -> String {
+    format!("{} {} {}", root, param, i)
 }
 
-/// May a call of the `Callable` in `callee` change its argument number `i`?
-pub fn callable_may_change(typed: &Typed, callee: &Expr, i: usize) -> bool {
-    let Some(callables) = &typed.changing_callables else {
-        return true;
+fn conditional_parts(name: &str) -> Option<(&str, usize, usize)> {
+    let mut parts = name.split(' ');
+    let root = parts.next()?;
+    Some((root, parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
+}
+
+/// Notes that calling the `Callable` in `callee` may change its argument `i`, which is `place`.
+fn mark_called(typed: &Typed, callee: &Expr, i: usize, place: &Expr, mutated: &mut HashSet<String>) {
+    let is_mutable = typed.node_types.get(&place.id).is_some_and(|t| t.is_mutable_value());
+    let Some(root) = typed.place_root(place).filter(|_| is_mutable) else {
+        return;
     };
-    let Some(Type::Fn(params, ret)) = typed.node_types.get(&callee.id) else {
-        return true;
-    };
-    // A type parameter can stand for anything, and a class for its subclasses.
-    let is_open = |t: &Type| {
-        matches!(t, Type::Param(_) | Type::Optional(_) | Type::Union(_) | Type::Protocol(_) | Type::Unknown)
-    };
-    let fits = |a: &[Type], b: &[Type]| {
-        a.len() == b.len()
-            && a.iter().zip(b).all(|(a, b)| {
-                is_open(a) || is_open(b) || std::mem::discriminant(a) == std::mem::discriminant(b)
-            })
-    };
-    // Only what generic code got can be called with a `T`.
-    let is_generic = params.iter().any(|t| matches!(t, Type::Param(_)));
-    let is_param = |t: &Type| matches!(t, Type::Param(_));
-    let is_passed_on = |g: &[Type], types: &[Type]| g.iter().zip(types).any(|(g, t)| is_param(g) != is_param(t));
-    let reaches_generic =
-        |types: &[Type]| callables.in_generic.iter().any(|g| fits(g, types) && !is_passed_on(g, types));
-    let needs_value = **ret != Type::None && !is_open(ret);
-    callables.known.iter().any(|(types, n, gives_value)| {
-        *n == i
-            && (*gives_value || !needs_value)
-            && fits(types, params)
-            && (!is_generic || reaches_generic(types))
-    })
+    // While code is generated the function isn't known, so assume that it changes its arguments.
+    let change = typed.callables.as_ref().map_or(Change::Yes, |c| c.change(callee, i));
+    match change {
+        Change::No => {}
+        Change::Yes if root == "self" => {
+            mutated.insert(SELF_VIA_CALLABLE.to_string());
+        }
+        Change::Yes => {
+            mutated.insert(root.to_string());
+        }
+        Change::If(param, i) => {
+            mutated.insert(conditional_name(root, param, i));
+        }
+    }
 }
 
 /// Is this `__init__`, or the copy of it that `super().__init__()` calls?
@@ -796,6 +756,11 @@ fn visit_expr(
                 visit_expr(&a.value, sigs, typed, rebound, mutated);
             }
             if let Some(cinfo) = typed.call_info.get(&expr.id) {
+                if let (Some(callables), Some(key)) = (&typed.callables, cinfo.kind.function_key()) {
+                    for (place, given, i) in callables.changed_by_given(typed, &key, cinfo, callee, args) {
+                        mark_called(typed, given, i, place, mutated);
+                    }
+                }
                 match &cinfo.kind {
                     CallKind::UserFn(fname) => {
                         if let Some(sig) = sigs.get(fname) {
@@ -894,24 +859,8 @@ fn visit_expr(
                     }
                     CallKind::CallableValue => {
                         visit_expr(callee, sigs, typed, rebound, mutated);
-                        // The function isn't known here, so assume it modifies its arguments.
                         for (i, a) in args.iter().enumerate() {
-                            if !callable_may_change(typed, callee, i) {
-                                continue;
-                            }
-                            let is_mutable = typed
-                                .node_types
-                                .get(&a.value.id)
-                                .is_some_and(|t| t.is_mutable_value());
-                            match typed.place_root(&a.value).filter(|_| is_mutable) {
-                                Some("self") => {
-                                    mutated.insert(SELF_VIA_CALLABLE.to_string());
-                                }
-                                Some(r) => {
-                                    mutated.insert(r.to_string());
-                                }
-                                None => {}
-                            }
+                            mark_called(typed, callee, i, &a.value, mutated);
                         }
                     }
                     CallKind::ClassFieldInit(_)

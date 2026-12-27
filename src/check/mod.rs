@@ -1,5 +1,6 @@
 pub mod assign;
 pub mod builtins;
+pub mod callables;
 pub mod calls;
 pub mod changes;
 pub mod infer;
@@ -167,14 +168,18 @@ pub enum AttrKind {
     EnumUnitVariant { enum_name: String, variant: String },
 }
 
-/// The functions used as values that change an argument.
-#[derive(Clone, Debug, Default)]
-pub struct ChangingCallables {
-    /// The types of their parameters, the number of the one that they change, and whether they
-    /// return a value.
-    pub known: HashSet<(Vec<Type>, usize, bool)>,
-    /// The parameters of all functions that generic code gets, where a `T` is called with.
-    pub in_generic: HashSet<Vec<Type>>,
+impl CallKind {
+    /// The key of the function of the program that this calls.
+    pub fn function_key(&self) -> Option<String> {
+        match self {
+            CallKind::UserFn(f) => Some(f.clone()),
+            CallKind::ClassInit(c) => Some(format!("{}::__init__", c)),
+            CallKind::ClassMethod { class_name: c, method } | CallKind::EnumMethod { enum_name: c, method } => {
+                Some(format!("{}::{}", c, method))
+            }
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -211,7 +216,7 @@ pub struct Typed {
     pub unclear_params: HashMap<String, Span>,
     pub lambda_captures: HashMap<NodeId, Vec<(String, Type)>>,
     /// None means that any `Callable` might change its arguments, which is how calls are written.
-    pub changing_callables: Option<ChangingCallables>,
+    pub callables: Option<callables::Callables>,
     /// Keys of functions that might call themselves (see `calls::find_recursive`).
     pub recursive_fns: HashSet<String>,
     /// Keys of methods whose every `return` is `return self`.
@@ -524,10 +529,10 @@ fn check_program(program: &mut Program) -> Result<Typed, Vec<Diagnostic>> {
     typed.returns_self = calls::find_returns_self(program, &typed);
     // What the program really changes, as far as that can be known.
     let mut lost_changes = Vec::new();
-    typed.changing_callables = Some(modes::callables_in_generic(program, &typed));
+    typed.callables = Some(callables::trace(program, &typed));
     modes::analyze_modes(program, &mut typed);
     calls::check_lost_changes(program, &typed, &mut lost_changes);
-    typed.changing_callables = None;
+    typed.callables = None;
     typed.unclear_params.clear();
     modes::analyze_modes(program, &mut typed);
     moves::analyze_moves(program, &mut typed);

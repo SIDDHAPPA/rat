@@ -165,7 +165,7 @@ fn infer_with(
             fn_values: HashMap::new(),
             unclear_params: HashMap::new(),
             lambda_captures: HashMap::new(),
-            changing_callables: None,
+            callables: None,
             recursive_fns: HashSet::new(),
             rebound_params: HashMap::new(),
             user_exceptions: Vec::new(),
