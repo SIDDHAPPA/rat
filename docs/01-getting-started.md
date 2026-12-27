@@ -10,12 +10,6 @@ Mac with Apple silicon:
 curl -fL https://github.com/SIDDHAPPA/rat/releases/latest/download/rat-macos-arm64.tar.gz | tar xz -C ~/.cargo/bin rat
 ```
 
-Mac with an Intel processor:
-
-```bash
-curl -fL https://github.com/SIDDHAPPA/rat/releases/latest/download/rat-macos-x64.tar.gz | tar xz -C ~/.cargo/bin rat
-```
-
 Linux on Intel or AMD:
 
 ```bash
@@ -30,7 +24,7 @@ curl -fL https://github.com/SIDDHAPPA/rat/releases/latest/download/rat-linux-arm
 
 This puts `rat` next to the Rust tools, in `~/.cargo/bin`. To update Rat later, run the same command again.
 
-Or build it yourself:
+On other computers, such as a Mac with an Intel processor, build it yourself:
 
 ```bash
 git clone https://github.com/SIDDHAPPA/rat.git

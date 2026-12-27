@@ -14,7 +14,7 @@ The first release of Rat, a compiled language with Python's syntax. Rat checks t
 
 ### Install
 
-Rat needs [Rust](https://rustup.rs). Then see the [install steps](https://siddhappa.github.io/rat/01-getting-started.html). There are programs for macOS and Linux, each for Intel/AMD (`x64`) and ARM (`arm64`).
+Rat needs [Rust](https://rustup.rs). Then see the [install steps](https://siddhappa.github.io/rat/01-getting-started.html). There are programs for Macs with Apple silicon (`macos-arm64`), and for Linux on Intel or AMD (`linux-x64`) and ARM (`linux-arm64`). On a Mac with an Intel processor, build Rat yourself.
 
 ### Good to know
 
