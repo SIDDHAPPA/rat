@@ -1,0 +1,8 @@
+def grow(xs: list[int]) -> None:
+    xs.append(1)
+def app[T](x: T, f: Callable[[T], None]) -> None:
+    f(x)
+xs = [[1], [2]]
+for x in xs:
+    app(x, grow)
+print(xs)

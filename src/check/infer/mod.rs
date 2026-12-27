@@ -13,7 +13,7 @@ mod system;
 
 use crate::ast::*;
 use crate::check::builtins::*;
-use crate::check::changes::{field_path, is_inside, Changes};
+use crate::check::changes::{field_path, is_inside, set_by_functions, Changes};
 use crate::check::*;
 use crate::diagnostics::{find_similar, Diagnostic, Span};
 use crate::format_spec;
@@ -104,6 +104,8 @@ struct Checker<'a> {
     /// Item types that `sum` was used on before they were known.
     pending_numbers: Vec<(NodeId, Type, Span)>,
     changes: Changes,
+    /// Global and shared variables that functions give new values, see `changes::set_by_functions`.
+    set_by_functions: HashSet<String>,
     /// Was any field, such as `self.left`, known not to be None where it was used?
     narrowed_field: bool,
     /// What the call that is checked next should give, if that is known.
@@ -163,6 +165,7 @@ fn infer_with(
             fn_values: HashMap::new(),
             unclear_params: HashMap::new(),
             lambda_captures: HashMap::new(),
+            changing_callables: None,
             recursive_fns: HashSet::new(),
             rebound_params: HashMap::new(),
             user_exceptions: Vec::new(),
@@ -209,6 +212,7 @@ fn infer_with(
         cur_saw_return_value: false,
         pending_numbers: Vec::new(),
         changes: Changes::find(program),
+        set_by_functions: set_by_functions(program),
         narrowed_field: false,
         wide_types: HashMap::new(),
         wanted_result: None,

@@ -1,0 +1,40 @@
+# A lambda of top-level code uses the variables themselves, as in Python.
+
+n = 1
+f = lambda x: x + n
+n = 10
+print(f(1))
+
+ys = [1]
+size = lambda: len(ys)
+ys.append(2)
+print(size())
+
+fs: list[Callable[[], int]] = []
+for i in range(3):
+    fs.append(lambda: i)
+print([g() for g in fs])
+
+zs = [1]
+add: Callable[[int], None] = lambda v: zs.append(v)
+add(5)
+zs.append(6)
+add(7)
+print(zs)
+
+w = [3, 1, 2]
+k = 1
+k = 2
+print(sorted(w, key=lambda v: v % k), min(w, key=lambda v: -v * k), list(map(lambda v: v + k, w)), list(filter(lambda v: v > k, w)))
+
+s: str | None = "abc"
+length = lambda: len(s) if s is not None else -1
+s = None
+print(length())
+
+t = 0
+def ap(f: Callable[[], int]) -> int:
+    return f()
+for i in range(3):
+    t += ap(lambda: i * 2 + t)
+print(t)

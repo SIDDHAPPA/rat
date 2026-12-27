@@ -2,6 +2,7 @@
 
 use crate::ast::*;
 use crate::check::builtins::is_mutating_builtin_method;
+use crate::check::modes::callable_may_change;
 use crate::check::{is_read_only_method, CallInfo, CallKind, ParamMode, Typed, GLOBALS_ID};
 use crate::diagnostics::{Diagnostic, Span};
 use crate::parser::CHAIN_NAME;
@@ -152,6 +153,14 @@ fn changed_by_call<'a>(expr: &'a Expr, typed: &Typed) -> Vec<&'a str> {
         if !matches!(ty, Some(Type::Str)) && is_mutating_builtin_method(is_list, is_dict, method) {
             places.push(recv.as_ref());
         }
+    }
+    // Otherwise any `Callable` might change its arguments, which is not definite.
+    if matches!(cinfo.kind, CallKind::CallableValue) && typed.changing_callables.is_some() {
+        let changed = args.iter().enumerate().filter(|(i, a)| {
+            typed.node_types.get(&a.value.id).is_some_and(|t| t.is_mutable_value())
+                && callable_may_change(typed, callee, *i)
+        });
+        places.extend(changed.map(|(_, a)| &a.value));
     }
     if let Some(m) = call_modes(cinfo, callee, args, typed) {
         places.extend(m.receiver.filter(|(_, is_mut)| *is_mut).map(|(r, _)| r));

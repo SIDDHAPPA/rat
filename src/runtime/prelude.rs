@@ -3229,6 +3229,8 @@ impl<Args, R> RatFn<Args, R> {
 
 /// Collected output is written when there is this much of it, or after this time.
 const RAT_FULL: usize = 1 << 16;
+/// How much `readline` reads at once.
+const RAT_AHEAD: usize = 1 << 13;
 const RAT_SOON: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// An open file, and what was written to it but isn't on the disk yet.
@@ -3239,6 +3241,9 @@ struct RatOpenFile {
     written_at: Option<std::time::Instant>,
     /// Is output collected and written in big pieces? Only for normal files.
     collects: bool,
+    /// What `readline` has read from the file already. `ahead[used..]` is still to be given out.
+    ahead: Vec<u8>,
+    used: usize,
 }
 
 type RatFileSlot = std::sync::Mutex<Option<RatOpenFile>>;
@@ -3249,6 +3254,8 @@ static RAT_FILES: std::sync::Mutex<Vec<std::sync::Weak<RatFileSlot>>> = std::syn
 impl RatOpenFile {
     fn write(&mut self, s: &str) -> std::io::Result<()> {
         use std::io::Write;
+        // As in Python, writing goes on after what was read from the file.
+        (self.ahead, self.used) = (Vec::new(), 0);
         if !self.collects {
             return self.file.write_all(s.as_bytes());
         }
@@ -3268,6 +3275,39 @@ impl RatOpenFile {
         let result = self.file.write_all(&self.text);
         self.text.clear();
         result
+    }
+
+    fn read(&mut self) -> std::io::Result<String> {
+        use std::io::Read;
+        self.flush()?;
+        let mut text = String::new();
+        let ahead = std::mem::take(&mut self.ahead);
+        let used = std::mem::take(&mut self.used);
+        (&ahead[used..]).chain(&mut self.file).read_to_string(&mut text)?;
+        Ok(text)
+    }
+
+    fn read_line(&mut self) -> std::io::Result<String> {
+        use std::io::Read;
+        self.flush()?;
+        let mut line = Vec::new();
+        loop {
+            let rest = &self.ahead[self.used..];
+            if let Some(end) = rest.iter().position(|b| *b == b'\n') {
+                line.extend_from_slice(&rest[..=end]);
+                self.used += end + 1;
+                break;
+            }
+            line.extend_from_slice(rest);
+            self.used = 0;
+            self.ahead.resize(RAT_AHEAD, 0);
+            let read = self.file.read(&mut self.ahead);
+            self.ahead.truncate(*read.as_ref().unwrap_or(&0));
+            if read? == 0 {
+                break;
+            }
+        }
+        Ok(String::from_utf8_lossy(&line).into_owned())
     }
 
     /// For when no code is left that could catch an exception.
@@ -3381,7 +3421,7 @@ fn rat_open_or(path: &str, mode: &str) -> Result<RatFile, RatPayload> {
     // Rust code of the program may look at the file at any time.
     let collects = !mode.starts_with('r') || mode.contains('+');
     let collects = collects && !RAT_USES_RUST_CODE && file.metadata().is_ok_and(|m| m.is_file());
-    let open = RatOpenFile { file, path: path.to_string(), text: Vec::new(), written_at: None, collects };
+    let open = RatOpenFile { file, path: path.to_string(), text: Vec::new(), written_at: None, collects, ahead: Vec::new(), used: 0 };
     let inner = std::sync::Arc::new(std::sync::Mutex::new(Some(open)));
     if collects {
         let mut files = rat_lock(&RAT_FILES);
@@ -3392,16 +3432,11 @@ fn rat_open_or(path: &str, mode: &str) -> Result<RatFile, RatPayload> {
 }
 
 fn rat_file_read(f: &RatFile) -> String {
-    use std::io::Read;
     let mut guard = f.inner.lock().unwrap_or_else(|e| e.into_inner());
     let Some(file) = guard.as_mut() else {
         rat_raise("ValueError", "I/O operation on closed file.".to_string());
     };
-    let mut buf = String::new();
-    if let Err(e) = file.flush().and_then(|_| file.file.read_to_string(&mut buf)) {
-        std::panic::resume_unwind(rat_io_err(e, &f.path));
-    }
-    buf
+    file.read().unwrap_or_else(|e| std::panic::resume_unwind(rat_io_err(e, &f.path)))
 }
 
 fn rat_file_readlines(f: &RatFile) -> Vec<String> {
@@ -3424,29 +3459,11 @@ fn rat_file_readlines(f: &RatFile) -> Vec<String> {
 }
 
 fn rat_file_readline(f: &RatFile) -> String {
-    use std::io::Read;
     let mut guard = f.inner.lock().unwrap_or_else(|e| e.into_inner());
     let Some(file) = guard.as_mut() else {
         rat_raise("ValueError", "I/O operation on closed file.".to_string());
     };
-    if let Err(e) = file.flush() {
-        std::panic::resume_unwind(rat_io_err(e, &f.path));
-    }
-    let mut bytes = Vec::new();
-    let mut b = [0u8; 1];
-    loop {
-        match file.file.read(&mut b) {
-            Ok(0) => break,
-            Ok(_) => {
-                bytes.push(b[0]);
-                if b[0] == b'\n' {
-                    break;
-                }
-            }
-            Err(e) => std::panic::resume_unwind(rat_io_err(e, &f.path)),
-        }
-    }
-    String::from_utf8_lossy(&bytes).to_string()
+    file.read_line().unwrap_or_else(|e| std::panic::resume_unwind(rat_io_err(e, &f.path)))
 }
 
 fn rat_file_write(f: &RatFile, s: &str) -> i64 {

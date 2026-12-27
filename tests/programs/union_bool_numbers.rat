@@ -1,0 +1,21 @@
+# `True` is 1 and `False` is 0, also in a union.
+
+def orders(x: bool | int | str, y: bool | float) -> None:
+    print(x == 1, x != 1, 1 == x, x == y, y == True, y == 1, 1.0 == y, x == True, x == 2)
+orders(True, True)
+orders(1, 1.0)
+orders("a", False)
+orders(0, 0.0)
+
+def optional(x: bool | int | None) -> None:
+    print(x == 1, x != 0, x == None, x in [0, 1], x in (1, 2))
+optional(True)
+optional(None)
+optional(0)
+
+x: float | bool = False
+print(x != 0, x == 0)
+
+def both(a: int | bool, b: int | bool) -> bool:
+    return a == b
+print(both(1, True), both(0, False), both(2, True))

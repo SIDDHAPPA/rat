@@ -24,8 +24,8 @@ f = push
 f(g[1])
 f(g[len(g) - 2])
 print(g)
-for row in g:
-    f(row)
+for i in range(len(g)):
+    f(g[i])
 print(g)
 def total(k: Callable[[float, str | None], str]) -> str:
     return k(1, None) + k(2, "x")

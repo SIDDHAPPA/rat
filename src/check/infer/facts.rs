@@ -338,6 +338,13 @@ impl<'a> Checker<'a> {
         self.lose_facts(|(n, _)| is_global(n));
     }
 
+    /// A function was called. It may give shared variables a new value and change their fields.
+    fn lose_facts_in_function(&mut self) {
+        let set = std::mem::take(&mut self.set_by_functions);
+        self.lose_facts(|(n, _)| is_global(n) && (n.contains('.') || set.contains(n)));
+        self.set_by_functions = set;
+    }
+
     /// The object at `path` was changed in place, so its fields may be None now.
     pub(super) fn lose_fields(&mut self, path: &str) {
         self.lose_facts(|(n, _)| is_inside(n, path));
@@ -368,7 +375,7 @@ impl<'a> Checker<'a> {
             _ => false,
         };
         if !is_builtin {
-            self.lose_global_facts();
+            self.lose_facts_in_function();
         }
         if let ExprKind::Attr { value, name } = &callee.kind {
             if self.changes.changes_self.contains(name) {

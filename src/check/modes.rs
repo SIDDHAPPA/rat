@@ -1,7 +1,7 @@
 use crate::ast::*;
 use crate::check::is_read_only_method;
 use crate::check::builtins::is_mutating_builtin_method;
-use crate::check::{CallInfo, CallKind, FuncSig, ParamMode, Typed};
+use crate::check::{CallInfo, ChangingCallables, CallKind, FuncSig, ParamMode, Typed};
 use crate::nest::{is_inner, is_shared};
 use crate::types::Type;
 use std::collections::{HashMap, HashSet};
@@ -68,6 +68,8 @@ pub fn analyze_modes(program: &Program, typed: &mut Typed) {
         let mut changed = false;
         let snapshot_sigs = typed.func_sigs.clone();
         typed.rebound_params.clear();
+
+        changed |= find_changing_callables(program, typed);
 
         for (sig_key, fdef) in &fn_bodies {
             let mut rebound: HashSet<String> = HashSet::new();
@@ -279,6 +281,138 @@ pub fn analyze_modes(program: &Program, typed: &mut Typed) {
         let modes = sig.params.iter().zip(&sig.param_modes);
         names.retain(|n| modes.clone().any(|(p, m)| p.name == *n && *m == ParamMode::BorrowMut));
     }
+}
+
+/// Adds to `changing_callables` what the modes so far say. Returns whether there was something new.
+fn find_changing_callables(program: &Program, typed: &mut Typed) -> bool {
+    let Some(callables) = &typed.changing_callables else {
+        return false;
+    };
+    let mut found = HashSet::new();
+    let mut visit = |e: &Expr| {
+        if let Some(sig) = typed.fn_values.get(&e.id).and_then(|f| typed.func_sigs.get(f)) {
+            let params: Vec<Type> = sig.params.iter().map(|p| p.ty.clone()).collect();
+            let changed = sig.param_modes.iter().enumerate().filter(|(_, m)| **m == ParamMode::BorrowMut);
+            found.extend(changed.map(|(i, _)| (params.clone(), i, sig.ret != Type::None)));
+        }
+        if let (ExprKind::Lambda { params, body }, Some(Type::Fn(types, ret))) = (&e.kind, typed.node_types.get(&e.id)) {
+            let mut mutated = HashSet::new();
+            visit_expr(body, &typed.func_sigs, typed, &mut HashSet::new(), &mut mutated);
+            let changed = params.iter().enumerate().filter(|(_, p)| mutated.contains(&p.name));
+            found.extend(changed.map(|(i, _)| (types.clone(), i, **ret != Type::None)));
+        }
+    };
+    walk_program(program, &mut visit);
+    found.retain(|f| !callables.known.contains(f));
+    let is_new = !found.is_empty();
+    typed.changing_callables.iter_mut().for_each(|c| c.known.extend(found.drain()));
+    is_new
+}
+
+fn walk_program(program: &Program, visit: &mut dyn FnMut(&Expr)) {
+    for f in crate::constants::functions(program) {
+        walk_stmts(&f.body, visit);
+    }
+    for item in &program.items {
+        if let TopItem::Stmt(s) = item {
+            walk_stmts(std::slice::from_ref(s), visit);
+        }
+    }
+}
+
+/// Finds the functions that generic code gets, through its parameters or in a field.
+pub fn callables_in_generic(program: &Program, typed: &Typed) -> ChangingCallables {
+    fn add(ty: &Type, out: &mut HashSet<Vec<Type>>) {
+        match ty {
+            Type::Fn(params, _) => {
+                out.insert(params.clone());
+            }
+            Type::List(t) | Type::Optional(t) | Type::Mutex(t) | Type::Gen(t) | Type::Task(t) => add(t, out),
+            Type::Dict(_, t) | Type::HashDict(_, t) => add(t, out),
+            Type::Tuple(ts) | Type::Union(ts) | Type::GenericClass(_, ts) | Type::Enum(_, ts) => {
+                ts.iter().for_each(|t| add(t, out));
+            }
+            _ => {}
+        }
+    }
+    let is_plain_fn = |key: &str| typed.func_sigs.get(key).is_some_and(|s| s.type_params.is_empty());
+    let is_plain_class = |name: &str| typed.classes.get(name).is_some_and(|c| c.type_params.is_empty());
+    let mut in_generic = HashSet::new();
+    walk_program(program, &mut |e| {
+        let ExprKind::Call { args, .. } = &e.kind else {
+            return;
+        };
+        let is_plain = match typed.call_info.get(&e.id).map(|c| &c.kind) {
+            Some(CallKind::UserFn(f)) => is_plain_fn(f),
+            Some(CallKind::ClassInit(c) | CallKind::ClassFieldInit(c)) => is_plain_class(c),
+            Some(CallKind::ClassMethod { class_name, method }) => {
+                is_plain_class(class_name) && is_plain_fn(&format!("{}::{}", class_name, method))
+            }
+            Some(CallKind::Builtin(_)) => true,
+            _ => false,
+        };
+        if !is_plain {
+            args.iter().filter_map(|a| typed.node_types.get(&a.value.id)).for_each(|t| add(t, &mut in_generic));
+        }
+    });
+    // `box.f = change`
+    let mut stored = |stmts: &[Stmt]| visit_assigned(stmts, &mut |value| {
+        typed.node_types.get(&value.id).into_iter().for_each(|t| add(t, &mut in_generic));
+    });
+    for f in crate::constants::functions(program) {
+        stored(&f.body);
+    }
+    for item in &program.items {
+        if let TopItem::Stmt(s) = item {
+            stored(std::slice::from_ref(s));
+        }
+    }
+    ChangingCallables { known: HashSet::new(), in_generic }
+}
+
+/// Visits every value that is stored in a field or an item.
+fn visit_assigned(stmts: &[Stmt], visit: &mut dyn FnMut(&Expr)) {
+    for s in stmts {
+        if let StmtKind::Assign { target, value, .. } = &s.kind {
+            if !matches!(target.kind, ExprKind::Name(_)) {
+                visit(value);
+            }
+        }
+        s.blocks().into_iter().for_each(|b| visit_assigned(b, visit));
+    }
+}
+
+/// May a call of the `Callable` in `callee` change its argument number `i`?
+pub fn callable_may_change(typed: &Typed, callee: &Expr, i: usize) -> bool {
+    let Some(callables) = &typed.changing_callables else {
+        return true;
+    };
+    let Some(Type::Fn(params, ret)) = typed.node_types.get(&callee.id) else {
+        return true;
+    };
+    // A type parameter can stand for anything, and a class for its subclasses.
+    let is_open = |t: &Type| {
+        matches!(t, Type::Param(_) | Type::Optional(_) | Type::Union(_) | Type::Protocol(_) | Type::Unknown)
+    };
+    let fits = |a: &[Type], b: &[Type]| {
+        a.len() == b.len()
+            && a.iter().zip(b).all(|(a, b)| {
+                is_open(a) || is_open(b) || std::mem::discriminant(a) == std::mem::discriminant(b)
+            })
+    };
+    // Only what generic code got can be called with a `T`.
+    let is_generic = params.iter().any(|t| matches!(t, Type::Param(_)));
+    let is_param = |t: &Type| matches!(t, Type::Param(_));
+    let is_passed_on = |g: &[Type], types: &[Type]| g.iter().zip(types).any(|(g, t)| is_param(g) != is_param(t));
+    let reaches_generic =
+        |types: &[Type]| callables.in_generic.iter().any(|g| fits(g, types) && !is_passed_on(g, types));
+    let needs_value = **ret != Type::None && !is_open(ret);
+    callables.known.iter().any(|(types, n, gives_value)| {
+        *n == i
+            && (*gives_value || !needs_value)
+            && fits(types, params)
+            && (!is_generic || reaches_generic(types))
+    })
 }
 
 /// Is this `__init__`, or the copy of it that `super().__init__()` calls?
@@ -761,7 +895,10 @@ fn visit_expr(
                     CallKind::CallableValue => {
                         visit_expr(callee, sigs, typed, rebound, mutated);
                         // The function isn't known here, so assume it modifies its arguments.
-                        for a in args {
+                        for (i, a) in args.iter().enumerate() {
+                            if !callable_may_change(typed, callee, i) {
+                                continue;
+                            }
                             let is_mutable = typed
                                 .node_types
                                 .get(&a.value.id)

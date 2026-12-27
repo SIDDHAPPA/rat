@@ -1519,7 +1519,7 @@ impl<'a> Codegen<'a> {
         for t in &union {
             let can = match item {
                 Some(item) => self.typed.converts(t, item.not_none()),
-                None => is_in || self.comparable(t, other_ty),
+                None => is_in || self.comparable(t, other_ty) || is_number(t) && is_number(other_ty),
             };
             if !can {
                 continue;
@@ -1640,6 +1640,16 @@ impl<'a> Codegen<'a> {
             CmpOp::Gt => ">",
             _ => ">=",
         };
+        if a.ty != b.ty && is_number(&a.ty) && is_number(&b.ty) && (a.ty == Type::Bool || b.ty == Type::Bool) {
+            // `True` is 1.
+            let number = |v: String, own: &Type, other: &Type| match (own, other) {
+                (Type::Bool, Type::Float) => format!("(({}) as i64 as f64)", v),
+                (Type::Bool, _) => format!("(({}) as i64)", v),
+                _ => format!("({})", v),
+            };
+            let (l, r) = (self.operand_val(a, ctx), self.operand_val(b, ctx));
+            return format!("({} {} {})", number(l, &a.ty, &b.ty), sym, number(r, &b.ty, &a.ty));
+        }
         if a.ty.is_numeric() && b.ty.is_numeric() && a.ty != b.ty {
             let (l, r) = (self.operand_val(a, ctx), self.operand_val(b, ctx));
             // A small number is the same as a float.
@@ -3831,6 +3841,11 @@ fn lent_modes(sig: &crate::check::FuncSig) -> Vec<ParamMode> {
             m => *m,
         })
         .collect()
+}
+
+/// Can values of this type be equal to an int?
+fn is_number(ty: &Type) -> bool {
+    ty.is_numeric() || *ty == Type::Bool
 }
 
 /// The variable that the place `e`, such as `x.a[0]`, starts at.

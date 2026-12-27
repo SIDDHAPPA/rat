@@ -47,6 +47,8 @@ pub fn resolve_names(program: &mut Program) -> Result<(), Vec<Diagnostic>> {
         names: Vec::new(),
         constants: constants::find(program).constants,
         in_script: false,
+        in_later: false,
+        runs_now: false,
         locals: HashSet::new(),
         used: Vec::new(),
         top_names,
@@ -120,6 +122,10 @@ struct Renamer {
     constants: HashMap<String, Constant>,
     /// Top-level code reads the variables themselves.
     in_script: bool,
+    /// In a lambda of top-level code that can run after its variables have changed.
+    in_later: bool,
+    /// The next expression is a function that is only used by the call it is given to.
+    runs_now: bool,
     /// The variables of the function. They hide constants with the same name.
     locals: HashSet<String>,
     /// Constants that need a function.
@@ -288,6 +294,7 @@ impl Renamer {
     }
 
     fn expr(&mut self, e: &mut Expr) {
+        let runs_now = std::mem::take(&mut self.runs_now);
         match &mut e.kind {
             ExprKind::Name(n) => {
                 if let Some((_, new)) = self.names.iter().rev().find(|(old, _)| old == n) {
@@ -296,7 +303,7 @@ impl Renamer {
                     let name = n.clone();
                     if let Some(kind) = self.read_constant(&name, e.span) {
                         e.kind = kind;
-                    } else if !self.in_script
+                    } else if (!self.in_script || self.in_later)
                         && !self.in_default
                         && !self.locals.contains(&name)
                         && self.top_names.contains(&name)
@@ -326,7 +333,10 @@ impl Renamer {
                 for p in params {
                     self.names.push((p.name.clone(), p.name.clone()));
                 }
+                let outside = self.in_later;
+                self.in_later |= self.in_script && !runs_now;
                 self.expr(body);
+                self.in_later = outside;
                 self.names.truncate(depth);
             }
             ExprKind::Binary { left, right, .. }
@@ -354,7 +364,15 @@ impl Renamer {
                     }
                 }
                 self.expr(callee);
-                args.iter_mut().for_each(|a| self.expr(&mut a.value));
+                let sorts = match &callee.kind {
+                    ExprKind::Name(f) => matches!(f.as_str(), "sorted" | "min" | "max"),
+                    ExprKind::Attr { name, .. } => name == "sort",
+                    _ => false,
+                };
+                for (i, a) in args.iter_mut().enumerate() {
+                    self.runs_now = sorts && a.name.as_deref() == Some("key") || maps && i == 0;
+                    self.expr(&mut a.value);
+                }
             }
             ExprKind::Slice {
                 value,

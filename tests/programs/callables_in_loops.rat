@@ -1,0 +1,56 @@
+# Giving a loop item to a function that calls a `Callable` with it.
+
+def check[T](x: T, f: Callable[[T], bool]) -> bool:
+    return f(x)
+def count[T](xs: list[T], f: Callable[[T], bool]) -> int:
+    n = 0
+    for x in xs:
+        if check(x, f):
+            n += 1
+    return n
+print(count([1, 2, 3], lambda x: x > 1))
+
+class M[T]:
+    f: Callable[[T], int]
+    def go(self, xs: list[T]) -> int:
+        t = 0
+        for x in xs:
+            t += self.one(x)
+        return t
+    def one(self, x: T) -> int:
+        return self.f(x)
+print(M[int](lambda v: v * 2).go([1, 2, 3]))
+
+XS = [3, 1, 2]
+def app(xs: list[int], f: Callable[[list[int]], int]) -> int:
+    return f(xs)
+def go() -> int:
+    return app(XS, lambda v: len(v)) + app(XS, lambda v: v[0])
+print(go(), XS)
+
+class P:
+    v: int
+def holds(p: P, f: Callable[[P], bool]) -> bool:
+    return f(p)
+def grow(xs: list[int]) -> None:
+    xs.append(1)
+def run(f: Callable[[list[int]], None], xs: list[int]) -> None:
+    f(xs)
+ys = [1]
+run(grow, ys)
+ps = [P(1)]
+for p in ps:
+    print(holds(p, lambda q: q.v > 0), ys)
+
+d = {"a": P(1), "b": P(5)}
+print([k for k, p in d.items() if holds(p, lambda q: q.v > 2)])
+for p in d.values():
+    print(holds(p, lambda q: q.v > 2))
+def show(xs: list[int]) -> int:
+    return len(xs)
+size: Callable[[list[int]], int] = show
+for zs in [ys, ys]:
+    print(size(zs))
+rows = [[1], [2, 3]]
+for row in rows:
+    print(size(row))

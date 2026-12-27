@@ -1,0 +1,9 @@
+class P:
+    v: int
+def bump(p: P) -> None:
+    p.v += 1
+f: Callable[[P], None] = bump
+ps = [P(1), P(2)]
+for x in ps:
+    f(x)
+print(ps[0].v)

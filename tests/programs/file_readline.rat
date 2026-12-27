@@ -1,0 +1,37 @@
+# `readline` reads ahead. Everything else must go on where it stopped.
+
+import os
+
+path = "/tmp/rat_readline_test.txt"
+with open(path, "w") as f:
+    f.write("one\ntwo é\n\nfour" + "x" * 9000 + "\nlast")
+with open(path) as f:
+    print(repr(f.readline()), repr(f.readline()), repr(f.readline()))
+    print(len(f.readline()), repr(f.read()), repr(f.readline()), repr(f.read()))
+with open(path) as f:
+    f.readline()
+    print([len(s) for s in f.readlines()])
+with open(path) as f:
+    print(f.readline().strip())
+    for line in f:
+        print(len(line))
+
+os.remove(path)
+
+path = "/tmp/rat_readline_test.txt"
+w = open(path, "w")
+w.write("a\n")
+w.close()
+r = open(path)
+print(repr(r.readline()), repr(r.readline()))
+w = open(path, "a")
+w.write("b\nc")
+w.close()
+print(repr(r.readline()), repr(r.readline()), repr(r.readline()))
+
+r = open(path, "r+")
+print(repr(r.readline()))
+r.write("B")
+r.close()
+print(repr(open(path).read()))
+os.remove(path)

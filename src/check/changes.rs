@@ -8,6 +8,8 @@ use crate::ast::*;
 use crate::check::builtins::{
     BUILTIN_NAMES, DICT_MUTATING_METHODS, LIST_MUTATING_METHODS, SET_MUTATING_METHODS,
 };
+use crate::constants::{assigned_names, functions};
+use crate::scope::is_global;
 use std::collections::HashSet;
 
 #[derive(Clone, Debug, Default)]
@@ -103,6 +105,36 @@ pub fn replaced_fields(program: &Program) -> HashSet<String> {
             TopItem::Enum(e) => e.methods.iter().for_each(|m| visit(&m.body, &mut out)),
             TopItem::Stmt(s) => visit(std::slice::from_ref(s), &mut out),
             _ => {}
+        }
+    }
+    out
+}
+
+/// The global and shared variables that a call can give a new value. That a function sets a
+/// variable of its own doesn't count: only the functions inside it can do that during a call.
+pub fn set_by_functions(program: &Program) -> HashSet<String> {
+    let is_task = |e: &Expr| {
+        matches!(&e.kind, ExprKind::Call { callee, .. } if matches!(&callee.kind, ExprKind::Name(n) if n == "spawn"))
+    };
+    let mut has_tasks = false;
+    for f in functions(program) {
+        has_tasks |= f.is_async;
+        walk_stmts(&f.body, &mut |e| has_tasks |= is_task(e));
+    }
+    let mut out = HashSet::new();
+    for item in &program.items {
+        if let TopItem::Stmt(s) = item {
+            walk_stmts(std::slice::from_ref(s), &mut |e| has_tasks |= is_task(e));
+        }
+    }
+    for f in functions(program) {
+        let is_own = |n: &str| !has_tasks && f.shares.iter().any(|s| s.name == n);
+        for s in &f.body {
+            assigned_names(s, &mut |n| {
+                if is_global(n) && !is_own(n) {
+                    out.insert(n.to_string());
+                }
+            });
         }
     }
     out

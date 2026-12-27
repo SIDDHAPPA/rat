@@ -1,4 +1,6 @@
-xs = [1]
-f = lambda y: xs.append(y)
-f(2)
-print(xs)
+def main() -> None:
+    xs = [1]
+    f = lambda y: xs.append(y)
+    f(2)
+    print(xs)
+main()

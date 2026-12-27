@@ -1,0 +1,72 @@
+# Calling a function that only reads a variable doesn't undo a check of it.
+
+def case0(s: str | None) -> int:
+    def g() -> int:
+        return 0 if s is None else 1
+    if s is None:
+        return -1
+    n = g()
+    return n + len(s)
+print(case0("ab"))
+
+def case1(s: int | str) -> int:
+    def g() -> str:
+        return str(s)
+    if isinstance(s, int):
+        print(g())
+        return s + 1
+    return len(s)
+print(case1(4), case1("abc"))
+
+def case2(s: str | None) -> int:
+    def g() -> bool:
+        return s is not None
+    if s and g():
+        return len(s)
+    return 0
+print(case2("ab"))
+
+def case3(items: list[int], sep: str | None) -> str:
+    def join(xs: list[int]) -> str:
+        return (sep if sep is not None else ",").join(str(x) for x in xs)
+    if sep is None:
+        return join(items)
+    a = join(items)
+    return a + sep.upper()
+print(case3([1, 2], "x"))
+
+def case4() -> int:
+    s: str | None = "ab"
+    def look() -> bool:
+        return s is not None
+    def drop() -> None:
+        nonlocal s
+        s = None
+    if s is not None:
+        look()
+        n = 0 if s is None else len(s)
+        drop()
+        return n + (0 if s is None else 100)
+    return -1
+print(case4())
+
+def case5(s: str | None, d: int) -> int:
+    def g() -> int:
+        if s is None:
+            return 0
+        if d > 0:
+            return case5(None, d - 1) + len(s)
+        return len(s)
+    return g()
+print(case5("ab", 2))
+
+cur: str | None = None
+def show() -> str:
+    return "x"
+def set_cur() -> None:
+    global cur
+    cur = "hello"
+set_cur()
+if cur is not None:
+    print(show())
+    print(cur if cur is not None else "none")
