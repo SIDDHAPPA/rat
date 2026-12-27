@@ -1,0 +1,50 @@
+class Node:
+    count = 0
+    def __init__(self, val: int) -> None:
+        self._val = val
+        self.next: Node | None = None
+        Node.count += 1
+    @property
+    def val(self) -> int:
+        return self._val
+    @val.setter
+    def val(self, v: int) -> None:
+        self._val = v * 2
+    def __str__(self) -> str:
+        return f"<{self._val}>"
+    def __repr__(self) -> str:
+        return f"Node({self._val})"
+    def __eq__(self, o: object) -> bool:
+        return isinstance(o, Node) and o._val == self._val
+    def __lt__(self, o: "Node") -> bool:
+        return self._val < o._val
+    def __len__(self) -> int:
+        n = 1
+        cur = self.next
+        while cur is not None:
+            n += 1
+            cur = cur.next
+        return n
+    def __iter__(self):
+        cur: Node | None = self
+        while cur is not None:
+            yield cur._val
+            cur = cur.next
+    def __add__(self, k: int) -> "Node":
+        return Node(self._val + k)
+a = Node(3)
+a.next = Node(1)
+a.next.next = Node(2)
+assert a.next is not None and a.next.next is not None
+a.next.val = 5
+a.next.val += 1
+print(a.next.val, str(a), a, [a, a.next], len(a), list(a), Node.count)
+q = a.next
+q2 = q.next
+assert q2 is not None
+print(a == Node(3), a != Node(3), a < q, sorted([a, q, q2]), max([a, q]), a in [Node(3)], a + 4)
+for v in a:
+    if v == 3:
+        a.next.val = 1
+    print(v)
+print(sum(a), min(a), 2 in a)

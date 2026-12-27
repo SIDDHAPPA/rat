@@ -1,0 +1,27 @@
+class Num:
+    def __init__(self, v: int) -> None:
+        self.v = v
+class Op:
+    def __init__(self, op: str, l: "Op | Num", r: "Op | Num") -> None:
+        self.op = op
+        self.l = l
+        self.r = r
+def ev(e: Op | Num) -> int:
+    if isinstance(e, Num):
+        return e.v
+    x, y = ev(e.l), ev(e.r)
+    return x + y if e.op == "+" else x * y
+def swap(e: Op | Num) -> None:
+    if isinstance(e, Op):
+        e.l, e.r = e.r, e.l
+        e.op = "+" if e.op == "*" else "*"
+        swap(e.l)
+        swap(e.r)
+t = Op("+", Num(2), Op("*", Num(3), Num(4)))
+u = t
+print(ev(t))
+swap(t)
+print(ev(u), u.op, isinstance(u.l, Op), u is t)
+xs: list[Op | Num] = [t, Num(1)]
+swap(xs[0])
+print(ev(t), ev(xs[0]))

@@ -1,0 +1,44 @@
+class TN:
+    def __init__(self) -> None:
+        self.kids: dict[str, TN] = {}
+        self.end = False
+class Trie:
+    def __init__(self) -> None:
+        self.root = TN()
+    def add(self, w: str) -> None:
+        cur = self.root
+        for ch in w:
+            cur = cur.kids.setdefault(ch, TN())
+        cur.end = True
+    def add2(self, w: str) -> None:
+        cur = self.root
+        for ch in w:
+            if ch not in cur.kids:
+                cur.kids[ch] = TN()
+            cur = cur.kids[ch]
+        cur.end = True
+    def find(self, w: str) -> TN | None:
+        cur = self.root
+        for ch in w:
+            nxt = cur.kids.get(ch)
+            if nxt is None:
+                return None
+            cur = nxt
+        return cur
+    def words(self, pre: str) -> list[str]:
+        out: list[str] = []
+        def go(n: TN, s: str) -> None:
+            if n.end:
+                out.append(s)
+            for ch, k in sorted(n.kids.items(), key=lambda p: p[0]):
+                go(k, s + ch)
+        n = self.find(pre)
+        if n is not None:
+            go(n, pre)
+        return out
+t = Trie()
+for w in ["car", "card", "care", "cat", "dog", "do"]:
+    t.add(w)
+for w in ["cab", "dot"]:
+    t.add2(w)
+print(t.words("ca"), t.words("do"), t.words("x"), t.find("ca") is not None)

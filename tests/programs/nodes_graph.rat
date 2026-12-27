@@ -1,0 +1,36 @@
+class Vertex:
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self.neighbors: list[Vertex] = []
+        self.seen = False
+        self.dist = -1
+    def connect(self, other: Vertex) -> None:
+        self.neighbors.append(other)
+        other.neighbors.append(self)
+vs = {n: Vertex(n) for n in "abcdefg"}
+for e in ["ab", "bc", "cd", "ae", "ef", "fd"]:
+    vs[e[0]].connect(vs[e[1]])
+def bfs(start: Vertex) -> list[str]:
+    start.dist = 0
+    q = [start]
+    order = []
+    while q:
+        v = q.pop(0)
+        order.append(v.name)
+        for n in v.neighbors:
+            if n.dist < 0:
+                n.dist = v.dist + 1
+                q.append(n)
+    return order
+print(bfs(vs["a"]), {k: v.dist for k, v in vs.items()})
+def dfs(v: Vertex, out: list[str]) -> None:
+    v.seen = True
+    out.append(v.name)
+    for n in v.neighbors:
+        if not n.seen:
+            dfs(n, out)
+o: list[str] = []
+dfs(vs["d"], o)
+print(o, vs["g"].seen, [n.name for n in vs["d"].neighbors])
+vs["a"].neighbors[0].name = "B"
+print(vs["b"].name, vs["c"].neighbors[0].name, vs["a"].neighbors[0] is vs["b"], vs["a"] is not vs["b"])

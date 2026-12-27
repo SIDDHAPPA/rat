@@ -1,0 +1,39 @@
+class T:
+    def __init__(self, v: int, parent: "T | None" = None) -> None:
+        self.v = v
+        self.parent = parent
+        self.kids: list[T] = []
+    def add(self, v: int) -> "T":
+        t = T(v, self)
+        self.kids.append(t)
+        return t
+    def depth(self) -> int:
+        d = 0
+        cur = self.parent
+        while cur is not None:
+            d += 1
+            cur = cur.parent
+        return d
+    def root(self) -> "T":
+        return self if self.parent is None else self.parent.root()
+    def total(self) -> int:
+        return self.v + sum(k.total() for k in self.kids)
+    def bump(self) -> None:
+        self.v += 1
+        if self.parent:
+            self.parent.bump()
+r = T(1)
+a = r.add(2)
+b = r.add(3)
+c = a.add(4)
+d = c.add(5)
+d.bump()
+print(d.depth(), d.root().v, r.total(), a.v, b.v, c.v, d.v, d.root() is r)
+d.root().v = 100
+print(r.v, r.kids[0].kids[0].kids[0] is d, len(r.kids))
+r.kids[1].add(9).add(10).bump()
+print(r.total(), [k.v for k in r.kids], b.kids[0].v)
+a.kids.remove(c)
+print(len(a.kids), r.total())
+r.kids.sort(key=lambda k: -k.v)
+print([k.v for k in r.kids], r.kids.index(a))

@@ -1,0 +1,29 @@
+class N:
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self.links: list[N] = []
+    def __repr__(self) -> str:
+        return f"N({self.name}, {len(self.links)})"
+a, b = N("a"), N("b")
+a.links.append(b)
+b.links.append(a)
+a.links.append(a)
+print(a, a.links, a.links[0].links[0] is a, a.links[-1] == a, b in a.links, a == b, a != b)
+a.links.remove(a)
+print(a.links, a.links.index(b), a.links.count(b))
+seen: dict[str, N] = {}
+def go(n: N) -> None:
+    if n.name in seen:
+        return
+    seen[n.name] = n
+    for m in n.links:
+        go(m)
+go(a)
+print(sorted(seen), seen["b"] is b)
+pairs = [(n.name, n) for n in [b, a]]
+for name, n in pairs:
+    n.name = name * 2
+print(a, b, [p[1].name for p in pairs])
+x: N | None = a
+y: N | None = None
+print(x is a, x is not None, y is None, x is y, x == a, y == x, y != a)

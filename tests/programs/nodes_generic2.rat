@@ -1,0 +1,20 @@
+class Box[T]:
+    def __init__(self, v: T, nxt: "Box[T] | None" = None) -> None:
+        self.v = v
+        self.nxt = nxt
+        self.all: list[T] = [v]
+    def last(self) -> "Box[T]":
+        cur = self
+        while cur.nxt is not None:
+            cur = cur.nxt
+        return cur
+    def put(self, v: T) -> "Box[T]":
+        self.last().nxt = Box(v)
+        self.all.append(v)
+        return self
+b = Box("x").put("y").put("z")
+print(b.last().v, b.all, b.nxt.v if b.nxt else None)
+c = Box([1])
+c.v.append(2)
+c.put([3]).last().v.append(4)
+print(c.v, c.last().v)

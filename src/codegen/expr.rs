@@ -1,11 +1,12 @@
 use crate::format_spec::FormatSpec;
 use crate::ast::*;
 use crate::check::builtins::is_mutating_builtin_method;
+use crate::check::shared::Writes;
 use crate::check::text_methods::{text_method, Arg};
 use crate::check::{AttrKind, CallKind, FormatPart, ParamMode};
 use crate::codegen::giving::{is_super_init_key, version_suffix};
 use crate::codegen::raising::RETURNS_ERR;
-use crate::codegen::{Codegen, FnCtx};
+use crate::codegen::{Codegen, FnCtx, SHARED_OBJECT};
 use crate::constants::constant_read;
 use crate::parser::{AT_LEAST, COLUMNS, EXACTLY, EXCEPTION, FOLD, FORMAT, JSON_DUMPS, JSON_LOADS, MERGE, NO_NAMES, SET_SLICE, TYPE_NAME, UNPACK};
 use crate::nest::is_shared;
@@ -58,8 +59,8 @@ impl<'a> Codegen<'a> {
         }
     }
 
-    pub fn wrap_some(val: String, inner: &Type) -> String {
-        if matches!(inner, Type::Class(_) | Type::GenericClass(_, _)) {
+    pub fn wrap_some(&self, val: String, inner: &Type) -> String {
+        if self.typed.is_boxed(inner) {
             format!("Some(std::boxed::Box::new({}))", val)
         } else {
             format!("Some({})", val)
@@ -75,7 +76,7 @@ impl<'a> Codegen<'a> {
             let whole = self.typed.narrowed_union.get(&expr.id).map(|(t, _)| t);
             let ty = whole.or(class.map(|(t, _)| t)).or(node_ty).unwrap_or(&Type::Unknown);
             // Generic code holds a `T | None` field without a box.
-            let is_boxed = matches!(ty, Type::Class(_) | Type::GenericClass(_, _))
+            let is_boxed = self.typed.is_boxed(ty)
                 && !matches!(self.declared_field(expr), Some(Type::Optional(t)) if matches!(**t, Type::Param(_)));
             let deref = if is_boxed { "**" } else { "*" };
             let get = if mutable { "as_mut" } else { "as_ref" };
@@ -145,7 +146,10 @@ impl<'a> Codegen<'a> {
                     .unwrap_or(Type::Unknown);
                 let is_dyn = !is_self_base
                     && matches!(&vt, Type::Class(cn) if self.typed.dyn_classes.contains(cn));
-                let base = self.emit_place(value, ctx);
+                let base = match self.is_shared_object(value) {
+                    true => self.shared_object(value, ctx),
+                    false => self.emit_place(value, ctx),
+                };
                 let p = if is_dyn {
                     format!("(*({}).__rat_get_{}())", base, name)
                 } else {
@@ -161,7 +165,13 @@ impl<'a> Codegen<'a> {
                     .cloned()
                     .unwrap_or(Type::Unknown);
                 let idx = self.emit_expr_val(index, ctx);
-                match vt {
+                if is_place_expr(value) && !self.is_repeatable(index) && !matches!(vt, Type::Tuple(_)) {
+                    return self.emit_item_after(expr, value, index, idx, ctx);
+                }
+                // The list is only needed until the item is found.
+                let during = self.changes_in(index);
+                let outer = std::mem::replace(&mut self.during, during);
+                let place = match vt {
                     Type::List(_) => {
                         let base = self.emit_ref(value, ctx);
                         format!("(*{})", self.emit_checked(expr.id, "rat_at", &format!("{}, {}", base, idx)))
@@ -184,9 +194,84 @@ impl<'a> Codegen<'a> {
                         }
                     }
                     _ => self.emit_expr_val(expr, ctx),
-                }
+                };
+                self.during = outer;
+                place
             }
             _ => self.emit_expr_val(expr, ctx),
+        }
+    }
+
+    /// `value[index]`, where working out `index` runs code that can change `value`.
+    fn emit_item_after(&mut self, expr: &Expr, value: &Expr, index: &Expr, idx: String, ctx: &FnCtx) -> String {
+        let mut lets = String::new();
+        let object = self.object_first(value, &[index], ctx);
+        if let Some((_, tmp, v)) = &object {
+            lets.push_str(&format!("let {} = {}; ", tmp, v));
+        }
+        let later = [CallArg { name: None, value: index.clone(), span: index.span }];
+        let is_kept = match self.typed.shared_part(value) {
+            Some((_, _, field)) => !self.replaced_by(&later).contains(&field.to_string()),
+            None => self.keeps_object(value, &later) || !self.is_touched(value, later.iter()),
+        };
+        let at = self.fresh_tmp();
+        let base = match is_kept {
+            true => {
+                lets.push_str(&format!("let {} = {}; ", at, idx));
+                self.emit_ref(value, ctx)
+            }
+            false => {
+                // The index gives the variable another list, and this is about the old one.
+                let old = self.fresh_tmp();
+                let v = self.emit_ref(value, ctx);
+                lets.push_str(&format!("let {} = ({}).clone(); let {} = {}; ", old, v, at, idx));
+                format!("&{}", old)
+            }
+        };
+        if let Some((id, ..)) = object {
+            self.ready_args.remove(&id);
+        }
+        let item = match self.node_type(value) {
+            Type::Dict(_, _) => self.emit_checked(expr.id, "rat_dict_ref", &format!("{}, &({})", base, at)),
+            Type::Str => return format!("{{ {}{} }}", lets, self.emit_checked(expr.id, "rat_str_at", &format!("{}, {}", base, at))),
+            _ => self.emit_checked(expr.id, "rat_at", &format!("{}, {}", base, at)),
+        };
+        let item_tmp = self.fresh_tmp();
+        format!("{{ {}let {} = (*{}).clone(); {} }}", lets, item_tmp, item, item_tmp)
+    }
+
+    /// What code that runs while `e` is worked out may change in shared objects.
+    pub fn changes_in(&self, e: &Expr) -> Writes {
+        let mut out = Writes::default();
+        if !self.typed.shared.is_empty() {
+            self.typed.effects.during(self.typed, e, &mut out);
+        }
+        out
+    }
+
+    /// Can the place `e` get another value, or be gone, while a reference to it is in use?
+    fn may_change(&self, e: &Expr) -> bool {
+        let mut at = e;
+        while let Some((object, class, field)) = self.typed.shared_part(at).filter(|_| !self.during.is_empty()) {
+            if self.during.fields.contains(&(class.to_string(), field.to_string())) {
+                return true;
+            }
+            at = object;
+        }
+        false
+    }
+
+    /// Is `e` an object that other variables can have too?
+    pub fn is_shared_object(&self, e: &Expr) -> bool {
+        self.typed.is_handle_expr(e)
+    }
+
+    /// The shared object `e`, which exists for as long as its parts are used.
+    pub fn shared_object(&mut self, e: &Expr, ctx: &FnCtx) -> String {
+        let p = self.emit_place(e, ctx);
+        match is_place_expr(e) && self.may_change(e) {
+            true => format!("({}).clone()", p),
+            false => p,
         }
     }
 
@@ -222,7 +307,10 @@ impl<'a> Codegen<'a> {
             && !self.gives_unboxed(expr)
         {
             let p = self.emit_place(expr, ctx);
-            format!("&({})", p)
+            match self.may_change(expr) {
+                true => format!("&(({}).clone())", p),
+                false => format!("&({})", p),
+            }
         } else if let (ExprKind::Str(s), Type::Str) = (&expr.kind, self.node_type(expr)) {
             // Made once, not each time the program gets here.
             format!("(rat_text!({:?}))", s)
@@ -270,6 +358,9 @@ impl<'a> Codegen<'a> {
                 let is_dyn = !is_self_base
                     && matches!(&vt, Type::Class(cn) if self.typed.dyn_classes.contains(cn));
                 let base = match &value.kind {
+                    _ if self.is_shared_object(value) => {
+                        format!("{}.rat_mut()", self.shared_object(value, ctx))
+                    }
                     ExprKind::Name(n) if !self.is_narrowed(value) && !is_global(n) => {
                         self.emit_place(value, ctx)
                     }
@@ -365,7 +456,7 @@ impl<'a> Codegen<'a> {
         match (got, want) {
             (Type::None, Type::Optional(_)) => format!("{{ let _ = {}; None }}", v),
             (Type::Optional(g), Type::Optional(w)) => {
-                let is_class = |t: &Type| matches!(t, Type::Class(_) | Type::GenericClass(_, _));
+                let is_class = |t: &Type| self.typed.is_boxed(t);
                 let item = if is_class(g) { "*__rat_x" } else { "__rat_x" };
                 let new = self.coerce(item.to_string(), g, w);
                 if new == item {
@@ -377,7 +468,7 @@ impl<'a> Codegen<'a> {
                 }
             }
             (Type::Unknown, Type::Optional(_)) => v,
-            (_, Type::Optional(w)) if matches!(got, Type::Union(_)) => Self::wrap_some(self.coerce(v, got, w), w),
+            (_, Type::Optional(w)) if matches!(got, Type::Union(_)) => self.wrap_some(self.coerce(v, got, w), w),
             (Type::Union(g), Type::Union(w)) if g.iter().all(|t| w.contains(t)) || w.iter().all(|t| g.contains(t)) => v,
             (Type::Union(g), _) => {
                 let arms: String = g
@@ -398,7 +489,7 @@ impl<'a> Codegen<'a> {
                     false => format!("{}({})", member.variant(), v),
                 }
             }
-            (_, Type::Optional(w)) => Self::wrap_some(self.coerce(v, got, w), w),
+            (_, Type::Optional(w)) => self.wrap_some(self.coerce(v, got, w), w),
             (Type::Class(_), Type::Exception) => format!("({}).rat_exc()", v),
             (Type::Int, Type::Float) => format!("({} as f64)", v),
             (Type::Class(sub), Type::Class(sup))
@@ -620,11 +711,11 @@ impl<'a> Codegen<'a> {
 
     /// Generic code holds a `T | None` as `Option<T>`, but elsewhere an `A | None` is an
     /// `Option<Box<A>>`. Is this the first when `T` is filled in as `actual`?
-    fn is_unboxed(declared: &Type, actual: &Type) -> bool {
+    fn is_unboxed(&self, declared: &Type, actual: &Type) -> bool {
         let (Type::Optional(d), Type::Optional(a)) = (declared, actual) else {
             return false;
         };
-        matches!(**d, Type::Param(_)) && matches!(**a, Type::Class(_) | Type::GenericClass(_, _))
+        matches!(**d, Type::Param(_)) && self.typed.is_boxed(a)
     }
 
     /// Does a place of type `actual` hold just what generic code expects for `declared`?
@@ -666,7 +757,7 @@ impl<'a> Codegen<'a> {
             ExprKind::Call { .. } => self.declared_return(expr),
             _ => None,
         };
-        declared.is_some_and(|d| Self::is_unboxed(d, &self.node_type(expr)))
+        declared.is_some_and(|d| self.is_unboxed(d, &self.node_type(expr)))
     }
 
     fn declared_return(&self, call: &Expr) -> Option<&Type> {
@@ -683,7 +774,7 @@ impl<'a> Codegen<'a> {
     fn emit_arg(&mut self, arg: &Expr, declared: &Type, ctx: &FnCtx) -> String {
         let want = self.arg_type(arg, declared);
         let v = self.emit_value_coerced(arg, Some(&want), ctx);
-        if Self::is_unboxed(declared, &want) {
+        if self.is_unboxed(declared, &want) {
             self.unbox_option(arg, v)
         } else {
             v
@@ -714,7 +805,10 @@ impl<'a> Codegen<'a> {
         if let Some(tmp) = self.ready_args.get(&expr.id) {
             return tmp.clone();
         }
+        let during = self.changes_in(expr);
+        let outer = std::mem::replace(&mut self.during, during);
         let v = self.emit_plain_val(expr, ctx);
+        self.during = outer;
         if self.gives_unboxed(expr) {
             format!("({}).map(std::boxed::Box::new)", v)
         } else {
@@ -827,14 +921,14 @@ impl<'a> Codegen<'a> {
                     };
                     return match (self.typed.narrowed.contains(&expr.id), &ty) {
                         (false, _) => v,
-                        (true, Type::Class(_) | Type::GenericClass(_, _)) => format!("(*({}).unwrap())", v),
+                        (true, ty) if self.typed.is_boxed(ty) => format!("(*({}).unwrap())", v),
                         (true, _) => format!("({}).unwrap()", v),
                     };
                 }
                 if self.typed.is_specific(&expr.id) {
                     format!("({}).clone()", self.narrowed_place(expr, p, false))
                 } else if self.typed.narrowed.contains(&expr.id) {
-                    if matches!(ty, Type::Class(_) | Type::GenericClass(_, _)) {
+                    if self.typed.is_boxed(&ty) {
                         format!("(*({}).clone().unwrap())", p)
                     } else if ty.is_copy() {
                         format!("({}).unwrap()", p)
@@ -881,7 +975,7 @@ impl<'a> Codegen<'a> {
                     };
                     return match (self.typed.narrowed.contains(&expr.id), &ty) {
                         (false, _) => v,
-                        (true, Type::Class(_) | Type::GenericClass(_, _)) => {
+                        (true, ty) if self.typed.is_boxed(ty) => {
                             format!("(*rat_not_none({}))", v)
                         }
                         (true, _) => format!("rat_not_none({})", v),
@@ -1307,7 +1401,13 @@ impl<'a> Codegen<'a> {
         let mut refs = Vec::new();
         for (i, a) in args.iter().enumerate() {
             if self.is_changed_later(args, i) {
+                let later: Vec<&Expr> = args[i + 1..].iter().map(|a| &a.value).collect();
+                let object = self.object_first(&a.value, &later, ctx);
                 refs.push(self.emit_ref(&a.value, ctx));
+                if let Some((id, tmp, v)) = object {
+                    self.ready_args.remove(&id);
+                    out.push_str(&format!("let {} = {}; ", tmp, v));
+                }
                 continue;
             }
             let t = self.fresh_tmp();
@@ -1353,8 +1453,24 @@ impl<'a> Codegen<'a> {
             return format!("format!(\"{{}}{{}}\", {}, {})", l, r);
         }
         if op == BinOp::Add && matches!(lt, Type::List(_)) && matches!(rt, Type::List(_)) {
+            // `xs + [f(xs)]` starts with the list as it is after the call.
+            let both = (!self.is_repeatable(right)).then(|| {
+                [left, right].map(|e| CallArg { name: None, value: e.clone(), span: e.span })
+            });
+            let is_late = both.is_some_and(|both| self.is_changed_later(&both, 0));
+            let object = is_late.then(|| self.object_first(left, &[right], ctx)).flatten();
             let l = self.emit_expr_val(left, ctx);
             let r = self.emit_expr_val(right, ctx);
+            if is_late {
+                let first = object.map(|(id, tmp, v)| {
+                    self.ready_args.remove(&id);
+                    format!("let {} = {}; ", tmp, v)
+                });
+                return format!(
+                    "{{ {}let __rat_r = {}; let mut __rat_l = {}; __rat_l.extend(__rat_r); __rat_l }}",
+                    first.unwrap_or_default(), r, l
+                );
+            }
             return format!("{{ let mut __rat_l = {}; __rat_l.extend({}); __rat_l }}", l, r);
         }
         if op == BinOp::Mul && lt == Type::Str && rt == Type::Int {
@@ -1614,6 +1730,11 @@ impl<'a> Codegen<'a> {
         if matches!(op, CmpOp::Eq | CmpOp::NotEq) && a.ty != b.ty && (is_optional(a) || is_optional(b)) {
             return self.emit_compare_optional(op, a, b, ctx);
         }
+        if matches!(op, CmpOp::Is | CmpOp::IsNot) && self.typed.is_handle(&a.ty) && self.typed.is_handle(&b.ty) {
+            let sym = if op == CmpOp::Is { "==" } else { "!=" };
+            let (l, r) = (self.operand_ref(a, ctx), self.operand_ref(b, ctx));
+            return format!("(rat_same_id({}) {} rat_same_id({}))", l, sym, r);
+        }
         if let Some(test) = self.emit_compare_union(op, a, b, ctx) {
             return test;
         }
@@ -1676,7 +1797,19 @@ impl<'a> Codegen<'a> {
                         return format!("{}({{ let __rat_i = {}; ({}).contains(&__rat_i) }})", neg, l, r);
                     }
                 }
-                let (l, r) = (self.operand_ref(a, ctx), self.operand_ref(b, ctx));
+                let (mut l, r) = (self.operand_ref(a, ctx), self.operand_ref(b, ctx));
+                if matches!((&a.source, &b.source), (OperandSource::Expr(e), OperandSource::Expr(o))
+                    if !self.is_repeatable(e) && !matches!(o.kind, ExprKind::Str(_)))
+                {
+                    // `f(xs) in xs` looks in the list as it is after the call.
+                    let first = std::mem::replace(&mut l, self.fresh_tmp());
+                    let place = match b.ty {
+                        Type::List(_) | Type::Set(_) => format!("({}).contains({})", r, l),
+                        Type::Dict(_, _) => format!("({}).contains_key({})", r, l),
+                        _ => format!("({}).contains(({}).as_str())", r, l),
+                    };
+                    return format!("{}({{ let {} = {}; {} }})", neg, l, first, place);
+                }
                 return match b.ty {
                     Type::List(_) | Type::Set(_) => format!("{}({}).contains({})", neg, r, l),
                     Type::Dict(_, _) => format!("{}({}).contains_key({})", neg, r, l),
@@ -1796,9 +1929,9 @@ impl<'a> Codegen<'a> {
             Type::Optional(t) => Operand {
                 ty: (**t).clone(),
                 is_place: true,
-                source: OperandSource::Temp(match **t {
-                    Type::Class(_) | Type::GenericClass(_, _) => format!("(**{})", name),
-                    _ => format!("(*{})", name),
+                source: OperandSource::Temp(match self.typed.is_boxed(t) {
+                    true => format!("(**{})", name),
+                    false => format!("(*{})", name),
                 }),
             },
             other => Operand {
@@ -2014,6 +2147,12 @@ impl<'a> Codegen<'a> {
             return "()".to_string();
         };
         match &cinfo.kind {
+            CallKind::UserFn(f) if f == "copy__deepcopy" && !self.typed.shared.is_empty() => {
+                format!("rat_deepcopy({})", self.emit_ref(&args[0].value, ctx))
+            }
+            CallKind::UserFn(f) if f == "copy__copy" && self.is_shared_object(&args[0].value) => {
+                format!("({}).rat_copy()", self.emit_ref(&args[0].value, ctx))
+            }
             CallKind::UserFn(fname) => {
                 let sig = self.typed.func_sigs.get(fname).unwrap();
                 let mut modes = lent_modes(sig);
@@ -2095,7 +2234,10 @@ impl<'a> Codegen<'a> {
                 }
                 fields.sort_by_key(|(order, _)| *order);
                 let fields: Vec<String> = fields.into_iter().map(|(_, f)| f).collect();
-                let inner = format!("{} {{ {} }}", rc, fields.join(", "));
+                let inner = match self.typed.shared.contains(cname) {
+                    true => format!("rat_share({}{} {{ {} }})", rc, SHARED_OBJECT, fields.join(", ")),
+                    false => format!("{} {{ {} }}", rc, fields.join(", ")),
+                };
                 if self.typed.dyn_classes.contains(cname) {
                     format!("{}Dyn::{}({})", rc, rc, self.held(cname, &inner))
                 } else {
@@ -2113,6 +2255,15 @@ impl<'a> Codegen<'a> {
                 let key = format!("{}::{}", class_name, method);
                 if !self.typed.func_sigs[&key].self_mut {
                     let mut recv_str = self.emit_receiver(recv, ctx);
+                    if self.is_touched(recv, args.iter()) && self.self_enum(recv, ctx).is_none() {
+                        if self.is_shared_object(recv) || !self.keeps_object(recv, args) {
+                            let object = format!("&(({}).clone())", recv_str);
+                            return self.emit_method_on(call_id, &object, None, &key, &cinfo.arg_map, args, ctx);
+                        }
+                        // The arguments change the object, so they come first.
+                        let root = root_name(recv);
+                        return self.emit_method_on(call_id, &recv_str, root, &key, &cinfo.arg_map, args, ctx);
+                    }
                     let modes = &self.typed.func_sigs[&key].param_modes;
                     if let Some(copy) =
                         self.receiver_copy(recv, &recv_str, &key, &cinfo.arg_map, args, modes)
@@ -2634,6 +2785,14 @@ impl<'a> Codegen<'a> {
     /// Can the arguments after the one at `i` change the object that it stands for in place?
     fn is_changed_later(&self, args: &[CallArg], i: usize) -> bool {
         let e = &args[i].value;
+        if self.is_shared_object(e) {
+            return false;
+        }
+        if let Some((_, class, field)) = self.typed.shared_part(e).filter(|_| self.node_type(e).is_mutable_value()) {
+            let part = (class.to_string(), field.to_string());
+            return !self.replaced_by(&args[i + 1..]).contains(&part.1)
+                && args[i + 1..].iter().any(|a| self.changes_in(&a.value).fields.contains(&part));
+        }
         let Some(root) = root_name(e).filter(|_| self.node_type(e).is_mutable_value()) else {
             return false;
         };
@@ -2651,16 +2810,74 @@ impl<'a> Codegen<'a> {
             found
         });
         // If the place may hold another object afterwards, then this is about the old one.
-        !uses.is_empty() && (self.keeps_object(e) || uses.iter().all(|x| only_uses(x, e, root)))
+        !uses.is_empty() && (self.keeps_object(e, &args[i + 1..]) || uses.iter().all(|x| only_uses(x, e, root)))
     }
 
-    /// Does the place `e` keep its object while other code runs?
-    fn keeps_object(&self, e: &Expr) -> bool {
-        match &e.kind {
-            ExprKind::Attr { value, name } => !self.replaced_fields.contains(name) && self.keeps_object(value),
-            ExprKind::Name(_) => true,
-            _ => false,
+    /// Can `later`, which runs after the place `e` was looked up, change the variable it is in?
+    fn is_touched<'e>(&self, e: &Expr, mut later: impl Iterator<Item = &'e CallArg>) -> bool {
+        if !is_place_expr(e) || self.node_type(e).is_copy() {
+            return false;
         }
+        let is_plain = matches!(e.kind, ExprKind::Name(_));
+        let is_object = self.is_shared_object(e);
+        let Some(root) = root_name(e).filter(|_| !(is_plain && is_object)) else { return false };
+        later.any(|a| {
+            let mut found = false;
+            a.value.walk(&mut |x| {
+                if !found && matches!(x.kind, ExprKind::Call { .. }) && !self.is_repeatable(x) {
+                    x.walk(&mut |y| found |= is_object || matches!(&y.kind, ExprKind::Name(n) if n == root));
+                }
+            });
+            found
+        })
+    }
+
+    /// The names of the fields that the calls in `args` can give a new value.
+    fn replaced_by(&self, args: &[CallArg]) -> HashSet<&String> {
+        let mut replaced = HashSet::new();
+        for a in args {
+            a.value.walk(&mut |x| {
+                let Some(info) = self.typed.call_info.get(&x.id) else { return };
+                match (&info.kind, info.kind.function_key()) {
+                    (CallKind::Builtin(_) | CallKind::BuiltinMethod { .. } | CallKind::MathFn(_), _) => {}
+                    (CallKind::ClassMethod { class_name, .. }, _) if self.typed.dyn_classes.contains(class_name) => {
+                        replaced.extend(&self.replaced_fields)
+                    }
+                    (_, Some(key)) => replaced.extend(self.replaced_in_calls.get(&key).into_iter().flatten()),
+                    _ => replaced.extend(&self.replaced_fields),
+                }
+            });
+        }
+        replaced
+    }
+
+    /// Does the place `e` keep its object while the calls in `args` run?
+    fn keeps_object(&self, e: &Expr, args: &[CallArg]) -> bool {
+        fn keeps(e: &Expr, replaced: &HashSet<&String>) -> bool {
+            match &e.kind {
+                ExprKind::Attr { value, name } => !replaced.contains(name) && keeps(value, replaced),
+                ExprKind::Name(_) => true,
+                _ => false,
+            }
+        }
+        keeps(e, &self.replaced_by(args))
+    }
+
+    /// If working out `e`, which comes after the shared object that `place` is a part of, can do
+    /// more than read, the object has to be looked up first. Gives its id, a variable for it, and
+    /// its value.
+    pub fn object_first(&mut self, place: &Expr, e: &[&Expr], ctx: &FnCtx) -> Option<(NodeId, String, String)> {
+        let (object, ..) = self.typed.shared_part(place)?;
+        if matches!(object.kind, ExprKind::Name(_))
+            || self.ready_args.contains_key(&object.id)
+            || self.is_repeatable(object) && e.iter().all(|e| self.is_repeatable(e))
+        {
+            return None;
+        }
+        let value = self.emit_expr_val(object, ctx);
+        let tmp = self.fresh_tmp();
+        self.ready_args.insert(object.id, tmp.clone());
+        Some((object.id, tmp, value))
     }
 
     /// Must arguments be stored in variables first, to run in the order they are written?
@@ -2735,6 +2952,7 @@ impl<'a> Codegen<'a> {
         // (position in the call, `let`), sorted at the end.
         let mut lets: Vec<(usize, String)> = Vec::new();
         let mut out = MappedArgs::default();
+        let mut objects = Vec::new();
 
         for (pi, p) in params.iter().enumerate() {
             let mode = modes.get(pi).copied().unwrap_or(ParamMode::Owned);
@@ -2747,6 +2965,13 @@ impl<'a> Codegen<'a> {
                 continue;
             };
             // `f(xs, xs.pop())` gives `f` the list as it is after the `pop`.
+            if late.get(order) == Some(&true) {
+                let later: Vec<&Expr> = args[order + 1..].iter().map(|a| &a.value).collect();
+                if let Some((id, tmp, v)) = self.object_first(expr_ref, &later, ctx) {
+                    lets.push((order, format!("let {} = {}; ", tmp, v)));
+                    objects.push(id);
+                }
+            }
             let order = if late.get(order) == Some(&true) { order + args.len() + 1 } else { order };
             let mut in_temp = |this: &mut Self, v: String| {
                 let tmp = this.fresh_tmp();
@@ -2755,7 +2980,7 @@ impl<'a> Codegen<'a> {
             };
             let want = self.arg_type(expr_ref, &p.ty);
             let got_ty = self.node_type(expr_ref);
-            let unboxed = Self::is_unboxed(&p.ty, &want);
+            let unboxed = self.is_unboxed(&p.ty, &want);
             let converts = unboxed
                 || got_ty != want
                     && !matches!(got_ty, Type::Unknown)
@@ -2785,7 +3010,14 @@ impl<'a> Codegen<'a> {
                         let v = self.emit_arg(expr_ref, &p.ty, ctx);
                         out.args.push(format!("&({})", v));
                     } else {
-                        out.args.push(self.emit_ref(expr_ref, ctx));
+                        let r = self.emit_ref(expr_ref, ctx);
+                        let is_late = args.iter().position(|a| a.value.id == expr_ref.id).is_some_and(|i| late[i]);
+                        let after = args.iter().skip_while(|a| a.value.id != expr_ref.id).skip(1);
+                        // `f(c.name, c.rename())` gives `f` the old name.
+                        match !is_late && self.is_touched(expr_ref, after) {
+                            true => out.args.push(format!("&(({}).clone())", r)),
+                            false => out.args.push(r),
+                        }
                     }
                 }
                 ParamMode::BorrowMut if lent_raw == Some(expr_ref.id) && self.typed.apart_args.contains(&expr_ref.id) => {
@@ -2842,6 +3074,7 @@ impl<'a> Codegen<'a> {
                 }
             }
         }
+        objects.iter().for_each(|id| drop(self.ready_args.remove(id)));
         lets.sort_by_key(|(order, _)| *order);
         out.before = lets.into_iter().map(|(_, l)| l).collect();
         out
@@ -2856,20 +3089,17 @@ impl<'a> Codegen<'a> {
         match (was, now) {
             (Type::Optional(w), Type::Optional(n)) => {
                 let item = self.uncoerce("__rat_x", w, n, false);
-                match w.as_ref() {
-                    Type::Class(_) | Type::GenericClass(_, _) => format!(
+                match self.typed.is_boxed(w) {
+                    true => format!(
                         "({}).map(|__rat_b| {{ let __rat_x = *__rat_b; std::boxed::Box::new({}) }})",
                         v, item
                     ),
-                    _ => format!("({}).map(|__rat_x| {})", v, item),
+                    false => format!("({}).map(|__rat_x| {})", v, item),
                 }
             }
             (_, Type::Optional(n)) => {
                 let item = self.uncoerce("__rat_x", was, n, plain);
-                let unbox = match n.as_ref() {
-                    Type::Class(_) | Type::GenericClass(_, _) => "*__rat_b",
-                    _ => "__rat_b",
-                };
+                let unbox = if self.typed.is_boxed(n) { "*__rat_b" } else { "__rat_b" };
                 format!(
                     "match {} {{ Some(__rat_b) => {{ let __rat_x = {}; {} }}, None => rat_raise(\"TypeError\", \"the function replaced its argument with None\".to_string()) }}",
                     v, unbox, item
@@ -2972,7 +3202,7 @@ impl<'a> Codegen<'a> {
             Type::Range => "range",
             Type::Exception => return format!("rat_class_name(&({}).kind)", p),
             Type::Optional(t) => {
-                let is_boxed = matches!(**t, Type::Class(_) | Type::GenericClass(_, _));
+                let is_boxed = self.typed.is_boxed(t);
                 let item = self.type_name(t, if is_boxed { "**__rat_x" } else { "*__rat_x" });
                 return format!("match &({}) {{ Some(__rat_x) => {}, None => \"NoneType\".to_string() }}", p, item);
             }
@@ -3010,7 +3240,7 @@ impl<'a> Codegen<'a> {
     pub fn instance_test(&self, ty: &Type, target: &str, p: &str) -> String {
         let (enum_name, mut classes) = match ty {
             Type::Optional(t) => {
-                let is_boxed = matches!(**t, Type::Class(_) | Type::GenericClass(_, _));
+                let is_boxed = self.typed.is_boxed(t);
                 let item = if is_boxed { "**__rat_x" } else { "*__rat_x" };
                 let test = self.instance_test(t, target, item);
                 return format!("({}).as_ref().is_some_and(|__rat_x| {})", p, test);
@@ -3063,6 +3293,12 @@ impl<'a> Codegen<'a> {
         args: &[CallArg],
         ctx: &FnCtx,
     ) -> String {
+        let values: Vec<&Expr> = args.iter().map(|a| &a.value).collect();
+        if let Some((id, tmp, object)) = self.object_first(recv, &values, ctx) {
+            let call = self.emit_builtin_method(call_id, recv, method, args, ctx);
+            self.ready_args.remove(&id);
+            return format!("{{ let {} = {}; {} }}", tmp, object, call);
+        }
         let rt = self
             .typed
             .node_types
@@ -3287,7 +3523,7 @@ impl<'a> Codegen<'a> {
                     }
                     let found = format!("({}).get({}).cloned()", r, k);
                     match v_ty.as_ref() {
-                        Type::Class(_) | Type::GenericClass(_, _) => {
+                        t if self.typed.is_boxed(t) => {
                             format!("{}.map(std::boxed::Box::new)", found)
                         }
                         Type::Optional(_) => format!("{}.flatten()", found),
@@ -3309,7 +3545,7 @@ impl<'a> Codegen<'a> {
                 "pop" if args.len() == 2 => {
                     let found = format!("({}).remove(&{})", self.emit_mut_ref(recv, ctx), arg_tmps[0]);
                     match (&args[1].value.kind, v_ty.as_ref()) {
-                        (ExprKind::None, Type::Class(_) | Type::GenericClass(..)) => {
+                        (ExprKind::None, t) if self.typed.is_boxed(t) => {
                             format!("{}.map(std::boxed::Box::new)", found)
                         }
                         (ExprKind::None, Type::Optional(_)) => format!("{}.flatten()", found),
@@ -3539,7 +3775,13 @@ impl<'a> Codegen<'a> {
                 let late: Vec<bool> = (0..args.len()).map(|i| self.is_changed_later(args, i)).collect();
                 if late.contains(&true) {
                     // `print(xs, xs.pop())` shows `xs` as it is after the `pop`.
-                    for (a, late) in args.iter().zip(&late) {
+                    let mut objects = Vec::new();
+                    for (i, (a, late)) in args.iter().zip(&late).enumerate() {
+                        let later: Vec<&Expr> = args[i + 1..].iter().map(|a| &a.value).collect();
+                        if let Some((id, tmp, v)) = late.then(|| self.object_first(&a.value, &later, ctx)).flatten() {
+                            lets.push_str(&format!("let {} = {}; ", tmp, v));
+                            objects.push(id);
+                        }
                         let v = if a.name.is_some() {
                             self.emit_expr_val(&a.value, ctx)
                         } else {
@@ -3558,6 +3800,7 @@ impl<'a> Codegen<'a> {
                             None => parts.push(v),
                         }
                     }
+                    objects.iter().for_each(|id| drop(self.ready_args.remove(id)));
                     return format!("{{ {}rat_print(&[{}], {}, {}); }}", lets, parts.join(", "), sep, end);
                 }
                 for a in args {
@@ -4046,7 +4289,7 @@ impl<'a> Codegen<'a> {
                     return format!("rat_next({})", found);
                 };
                 if *result != item {
-                    let boxed = matches!(item, Type::Class(_) | Type::GenericClass(_, _));
+                    let boxed = self.typed.is_boxed(&item);
                     return if boxed { format!("{}.map(std::boxed::Box::new)", found) } else { found };
                 }
                 let default = self.emit_value_coerced(&default.value, Some(&item), ctx);

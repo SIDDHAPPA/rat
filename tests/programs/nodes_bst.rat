@@ -1,0 +1,130 @@
+class TreeNode:
+    def __init__(self, key: int) -> None:
+        self.key = key
+        self.left: TreeNode | None = None
+        self.right: TreeNode | None = None
+class BST:
+    def __init__(self) -> None:
+        self.root: TreeNode | None = None
+    def insert(self, key: int) -> None:
+        if self.root is None:
+            self.root = TreeNode(key)
+            return
+        cur = self.root
+        while True:
+            if key < cur.key:
+                if cur.left is None:
+                    cur.left = TreeNode(key)
+                    return
+                cur = cur.left
+            elif key > cur.key:
+                if cur.right is None:
+                    cur.right = TreeNode(key)
+                    return
+                cur = cur.right
+            else:
+                return
+    def insert2(self, key: int) -> None:
+        parent = None
+        cur = self.root
+        while cur is not None:
+            parent = cur
+            cur = cur.left if key < cur.key else cur.right
+        node = TreeNode(key)
+        if parent is None:
+            self.root = node
+        elif key < parent.key:
+            parent.left = node
+        else:
+            parent.right = node
+    def contains(self, key: int) -> bool:
+        cur = self.root
+        while cur:
+            if key == cur.key:
+                return True
+            cur = cur.left if key < cur.key else cur.right
+        return False
+    def delete(self, key: int) -> bool:
+        parent = None
+        cur = self.root
+        while cur and cur.key != key:
+            parent = cur
+            if key < cur.key:
+                cur = cur.left
+            else:
+                cur = cur.right
+        if cur is None:
+            return False
+        if cur.left and cur.right:
+            succ_parent = cur
+            succ = cur.right
+            while succ.left:
+                succ_parent = succ
+                succ = succ.left
+            cur.key = succ.key
+            if succ_parent is cur:
+                succ_parent.right = succ.right
+            else:
+                succ_parent.left = succ.right
+            return True
+        child = cur.left if cur.left else cur.right
+        if parent is None:
+            self.root = child
+        elif parent.left is cur:
+            parent.left = child
+        else:
+            parent.right = child
+        return True
+    def min(self) -> int:
+        cur = self.root
+        assert cur is not None
+        while cur.left:
+            cur = cur.left
+        return cur.key
+    def delete_min(self) -> None:
+        if self.root is None:
+            return
+        if self.root.left is None:
+            self.root = self.root.right
+            return
+        cur = self.root
+        while cur.left and cur.left.left:
+            cur = cur.left
+        if cur.left:
+            cur.left = cur.left.right
+    def rotate_right(self) -> None:
+        y = self.root
+        if y is None or y.left is None:
+            return
+        x = y.left
+        y.left = x.right
+        x.right = y
+        self.root = x
+    def items(self) -> list[int]:
+        out: list[int] = []
+        def walk(n: TreeNode | None) -> None:
+            if n is None:
+                return
+            walk(n.left)
+            out.append(n.key)
+            walk(n.right)
+        walk(self.root)
+        return out
+def show(n: TreeNode | None) -> str:
+    return "." if n is None else f"({show(n.left)}{n.key}{show(n.right)})"
+t = BST()
+for k in [50, 30, 70, 20, 40, 60, 80, 65, 35]:
+    t.insert(k)
+for k in [45, 85, 10]:
+    t.insert2(k)
+print(t.items(), show(t.root))
+print(t.contains(65), t.contains(66), t.min())
+for k in [50, 20, 70, 99, 10, 30]:
+    print(k, t.delete(k), show(t.root))
+t.rotate_right()
+print(show(t.root))
+t.delete_min()
+print(show(t.root))
+for k in t.items():
+    t.delete(k)
+print(t.root is None, t.items())

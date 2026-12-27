@@ -1,0 +1,35 @@
+from collections import deque
+class T:
+    def __init__(self, v: int) -> None:
+        self.v = v
+        self.left: T | None = None
+        self.right: T | None = None
+def insert(root: T, v: int) -> None:
+    q = deque([root])
+    while q:
+        n = q.popleft()
+        if n.left is None:
+            n.left = T(v)
+            return
+        q.append(n.left)
+        if n.right is None:
+            n.right = T(v)
+            return
+        q.append(n.right)
+def show(n: T | None) -> str:
+    return "." if n is None else f"({show(n.left)}{n.v}{show(n.right)})"
+def invert(root: T | None) -> None:
+    stack = [root]
+    while stack:
+        n = stack.pop()
+        if n is None:
+            continue
+        n.left, n.right = n.right, n.left
+        stack.append(n.left)
+        stack.append(n.right)
+r = T(1)
+for i in range(2, 8):
+    insert(r, i)
+print(show(r))
+invert(r)
+print(show(r))

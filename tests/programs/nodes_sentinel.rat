@@ -1,0 +1,38 @@
+class Node:
+    def __init__(self, v: int = 0) -> None:
+        self.v = v
+        self.next: Node | None = None
+class L:
+    def __init__(self) -> None:
+        self.head = Node()
+    def add(self, v: int) -> None:
+        cur = self.head
+        while cur.next is not None and cur.next.v < v:
+            cur = cur.next
+        n = Node(v)
+        n.next = cur.next
+        cur.next = n
+    def drop(self, v: int) -> None:
+        prev = self.head
+        cur = prev.next
+        while cur is not None:
+            if cur.v == v:
+                prev.next = cur.next
+                cur = prev.next
+            else:
+                prev = cur
+                cur = cur.next
+    def items(self) -> list[int]:
+        out = []
+        cur = self.head.next
+        while cur is not None:
+            out.append(cur.v)
+            cur = cur.next
+        return out
+l = L()
+for x in [4, 2, 8, 2, 6]:
+    l.add(x)
+print(l.items())
+l.drop(2)
+l.drop(8)
+print(l.items())

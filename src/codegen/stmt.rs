@@ -1,5 +1,6 @@
 use crate::ast::*;
 use crate::check::changes::{field_path, is_inside};
+use crate::check::shared::Writes;
 use crate::check::{AttrKind, CallKind, ParamMode};
 use crate::codegen::expr::{literal_index, tuple_position};
 use crate::codegen::giving::{Guard, Guarded, How, Waiting};
@@ -262,7 +263,7 @@ impl<'a> Codegen<'a> {
         let undo = if self.declared_type(from) == self.declared_type(to) {
             vec![format!("let __rat_v = (*({})).clone();", source), format!("*({}) = __rat_v;", place)]
         } else {
-            let is_boxed = matches!(self.declared_type(to), Type::Class(_) | Type::GenericClass(_, _));
+            let is_boxed = self.typed.is_boxed(&self.declared_type(to));
             vec![
                 format!("if let Some(__rat_v) = (*({})).clone() {{", source),
                 format!("    *({}) = {}__rat_v;", place, if is_boxed { "*" } else { "" }),
@@ -480,10 +481,14 @@ impl<'a> Codegen<'a> {
                 self.last_loc = ("", 0);
             }
             StmtKind::For { target, iter, body } => {
+                // Some loops look at the items one by one.
+                let during = self.changes_in_loop(iter, body);
+                let outer = std::mem::replace(&mut self.during, during);
                 let (it_expr, char_at) = match self.emit_char_loop(target, iter, ctx) {
                     Some((items, at)) => (items, Some(at)),
                     None => (self.emit_for_iter(iter, ctx), None),
                 };
+                self.during = outer;
                 let it_var = self.fresh_tmp();
                 self.line(&format!("for {} in {} {{", it_var, it_expr));
                 self.indent += 1;
@@ -670,6 +675,25 @@ impl<'a> Codegen<'a> {
         self.last_loc = ("", 0);
     }
 
+    /// What a loop may change in shared objects while it still needs `iter`.
+    fn changes_in_loop(&self, iter: &Expr, body: &[Stmt]) -> Writes {
+        let mut out = Writes::default();
+        // The others are read before the loop starts.
+        let is_done = matches!(self.node_type(iter), Type::Range | Type::List(_) | Type::Set(_) | Type::Dict(..));
+        if self.typed.shared.is_empty() || is_done {
+            return out;
+        }
+        body.iter().for_each(|s| self.typed.effects.add_stmt(self.typed, s, true, &mut out));
+        let mut waits = false;
+        walk_stmts(body, &mut |e| {
+            waits |= matches!(self.typed.call_info.get(&e.id).map(|c| &c.kind), Some(CallKind::Builtin(f)) if f == YIELD);
+        });
+        if waits {
+            out.add(&self.typed.effects.all);
+        }
+        out
+    }
+
     /// Is this an exception with only a text, or nothing at all?
     fn is_plain_message(&self, callee: &Expr, args: &[CallArg]) -> bool {
         let is_plain = matches!(&callee.kind, ExprKind::Name(n) if self.typed.is_plain_exception(n));
@@ -697,6 +721,10 @@ impl<'a> Codegen<'a> {
             }
             _ => !self.gives_unboxed(target),
         };
+        // Others can see a shared object.
+        if self.is_shared_object(value) || self.typed.shared_part(value).is_some() {
+            return None;
+        }
         if !can_change || !matches!(self.declared_type(target), Type::Optional(_)) {
             return None;
         }
@@ -766,7 +794,14 @@ impl<'a> Codegen<'a> {
             ExprKind::Index { value: base, index }
                 if matches!(self.node_type(base), Type::Dict(_, _)) =>
             {
+                let object = self.object_first(base, &[index], ctx);
+                if let Some((_, tmp, object)) = &object {
+                    temps.push((tmp.clone(), object.clone()));
+                }
                 let map = self.emit_mut_place_with_temps(base, ctx, &mut temps);
+                if let Some((id, ..)) = object {
+                    self.ready_args.remove(&id);
+                }
                 let key = self.fresh_tmp();
                 temps.push((key.clone(), self.emit_expr_val(index, ctx)));
                 format!("({}).insert({}, {});", map, key, val)
@@ -852,7 +887,14 @@ impl<'a> Codegen<'a> {
 
         // As in Python: first the target's index, then the value.
         let mut temps = Vec::new();
+        let object = self.object_first(target, &[value], ctx);
+        if let Some((_, tmp, object)) = &object {
+            temps.push((tmp.clone(), object.clone()));
+        }
         let place = self.emit_mut_place_with_temps(target, ctx, &mut temps);
+        if let Some((id, ..)) = object {
+            self.ready_args.remove(&id);
+        }
         let is_list = matches!(tgt_ty, Type::List(_));
         // `self.n += self.f()` adds to what `self.n` was before the call.
         let in_place = tgt_ty.changes_in_place(op);
@@ -946,7 +988,17 @@ impl<'a> Codegen<'a> {
                     .unwrap_or(Type::Unknown);
                 let is_dyn = !is_self_base
                     && matches!(&vt, Type::Class(cn) if self.typed.dyn_classes.contains(cn));
-                let base = self.emit_mut_place_with_temps(value, ctx, temps);
+                let base = if !self.is_shared_object(value) {
+                    self.emit_mut_place_with_temps(value, ctx, temps)
+                } else if field_path(value).is_some() || self.ready_args.contains_key(&value.id) {
+                    format!("{}.rat_mut()", self.emit_place(value, ctx))
+                } else {
+                    // This may only be worked out once.
+                    let object = self.emit_expr_val(value, ctx);
+                    let tmp = self.fresh_tmp();
+                    temps.push((tmp.clone(), object));
+                    format!("{}.rat_mut()", tmp)
+                };
                 let p = if is_dyn {
                     format!("(*({}).__rat_get_{}_mut())", base, name)
                 } else {
@@ -965,7 +1017,14 @@ impl<'a> Codegen<'a> {
                     .get(&value.id)
                     .cloned()
                     .unwrap_or(Type::Unknown);
+                let object = self.object_first(value, &[index], ctx);
+                if let Some((_, tmp, object)) = &object {
+                    temps.push((tmp.clone(), object.clone()));
+                }
                 let base = self.emit_mut_place_with_temps(value, ctx, temps);
+                if let Some((id, ..)) = object {
+                    self.ready_args.remove(&id);
+                }
                 if let (Type::Tuple(ts), Some(i)) = (&vt, literal_index(index)) {
                     return format!("{}.{}", base, tuple_position(i, ts.len()));
                 }
@@ -1022,7 +1081,7 @@ impl<'a> Codegen<'a> {
         let is_mutex = matches!(ct, Type::Mutex(_));
         let is_object = !is_file && !is_mutex;
         let mut place = None;
-        if is_object && matches!(ctx_expr.kind, ExprKind::Name(_) | ExprKind::Attr { .. }) {
+        if is_object && !self.is_shared_object(ctx_expr) && matches!(ctx_expr.kind, ExprKind::Name(_) | ExprKind::Attr { .. }) {
             let mut temps = Vec::new();
             let found = self.emit_mut_place_with_temps(ctx_expr, ctx, &mut temps);
             place = temps.is_empty().then_some(found);
@@ -1272,7 +1331,7 @@ impl<'a> Codegen<'a> {
         if !matches!(pat.kind, PatternKind::Wildcard | PatternKind::Bind(_) | PatternKind::None | PatternKind::Or(_)) {
             if let Type::Optional(inner) = ty {
                 let inner_tmp = self.fresh_tmp();
-                let is_boxed_class = matches!(inner.as_ref(), Type::Class(_) | Type::GenericClass(_, _));
+                let is_boxed_class = self.typed.is_boxed(inner);
                 let inner_ref = if is_boxed_class {
                     format!("&**{}", inner_tmp)
                 } else {

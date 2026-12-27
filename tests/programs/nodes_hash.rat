@@ -1,0 +1,50 @@
+class Entry:
+    def __init__(self, key: str, value: int, next: "Entry | None" = None) -> None:
+        self.key = key
+        self.value = value
+        self.next = next
+class HashMap:
+    def __init__(self, size: int = 4) -> None:
+        self.size = size
+        self.buckets: list[Entry | None] = [None] * size
+        self.count = 0
+    def _index(self, key: str) -> int:
+        return sum(ord(c) for c in key) % self.size
+    def put(self, key: str, value: int) -> None:
+        i = self._index(key)
+        cur = self.buckets[i]
+        while cur:
+            if cur.key == key:
+                cur.value = value
+                return
+            cur = cur.next
+        self.buckets[i] = Entry(key, value, self.buckets[i])
+        self.count += 1
+    def get(self, key: str, default: int = -1) -> int:
+        cur = self.buckets[self._index(key)]
+        while cur:
+            if cur.key == key:
+                return cur.value
+            cur = cur.next
+        return default
+    def delete(self, key: str) -> bool:
+        i = self._index(key)
+        cur = self.buckets[i]
+        prev = None
+        while cur:
+            if cur.key == key:
+                if prev:
+                    prev.next = cur.next
+                else:
+                    self.buckets[i] = cur.next
+                self.count -= 1
+                return True
+            prev = cur
+            cur = cur.next
+        return False
+m = HashMap()
+for i in range(12):
+    m.put(f"k{i}", i)
+m.put("k3", 33)
+print(m.count, [m.get(f"k{i}") for i in range(13)])
+print(m.delete("k3"), m.delete("k3"), m.delete("k0"), m.count, [m.get(f"k{i}") for i in range(12)])

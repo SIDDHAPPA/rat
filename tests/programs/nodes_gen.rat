@@ -1,0 +1,55 @@
+from dataclasses import dataclass, field
+from typing import Optional, Iterator
+@dataclass
+class Tree:
+    val: int
+    left: Optional["Tree"] = None
+    right: Optional["Tree"] = None
+    tags: list[str] = field(default_factory=list)
+def insert(t: Optional[Tree], v: int) -> Tree:
+    if t is None:
+        return Tree(v)
+    if v < t.val:
+        t.left = insert(t.left, v)
+    else:
+        t.right = insert(t.right, v)
+    return t
+def inorder(t: Optional[Tree]) -> Iterator[int]:
+    if t:
+        yield from inorder(t.left)
+        yield t.val
+        yield from inorder(t.right)
+root = None
+for v in [5, 2, 8, 1, 9, 3]:
+    root = insert(root, v)
+print(list(inorder(root)), root)
+assert root is not None
+cur = root
+while cur.left:
+    cur = cur.left
+cur.tags.append("min")
+cur.val = 0
+print(root, root.left)
+def invert(t: Optional[Tree]) -> None:
+    if t is None:
+        return
+    t.left, t.right = t.right, t.left
+    invert(t.left)
+    invert(t.right)
+invert(root)
+print(list(inorder(root)), Tree(1, Tree(2)) == Tree(1, Tree(2)), Tree(1) == Tree(1, Tree(2)))
+stack = [root]
+while stack:
+    n = stack.pop()
+    n.val *= 2
+    if n.left:
+        stack.append(n.left)
+    if n.right:
+        stack.append(n.right)
+print(sum(inorder(root)))
+match root:
+    case Tree(val=v, left=Tree(val=w)):
+        root.val = 0
+        print(v, w, root.val)
+    case _:
+        print("no")

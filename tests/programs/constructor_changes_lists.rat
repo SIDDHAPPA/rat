@@ -1,11 +1,11 @@
 # Lists, dicts and strings that a constructor changes are given back as they were.
 class T:
-    kids: list[T]
+    kids: list[str]
     names: dict[str, list[int]]
     s: str
     grid: list[list[int]]
 
-    def __init__(self, kids: list[T], names: dict[str, list[int]], s: str, grid: list[list[int]], k: int):
+    def __init__(self, kids: list[str], names: dict[str, list[int]], s: str, grid: list[list[int]], k: int):
         self.kids = kids
         self.names = names
         self.s = s
@@ -13,13 +13,13 @@ class T:
         if k >= 100:
             return
         for i in range(3):
-            self.kids.append(T([], {}, str(i), [], 100))
+            self.kids.append(str(i))
             self.names[str(i)] = [k]
             self.s += str(i)
             self.grid.append([i])
             if k == i:
                 raise ValueError(f"{self}")
-        self.kids += [T([], {}, "x", [], 101)]
+        self.kids += ["x"]
         self.grid[0].append(9)
         self.grid[0][0] = 5
         if k == 3:
@@ -33,16 +33,16 @@ class T:
 
 
 class Rows:
-    rows: list[Rows]
+    rows: list[int]
     n: int
 
-    def __init__(self, rows: list[Rows], k: int):
+    def __init__(self, rows: list[int], k: int):
         self.rows = rows
         self.n = len(rows)
         if k < 3:
-            self.rows.append(Rows([], 9))
-            self.rows.extend([Rows([], 9)])
-            self.rows += [Rows([], 9)]
+            self.rows.append(9)
+            self.rows.extend([9])
+            self.rows += [9]
         if k == 1:
             raise ValueError(f"{self}")
         if k == 2:
@@ -50,7 +50,7 @@ class Rows:
             raise ValueError(f"{self}")
 
 
-def use_rows(rows: list[Rows], k: int):
+def use_rows(rows: list[int], k: int):
     row = Rows([], 9)
     row.rows = rows
     for j in range(3):
@@ -62,7 +62,7 @@ def use_rows(rows: list[Rows], k: int):
 
 
 for k in range(4):
-    use_rows([Rows([], 9), Rows([Rows([], 9)], 9)], k)
+    use_rows([9, 8], k)
 for k in range(6):
     t = T([], {"a": [1]}, "s", [[1], [2]], 100)
     for j in range(2):

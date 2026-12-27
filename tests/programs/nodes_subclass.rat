@@ -1,0 +1,13 @@
+class Shape:
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self.parts: list[Shape] = []
+class Sq(Shape):
+    def __init__(self, n: int) -> None:
+        super().__init__("sq")
+        self.n = n
+s = Shape("root")
+s.parts.append(Sq(3))
+for p in s.parts:
+    print(p.name)
+print(len(s.parts))

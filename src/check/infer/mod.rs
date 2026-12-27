@@ -172,6 +172,12 @@ pub fn found_types(program: &Program, values: &[Value]) -> (HashMap<String, Type
 /// (file, line and column) of the first assignment.
 type NoneFirst = HashMap<(usize, usize, usize), Type>;
 
+/// The error for `a is b` where Rat copies the values.
+pub fn cant_compare_identity(span: Span) -> Diagnostic {
+    Diagnostic::new("`is` only works with `None`, enum members and `bool`s in Rat", span)
+        .with_help("use `==` to compare the values")
+}
+
 pub fn infer_program(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
     let mut widened = HashSet::new();
     let mut none_first = HashMap::new();
@@ -183,9 +189,12 @@ pub fn infer_program(program: &Program) -> Result<Typed, Vec<Diagnostic>> {
             Err(diags) => first_errors.get_or_insert(diags),
         };
         let count = widened.len() + none_first.len();
-        widened.extend(failed);
         // The first type that a variable gets after None is the one it can have.
         let is_new = found.keys().any(|k| !none_first.contains_key(k));
+        // That may be all that is wrong.
+        if !is_new {
+            widened.extend(failed);
+        }
         found.into_iter().for_each(|(k, t)| {
             none_first.entry(k).or_insert(t);
         });
@@ -238,6 +247,9 @@ fn check_all<'a>(program: &'a Program, widened: &HashSet<NodeId>, none_first: &N
             rebound_params: HashMap::new(),
             user_exceptions: Vec::new(),
             dyn_classes: HashSet::new(),
+            shared: HashSet::new(),
+            effects: Default::default(),
+            same_objects: Vec::new(),
             class_descendants: HashMap::new(),
             class_bases: HashMap::new(),
             protocols: HashMap::new(),

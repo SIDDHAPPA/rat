@@ -1,0 +1,5 @@
+N(a, 2) [N(b, 1), N(a, 2)] True True True False True
+[N(b, 1)] 0 1
+['a', 'b'] True
+N(aa, 1) N(bb, 1) ['bb', 'aa']
+True True True False True False True

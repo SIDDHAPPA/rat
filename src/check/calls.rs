@@ -294,6 +294,9 @@ impl LostChanges<'_, '_> {
 
     /// Reports a change to what a property gave.
     fn report_property(&mut self, place: &Expr, span: Span) {
+        if self.typed.shared_part(place).is_some() {
+            return;
+        }
         let Some((name, is_class_var)) = property_of(place) else { return };
         let (message, help) = if is_class_var {
             (

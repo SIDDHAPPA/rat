@@ -331,21 +331,25 @@ impl<'a> Checker<'a> {
 
     pub(super) fn check_binary(
         &mut self,
-        id: NodeId,
+        expr: &Expr,
         op: BinOp,
-        left: &Expr,
-        right: &Expr,
-        span: Span,
+        (left, right): (&Expr, &Expr),
+        expected: Option<&Type>,
         in_cond: bool,
     ) -> Type {
-        let lt = self.check_expr(left, None, in_cond && matches!(op, BinOp::And | BinOp::Or));
+        let (id, span) = (expr.id, expr.span);
+        // `[None] * n` for a `list[Node | None]`.
+        let list = expected.map(|t| self.store.deep_resolve(t));
+        let list = list.filter(|t| matches!(op, BinOp::Mul | BinOp::Add) && matches!(t, Type::List(_)));
+        let wanted = |e: &Expr| list.as_ref().filter(|_| matches!(e.kind, ExprKind::List(_)));
+        let lt = self.check_expr(left, wanted(left), in_cond && matches!(op, BinOp::And | BinOp::Or));
         let known = match (op, self.known_facts(left)) {
             (BinOp::And, (yes, _)) => yes,
             (BinOp::Or, (_, no)) => no,
             _ => Facts::new(),
         };
         let (rt, _) = self.with_facts(known, |c| {
-            c.check_expr(right, None, in_cond && matches!(op, BinOp::And | BinOp::Or))
+            c.check_expr(right, wanted(right), in_cond && matches!(op, BinOp::And | BinOp::Or))
         });
         self.pin_unknown_operand(op, &lt, &rt);
         let rl = self.store.deep_resolve(&lt);

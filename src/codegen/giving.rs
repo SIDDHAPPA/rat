@@ -776,6 +776,9 @@ impl<'a> Finder<'_, 'a> {
         };
         is_place
             && has_default
+            // Others can see a shared object, and copying a pointer to one is cheap.
+            && !typed.is_handle_expr(e)
+            && typed.shared_part(e).is_none()
             && field_path(e).is_some_and(|p| !self.has_tasks || !is_global(root_of(&p)))
             && !self.cg.gives_unboxed(e)
             && !typed.is_specific(&e.id)

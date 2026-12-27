@@ -1,0 +1,51 @@
+class N:
+    def __init__(self, v: int) -> None:
+        self.v = v
+        self.xs: list[int] = [v]
+        self.kids: list[N] = []
+        self.d: dict[str, int] = {"v": v}
+        self.s = "s" + str(v)
+def grow(n: N) -> int:
+    n.xs.append(len(n.xs))
+    n.s += "!"
+    n.d[n.s] = len(n.xs)
+    return len(n.xs)
+a = N(1)
+b = a
+for x in list(a.xs):
+    grow(b)
+for x in list(a.xs):
+    if len(b.xs) < 9:
+        grow(b)
+print(a.xs, b.s, a.d)
+i = 0
+for ch in a.s:
+    grow(b)
+    i += 1
+print(i, len(a.s))
+a.xs[grow(b) - 1] = 50
+a.xs[0] = grow(b)
+a.xs[1] += grow(b)
+a.d["v"] += grow(b)
+a.d["w"] = grow(b)
+print(a.xs, sorted(a.d.items()))
+a.xs.append(grow(b))
+a.xs.insert(grow(b) - 3, a.xs.pop())
+print(a.xs, max(a.xs), a.xs[-1] + grow(b) + a.xs[-1])
+print(a.s, grow(b), a.s, a.xs[-1], f"{a.s} {grow(b)} {a.s}")
+print(a.s == b.s, a.xs == b.xs, (a.s, grow(b), a.s))
+print(a.s.replace("!", str(grow(b))), a.s.count("!"))
+kids = a.kids
+for z in range(3):
+    a.kids.append(N(z))
+b.kids[0].kids.append(a)
+print(len(a.kids[0].kids[0].kids), a.kids[0].kids[0] is a)
+for k in a.kids:
+    k.v += 10
+print([k.v for k in b.kids])
+for i, k in enumerate(a.kids):
+    k.v = i
+    k.xs.extend(a.xs[:i])
+print([(k.v, k.xs) for k in b.kids])
+a.kids, b.kids = [N(7)], a.kids
+print([k.v for k in a.kids])

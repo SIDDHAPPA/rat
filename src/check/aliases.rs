@@ -125,6 +125,13 @@ impl<'a> Finder<'a> {
         let Some(place) = place_of(alias.place, self.typed) else { return false };
         // Everything that the place depends on.
         let mut names = vec![alias.name.to_string(), place.root.clone()];
+        // Only as long as the variable holds the same object.
+        if let Some((object, ..)) = self.typed.shared_part(alias.place) {
+            match &object.kind {
+                ExprKind::Name(n) if !is_global(n) => names.push(n.clone()),
+                _ => return false,
+            }
+        }
         if !item.is_mutable_value() || !is_simple_place(alias.place, &mut names) {
             return false;
         }
@@ -161,7 +168,7 @@ impl<'a> Finder<'a> {
                 // Another function can change a global variable.
                 let on_alias = matches!(&callee.kind, ExprKind::Attr { value, .. } if mentions(value, alias.name));
                 let is_own = kind.is_some_and(|k| k.function_key().is_some() && !matches!(k, CallKind::ClassInit(_)));
-                ok &= !(is_global(&place.root) && is_own && !on_alias);
+                ok &= !((is_global(&place.root) || place.is_in_object()) && is_own && !on_alias);
             }
             _ => {}
         });

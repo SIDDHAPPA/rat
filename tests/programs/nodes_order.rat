@@ -1,0 +1,34 @@
+class N:
+    v: int
+    xs: list[int]
+    next: N | None = None
+def grow(n: N) -> int:
+    n.xs.append(9)
+    return 9
+def growp(xs: list[int]) -> int:
+    xs.append(7)
+    return 7
+a = N(1, [1])
+b = a
+print(grow(a) in b.xs, 5 in b.xs)
+ys = [1]
+print(growp(ys) in ys, growp(ys) not in ys)
+print(b.xs, len(b.xs) + grow(a), b.xs + [grow(a)])
+class Box:
+    n: N
+    def swap(self, o: N) -> N:
+        old = self.n
+        self.n = o
+        return old
+def both(xs: list[int], k: int) -> str:
+    return f"{xs} {k}"
+c = N(3, [3])
+bx = Box(a)
+print(b.xs, grow(a))
+print(both(a.xs, grow(b)))
+bx.n.v += bx.swap(c).v
+print(a.v, c.v, bx.n is c)
+bx.swap(a).xs.append(bx.n.v)
+print(a.xs, c.xs)
+print(bx.n.xs[bx.swap(c).v - 2], bx.n.xs)
+print("{} {}".format(b.xs, grow(a)))

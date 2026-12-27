@@ -396,7 +396,7 @@ impl<'a> Checker<'a> {
                         return self.record_type(expr.id, ty);
                     }
                 }
-                self.check_binary(expr.id, *op, left, right, expr.span, in_cond)
+                self.check_binary(expr, *op, (left, right), expected, in_cond)
             }
             ExprKind::Compare { left, ops } => {
                 if let [(op, right)] = ops.as_slice() {

@@ -1,0 +1,25 @@
+class B:
+    xs: list[int]
+    d: dict[int, str]
+    names: list[str]
+    def pop(self) -> int:
+        self.xs.append(len(self.xs))
+        return len(self.xs) - 1
+    def new(self) -> int:
+        self.xs = [7, 8, 9]
+        self.d = {0: "z"}
+        return 0
+def grow(xs: list[int]) -> int:
+    xs.append(5)
+    return -1
+b = B([1, 2], {0: "a", 2: "b"}, ["p", "q", "r", "s", "t"])
+print(b.xs[b.pop()], b.names[b.pop()], b.d[b.new()], b.xs[b.new()])
+ys = [1]
+print(ys[grow(ys)], ys)
+x = b.names[b.new()] + "!"
+print(x.upper(), b.names[grow(b.xs)].upper(), len(b.d[b.new()]))
+print(b.new() in b.xs, 9 in b.xs[1:], b.pop() in [3, 4], grow(ys) in (1, -1))
+rows = [[1, 2], [3]]
+print(rows[grow(ys)][grow(rows[0])], rows)
+rows[grow(ys)][grow(rows[0]) + 1] = 8
+print(rows, "ab"[grow(ys)], b.names[grow(ys)][grow(ys)])

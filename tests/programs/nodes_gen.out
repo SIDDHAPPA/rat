@@ -1,0 +1,5 @@
+[1, 2, 3, 5, 8, 9] Tree(val=5, left=Tree(val=2, left=Tree(val=1, left=None, right=None, tags=[]), right=Tree(val=3, left=None, right=None, tags=[]), tags=[]), right=Tree(val=8, left=None, right=Tree(val=9, left=None, right=None, tags=[]), tags=[]), tags=[])
+Tree(val=5, left=Tree(val=2, left=Tree(val=0, left=None, right=None, tags=['min']), right=Tree(val=3, left=None, right=None, tags=[]), tags=[]), right=Tree(val=8, left=None, right=Tree(val=9, left=None, right=None, tags=[]), tags=[]), tags=[]) Tree(val=2, left=Tree(val=0, left=None, right=None, tags=['min']), right=Tree(val=3, left=None, right=None, tags=[]), tags=[])
+[9, 8, 5, 3, 2, 0] True False
+54
+10 16 0

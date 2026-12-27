@@ -20,22 +20,22 @@ error: bad 12
 1 1 Box(top=Node(val=5, left=Node(val=1, left=None, right=None, tags=[]), right=Node(val=5, left=None, right=Node(val=7, left=None, right=None, tags=[]), tags=[]), tags=[]), list=Picky(val=1, next=None), plain=Plain(val=1, next=None, extra=0))
 1 1 Box(top=Node(val=2, left=None, right=Node(val=5, left=None, right=Node(val=5, left=None, right=Node(val=7, left=None, right=None, tags=[]), tags=[]), tags=[]), tags=[]), list=Picky(val=1, next=None), plain=Plain(val=1, next=None, extra=0))
 error: bad 6
-1 2 Box(top=Node(val=5, left=Node(val=2, left=None, right=None, tags=[]), right=Node(val=7, left=None, right=None, tags=[]), tags=[]), list=Picky(val=1, next=None), plain=Plain(val=1, next=None, extra=0))
-1 2 Box(top=Node(val=4, left=None, right=Node(val=5, left=None, right=Node(val=7, left=None, right=None, tags=[]), tags=[]), tags=[]), list=Picky(val=1, next=None), plain=Plain(val=1, next=None, extra=0))
+1 2 Box(top=Node(val=5, left=None, right=Node(val=7, left=None, right=None, tags=[]), tags=[]), list=Picky(val=1, next=None), plain=Plain(val=1, next=None, extra=0))
+1 2 Box(top=Node(val=5, left=None, right=Node(val=7, left=None, right=None, tags=[]), tags=[]), list=Picky(val=1, next=None), plain=Plain(val=1, next=None, extra=0))
 1 3 Box(top=Node(val=7, left=Node(val=1, left=None, right=None, tags=[]), right=Node(val=5, left=None, right=Node(val=7, left=None, right=None, tags=[]), tags=[]), tags=[]), list=Picky(val=1, next=None), plain=Plain(val=1, next=None, extra=0))
 1 3 Box(top=Node(val=4, left=None, right=Node(val=7, left=None, right=Node(val=5, left=None, right=Node(val=7, left=None, right=None, tags=[]), tags=[]), tags=[]), tags=[]), list=Picky(val=1, next=None), plain=Plain(val=1, next=None, extra=0))
 1 4 Box(top=Node(val=8, left=Node(val=1, left=None, right=None, tags=[]), right=Node(val=5, left=None, right=Node(val=7, left=None, right=None, tags=[]), tags=[]), tags=[]), list=Picky(val=1, next=None), plain=Plain(val=1, next=None, extra=0))
 1 4 Box(top=Node(val=5, left=None, right=Node(val=8, left=None, right=Node(val=5, left=None, right=Node(val=7, left=None, right=None, tags=[]), tags=[]), tags=[]), tags=[]), list=Picky(val=1, next=None), plain=Plain(val=1, next=None, extra=0))
 error: bad 9
-1 5 Box(top=Node(val=5, left=Node(val=2, left=None, right=None, tags=[]), right=Node(val=7, left=None, right=None, tags=[]), tags=[]), list=Picky(val=1, next=None), plain=Plain(val=1, next=None, extra=0))
-1 5 Box(top=Node(val=7, left=None, right=Node(val=5, left=None, right=Node(val=7, left=None, right=None, tags=[]), tags=[]), tags=[]), list=Picky(val=1, next=None), plain=Plain(val=1, next=None, extra=0))
+1 5 Box(top=Node(val=5, left=None, right=Node(val=7, left=None, right=None, tags=[]), tags=[]), list=Picky(val=1, next=None), plain=Plain(val=1, next=None, extra=0))
+1 5 Box(top=Node(val=5, left=None, right=Node(val=7, left=None, right=None, tags=[]), tags=[]), list=Picky(val=1, next=None), plain=Plain(val=1, next=None, extra=0))
 1 6 Box(top=Node(val=10, left=Node(val=1, left=None, right=None, tags=[]), right=Node(val=5, left=None, right=Node(val=7, left=None, right=None, tags=[]), tags=[]), tags=[]), list=Picky(val=1, next=None), plain=Plain(val=1, next=None, extra=0))
 1 6 Box(top=Node(val=7, left=None, right=Node(val=10, left=None, right=Node(val=5, left=None, right=Node(val=7, left=None, right=None, tags=[]), tags=[]), tags=[]), tags=[]), list=Picky(val=1, next=None), plain=Plain(val=1, next=None, extra=0))
 1 7 Box(top=Node(val=11, left=Node(val=1, left=None, right=None, tags=[]), right=Node(val=5, left=None, right=Node(val=7, left=None, right=None, tags=[]), tags=[]), tags=[]), list=Picky(val=1, next=None), plain=Plain(val=1, next=None, extra=0))
 1 7 Box(top=Node(val=8, left=None, right=Node(val=11, left=None, right=Node(val=5, left=None, right=Node(val=7, left=None, right=None, tags=[]), tags=[]), tags=[]), tags=[]), list=Picky(val=1, next=None), plain=Plain(val=1, next=None, extra=0))
 error: bad 12
-1 8 Box(top=Node(val=5, left=Node(val=2, left=None, right=None, tags=[]), right=Node(val=7, left=None, right=None, tags=[]), tags=[]), list=Picky(val=1, next=None), plain=Plain(val=1, next=None, extra=0))
-1 8 Box(top=Node(val=10, left=None, right=Node(val=5, left=None, right=Node(val=7, left=None, right=None, tags=[]), tags=[]), tags=[]), list=Picky(val=1, next=None), plain=Plain(val=1, next=None, extra=0))
+1 8 Box(top=Node(val=5, left=None, right=Node(val=7, left=None, right=None, tags=[]), tags=[]), list=Picky(val=1, next=None), plain=Plain(val=1, next=None, extra=0))
+1 8 Box(top=Node(val=5, left=None, right=Node(val=7, left=None, right=None, tags=[]), tags=[]), list=Picky(val=1, next=None), plain=Plain(val=1, next=None, extra=0))
 2 1 Box(top=Node(val=5, left=Node(val=1, left=None, right=None, tags=[]), right=None, tags=[]), list=Picky(val=1, next=None), plain=Plain(val=1, next=None, extra=0))
 2 1 Box(top=Node(val=2, left=None, right=None, tags=[]), list=Picky(val=1, next=None), plain=Plain(val=1, next=None, extra=0))
 error: bad 6

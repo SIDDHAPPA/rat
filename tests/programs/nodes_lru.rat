@@ -1,0 +1,60 @@
+class Entry:
+    def __init__(self, k: str, v: int, next: "Entry | None") -> None:
+        self.k = k
+        self.v = v
+        self.next = next
+class Map:
+    def __init__(self) -> None:
+        self.b: list[Entry | None] = [None] * 4
+        self.n = 0
+    def slot(self, k: str) -> int:
+        return sum(ord(c) for c in k) % len(self.b)
+    def put(self, k: str, v: int) -> None:
+        i = self.slot(k)
+        e = self.b[i]
+        while e is not None:
+            if e.k == k:
+                e.v = v
+                return
+            e = e.next
+        self.b[i] = Entry(k, v, self.b[i])
+        self.n += 1
+        if self.n > 2 * len(self.b):
+            self.grow()
+    def grow(self) -> None:
+        old = self.b
+        self.b = [None] * (len(old) * 2)
+        for e in old:
+            while e is not None:
+                nxt = e.next
+                i = self.slot(e.k)
+                e.next = self.b[i]
+                self.b[i] = e
+                e = nxt
+    def remove(self, k: str) -> bool:
+        i = self.slot(k)
+        prev: Entry | None = None
+        e = self.b[i]
+        while e is not None:
+            if e.k == k:
+                if prev is None:
+                    self.b[i] = e.next
+                else:
+                    prev.next = e.next
+                self.n -= 1
+                return True
+            prev = e
+            e = e.next
+        return False
+    def items(self) -> list[tuple[str, int]]:
+        out = []
+        for e in self.b:
+            while e:
+                out.append((e.k, e.v))
+                e = e.next
+        return out
+m = Map()
+for i in range(12):
+    m.put("k" + str(i * 7 % 10), i)
+print(sorted(m.items()), m.n, len(m.b))
+print(m.remove("k3"), m.remove("zz"), m.n, sorted(m.items())[:4])

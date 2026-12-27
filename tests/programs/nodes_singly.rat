@@ -1,0 +1,181 @@
+class Node:
+    def __init__(self, value: int, next: Node | None = None) -> None:
+        self.value = value
+        self.next = next
+class LinkedList:
+    def __init__(self) -> None:
+        self.head: Node | None = None
+        self.size = 0
+    def append(self, v: int) -> None:
+        new = Node(v)
+        self.size += 1
+        if self.head is None:
+            self.head = new
+            return
+        cur = self.head
+        while cur.next:
+            cur = cur.next
+        cur.next = new
+    def append2(self, v: int) -> None:
+        if not self.head:
+            self.head = Node(v)
+        else:
+            cur = self.head
+            while cur.next is not None:
+                cur = cur.next
+            cur.next = Node(v)
+        self.size += 1
+    def insert(self, i: int, v: int) -> None:
+        if i == 0:
+            self.head = Node(v, self.head)
+            self.size += 1
+            return
+        prev = self.head
+        for _ in range(i - 1):
+            if prev is None:
+                raise IndexError("list index out of range")
+            prev = prev.next
+        if prev is None:
+            raise IndexError("list index out of range")
+        prev.next = Node(v, prev.next)
+        self.size += 1
+    def insert_sorted(self, v: int) -> None:
+        new = Node(v)
+        if self.head is None or self.head.value >= v:
+            new.next = self.head
+            self.head = new
+            return
+        cur = self.head
+        while cur.next is not None and cur.next.value < v:
+            cur = cur.next
+        new.next = cur.next
+        cur.next = new
+    def remove(self, v: int) -> bool:
+        cur = self.head
+        prev = None
+        while cur:
+            if cur.value == v:
+                if prev is None:
+                    self.head = cur.next
+                else:
+                    prev.next = cur.next
+                self.size -= 1
+                return True
+            prev = cur
+            cur = cur.next
+        return False
+    def remove2(self, v: int) -> None:
+        if self.head is None:
+            return
+        if self.head.value == v:
+            self.head = self.head.next
+            return
+        cur = self.head
+        while cur.next:
+            if cur.next.value == v:
+                cur.next = cur.next.next
+                return
+            cur = cur.next
+    def remove_all(self, v: int) -> None:
+        prev: Node | None = None
+        cur = self.head
+        while cur:
+            if cur.value == v:
+                if prev:
+                    prev.next = cur.next
+                else:
+                    self.head = cur.next
+            else:
+                prev = cur
+            cur = cur.next
+    def pop(self) -> int:
+        if self.head is None:
+            raise IndexError("pop from empty list")
+        if self.head.next is None:
+            v = self.head.value
+            self.head = None
+            return v
+        cur = self.head
+        while cur.next and cur.next.next:
+            cur = cur.next
+        last = cur.next
+        cur.next = None
+        assert last is not None
+        return last.value
+    def reverse(self) -> None:
+        prev, cur = None, self.head
+        while cur:
+            cur.next, prev, cur = prev, cur, cur.next
+        self.head = prev
+    def set(self, i: int, v: int) -> None:
+        cur = self.head
+        while cur and i > 0:
+            cur = cur.next
+            i -= 1
+        if cur:
+            cur.value = v
+    def add_all(self, by: int) -> None:
+        cur = self.head
+        while cur:
+            cur.value += by
+            cur = cur.next
+    def dedupe(self) -> None:
+        cur = self.head
+        while cur and cur.next:
+            if cur.value == cur.next.value:
+                cur.next = cur.next.next
+            else:
+                cur = cur.next
+    def find(self, v: int) -> bool:
+        cur = self.head
+        while cur:
+            if cur.value == v:
+                return True
+            cur = cur.next
+        return False
+    def to_list(self) -> list[int]:
+        out = []
+        cur = self.head
+        while cur:
+            out.append(cur.value)
+            cur = cur.next
+        return out
+l = LinkedList()
+for i in [3, 1, 2]:
+    l.append(i)
+    l.append2(i * 10)
+print(l.to_list(), l.size)
+l.insert(0, 7)
+l.insert(3, 8)
+l.insert(8, 9)
+try:
+    l.insert(20, 1)
+except IndexError as e:
+    print("err", e)
+print(l.to_list(), l.size)
+print(l.remove(7), l.remove(99), l.remove(9), l.to_list())
+l.remove2(3)
+l.remove2(20)
+l.remove2(1000)
+print(l.to_list())
+l.reverse()
+print(l.to_list(), l.pop(), l.to_list(), l.find(10), l.find(-1))
+l.set(1, 55)
+l.set(100, 1)
+l.add_all(1)
+print(l.to_list())
+s = LinkedList()
+for x in [5, 2, 9, 2, 2, 5, 1, 9]:
+    s.insert_sorted(x)
+print(s.to_list())
+s.remove_all(2)
+print(s.to_list())
+s.dedupe()
+print(s.to_list())
+while s.head:
+    print(s.pop(), end=" ")
+print()
+try:
+    s.pop()
+except IndexError as e:
+    print(e)

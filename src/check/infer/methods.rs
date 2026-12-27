@@ -577,11 +577,13 @@ impl Checker<'_> {
             self.store.deep_resolve(&ty).not_none().clone()
         });
         let is_value = |t: &Type| matches!(t, Type::Bool | Type::Unknown) || matches!(t, Type::Enum(..)) && self.typed.is_hashable(t);
+        if matches!(tys[0], Type::Class(_) | Type::GenericClass(..)) && tys[0] == tys[1] {
+            // Only works if the objects are shared, which isn't known yet.
+            self.typed.same_objects.push((e.id, tys[0].clone(), e.span));
+            return Some(Type::Bool);
+        }
         if !tys.iter().all(is_value) || tys[0] != tys[1] && !tys.contains(&Type::Unknown) {
-            self.diags.push(
-                Diagnostic::new("`is` only works with `None`, enum members and `bool`s in Rat", e.span)
-                    .with_help("use `==` to compare the values"),
-            );
+            self.diags.push(super::cant_compare_identity(e.span));
             return Some(Type::Bool);
         }
         let (left, right) = (Box::new(self.copy_expr(left)), self.copy_expr(right));

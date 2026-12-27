@@ -16,6 +16,8 @@ use std::collections::{HashMap, HashSet};
 /// Longer places end in `Step::More`.
 const MAX_STEPS: usize = 4;
 const MAX_PAIRS: usize = 200;
+const COPY_HELP: &str = "in Python they are one object: change it through one name only, or put the changed value back. \
+                         If you want a copy, write `copy.deepcopy(...)`";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Step {
@@ -29,9 +31,12 @@ pub enum Step {
 /// A variable, or a part of what is in it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Place {
-    /// Empty if the variable has got another value since.
+    /// Empty if the variable has got another value since. A part of a shared object has the class
+    /// here, like `<Node>`, because any variable can have that object.
     pub root: String,
     steps: Vec<Step>,
+    /// How the program calls the shared object, if it still does.
+    base: String,
 }
 
 /// The same object in Python.
@@ -64,7 +69,17 @@ struct Summary {
 
 impl Place {
     fn new(root: &str, steps: Vec<Step>) -> Place {
-        Place { root: root.to_string(), steps }
+        Place { root: root.to_string(), steps, base: String::new() }
+    }
+
+    /// The object `base` of a class with shared objects.
+    fn object(class: &str, base: String) -> Place {
+        Place { root: format!("<{}>", class), steps: Vec::new(), base }
+    }
+
+    /// Is this a part of a shared object?
+    pub fn is_in_object(&self) -> bool {
+        self.root.starts_with('<')
     }
 
     fn with(&self, steps: &[Step]) -> Place {
@@ -77,7 +92,7 @@ impl Place {
             all.truncate(MAX_STEPS);
             all.push(Step::More);
         }
-        Place { root: self.root.clone(), steps: all }
+        Place { root: self.root.clone(), steps: all, base: self.base.clone() }
     }
 
     /// Can `other` be this place or a part of it?
@@ -105,7 +120,11 @@ impl Place {
     }
 
     fn show(&self) -> String {
-        let mut out = self.root.clone();
+        let mut out = match self.is_in_object() {
+            true if self.base.is_empty() => self.root.trim_matches(['<', '>']).to_string(),
+            true => self.base.clone(),
+            false => self.root.clone(),
+        };
         for s in &self.steps {
             match s {
                 Step::Field(f) => out.push_str(&format!(".{}", f)),
@@ -129,6 +148,7 @@ pub fn check_copies(program: &Program, typed: &Typed, diags: &mut Vec<Diagnostic
         params: Vec::new(),
         current: Summary::default(),
         rebound: HashSet::new(),
+        copied_fields: Vec::new(),
     };
     for (key, f) in &fns {
         finder.reads.insert(key.clone(), super::calls::fields_used(f));
@@ -173,6 +193,8 @@ struct Finder<'a> {
     current: Summary,
     /// Parameters that got other values.
     rebound: HashSet<String>,
+    /// Parts of shared objects that were copied to the same part of another one.
+    copied_fields: Vec<Place>,
 }
 
 /// Parts of a value that are the same as a place.
@@ -190,7 +212,12 @@ impl Finder<'_> {
     }
 
     fn is_mutable(&self, e: &Expr) -> bool {
-        self.typed.node_types.get(&e.id).is_some_and(Type::is_mutable_value)
+        self.typed.node_types.get(&e.id).is_some_and(|t| self.is_copied(t))
+    }
+
+    /// Does `y = x` make a copy that can be changed?
+    fn is_copied(&self, ty: &Type) -> bool {
+        ty.is_mutable_value() && !self.typed.is_handle(ty)
     }
 
     fn is_param(&self, name: &str) -> bool {
@@ -203,7 +230,7 @@ impl Finder<'_> {
             if let Some(change) = &p.changed {
                 let (from, to) = (&p.sides[change.side], &p.sides[1 - change.side]);
                 let is_local = !self.is_param(&from.root) && !is_global(&from.root);
-                if is_local && is_global(&to.root) {
+                if is_local && (is_global(&to.root) || to.is_in_object()) {
                     self.report(change);
                 } else if is_local && self.is_param(&to.root) {
                     let lost = (to.clone(), change.clone());
@@ -212,7 +239,7 @@ impl Finder<'_> {
                     }
                 }
             }
-            let both = p.sides.iter().all(|s| self.is_param(&s.root));
+            let both = p.sides.iter().all(|s| self.is_param(&s.root) || s.is_in_object());
             if both && p.sides[0].root != p.sides[1].root && !self.current.pairs.contains(&p.sides) {
                 self.current.pairs.push(p.sides);
             }
@@ -227,10 +254,8 @@ impl Finder<'_> {
         };
         let (from, to) = (name(&change.from), name(&change.to));
         let msg = format!("this changes {}, but not {}, which has its own copy", from, to);
-        let help = "in Python they are one object: change it through one name only, or put the changed value back. \
-                    If you want a copy, write `copy.deepcopy(...)`";
         if !self.found.iter().any(|o| o.span == change.span) {
-            self.found.push(Diagnostic::new(msg, change.span).with_help(help));
+            self.found.push(Diagnostic::new(msg, change.span).with_help(COPY_HELP));
         }
     }
 
@@ -259,6 +284,10 @@ impl Finder<'_> {
 
     /// `place` is changed in place.
     fn change(&mut self, place: &Place, span: Span) {
+        if self.copied_fields.iter().any(|p| p.contains(place)) && !self.found.iter().any(|o| o.span == span) {
+            let msg = format!("this changes `{}`, but another object got its own copy of that", place.show());
+            self.found.push(Diagnostic::new(msg, span).with_help(COPY_HELP));
+        }
         for p in &mut self.pairs {
             if p.changed.is_none() {
                 let side = (0..2).find(|s| p.sides[*s].contains(place));
@@ -277,9 +306,16 @@ impl Finder<'_> {
         if place.steps.is_empty() && self.params.contains(&place.root) {
             self.rebound.insert(place.root.clone());
         }
+        for p in &mut self.pairs {
+            for side in p.sides.iter_mut().filter(|s| place.steps.is_empty() && mentions(&s.base, &place.root)) {
+                side.base.clear();
+            }
+        }
+        // It may be another object of the class.
+        let is_same = |side: &Place| !place.is_in_object() || !place.base.is_empty() && side.base == place.base;
         self.pairs.retain_mut(|p| {
             for side in 0..2 {
-                if place.contains(&p.sides[side]) {
+                if place.contains(&p.sides[side]) && is_same(&p.sides[side]) {
                     // Its last value was changed, and the other side doesn't have that.
                     if p.changed.as_ref().is_some_and(|c| c.side == side) && place.steps.is_empty() {
                         p.sides[side].root.clear();
@@ -291,13 +327,19 @@ impl Finder<'_> {
             true
         });
         if let Some((_, outer)) = place.steps.split_last() {
-            self.change(&Place::new(&place.root, outer.to_vec()), span);
+            self.change(&Place { steps: outer.to_vec(), ..place.clone() }, span);
         }
     }
 
     fn add(&mut self, target: &Place, same: &Same) {
         for (steps, place) in same {
             let sides = [target.with(steps), place.clone()];
+            if sides[0].is_in_object() && sides[0].overlaps(&sides[1]) && sides[0].base != sides[1].base {
+                if !self.copied_fields.contains(&sides[0]) {
+                    self.copied_fields.push(sides[0].clone());
+                }
+                continue;
+            }
             if sides[0].overlaps(&sides[1]) || self.pairs.iter().any(|p| p.sides == sides && p.changed.is_none()) {
                 continue;
             }
@@ -356,7 +398,7 @@ impl Finder<'_> {
 
     fn same_items(&self, e: &Expr) -> Same {
         let is_mutable = match self.typed.node_types.get(&e.id) {
-            Some(Type::List(t) | Type::Dict(_, t) | Type::DictValues(t)) => t.is_mutable_value(),
+            Some(Type::List(t) | Type::Dict(_, t) | Type::DictValues(t)) => self.is_copied(t),
             _ => false,
         };
         if !is_mutable {
@@ -428,7 +470,7 @@ impl Finder<'_> {
                         out.push((steps.clone(), given.with(&place.steps)));
                     }
                 }
-                if matches!(kind, CallKind::ClassInit(_)) {
+                if matches!(kind, CallKind::ClassInit(c) if !self.typed.shared.contains(c)) {
                     for pair in &summary.pairs {
                         let Some(side) = (0..2).find(|s| pair[*s].root == "self") else { continue };
                         for given in self.given(info, callee, args, &pair[1 - side].root) {
@@ -443,6 +485,9 @@ impl Finder<'_> {
 
     /// The places that a call gives as the parameter `name`.
     fn given(&self, info: &CallInfo, callee: &Expr, args: &[CallArg], name: &str) -> Vec<Place> {
+        if name.starts_with('<') {
+            return vec![Place::new(name, Vec::new())];
+        }
         let value = if name == "self" {
             match &callee.kind {
                 ExprKind::Attr { value, .. } => Some(value.as_ref()),
@@ -581,7 +626,23 @@ impl Finder<'_> {
                 };
                 self.add(&list, &same);
             }
-            (kind, _) if !matches!(kind, CallKind::ClassInit(_)) => {
+            (CallKind::ClassFieldInit(class), _) if self.typed.shared.contains(class) => {
+                let fields = self.typed.classes.get(class).map(|c| c.fields.as_slice()).unwrap_or_default();
+                for (f, arg) in fields.iter().zip(&info.arg_map) {
+                    let Some(arg) = arg.and_then(|i| args.get(i)) else { continue };
+                    let same = self.same(&arg.value);
+                    self.add(&Place::object(class, String::new()).with(&[Step::Field(f.name.clone())]), &same);
+                }
+            }
+            (CallKind::UserFn(f), _) if f == "copy__copy" && args.first().is_some_and(|a| self.typed.is_handle_expr(&a.value)) => {
+                let Some(Type::Class(c) | Type::GenericClass(c, _)) = self.typed.node_types.get(&args[0].value.id) else { return };
+                let fields = self.typed.classes.get(c).map(|c| c.fields.as_slice()).unwrap_or_default();
+                let copied = fields.iter().filter(|f| self.is_copied(&f.ty));
+                let places = copied.map(|f| Place::object(c, String::new()).with(&[Step::Field(f.name.clone())]));
+                let places: Vec<Place> = places.collect();
+                self.copied_fields.extend(places);
+            }
+            (kind, _) if !matches!(kind, CallKind::ClassInit(c) if !self.typed.shared.contains(c)) => {
                 let Some(summary) = kind.function_key().and_then(|k| self.summaries.get(&k)).cloned() else { return };
                 for [a, b] in &summary.pairs {
                     let same: Same = self
@@ -825,6 +886,10 @@ impl Finder<'_> {
 pub fn place_of(e: &Expr, typed: &Typed) -> Option<Place> {
     match &e.kind {
         ExprKind::Name(n) => Some(Place::new(n, Vec::new())),
+        ExprKind::Attr { value, name } if typed.is_handle_expr(value) => {
+            let (_, class, _) = typed.shared_part(e)?;
+            Some(Place::object(class, base_name(value)).with(&[Step::Field(name.clone())]))
+        }
         ExprKind::Attr { value, name } => Some(place_of(value, typed)?.with(&[Step::Field(name.clone())])),
         ExprKind::Index { value, index } => Some(place_of(value, typed)?.with(&[item(index)])),
         ExprKind::Call { .. } => match constant_read(e) {
@@ -833,6 +898,23 @@ pub fn place_of(e: &Expr, typed: &Typed) -> Option<Place> {
         },
         _ => None,
     }
+}
+
+/// `self.head` as text, or nothing if it could mean another object each time.
+fn base_name(e: &Expr) -> String {
+    match &e.kind {
+        ExprKind::Name(n) => n.clone(),
+        ExprKind::Attr { value, name } => match base_name(value) {
+            base if base.is_empty() => base,
+            base => format!("{}.{}", base, name),
+        },
+        _ => String::new(),
+    }
+}
+
+/// Does the base `text` start with the variable `name`?
+fn mentions(text: &str, name: &str) -> bool {
+    text.split('.').next() == Some(name)
 }
 
 fn item(index: &Expr) -> Step {

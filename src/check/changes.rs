@@ -9,8 +9,9 @@ use crate::check::builtins::{
     BUILTIN_NAMES, DICT_MUTATING_METHODS, LIST_MUTATING_METHODS, SET_MUTATING_METHODS,
 };
 use crate::constants::{assigned_names, functions};
+use crate::check::{CallKind, Typed};
 use crate::scope::is_global;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug, Default)]
 pub struct Changes {
@@ -80,21 +81,60 @@ fn stored_places<'a>(stmts: &'a [Stmt], out: &mut Vec<&'a Expr>) {
     }
 }
 
-/// Names of fields that some function other than `__init__` gives a new value.
-pub fn replaced_fields(program: &Program) -> HashSet<String> {
-    fn visit(stmts: &[Stmt], out: &mut HashSet<String>) {
-        for s in stmts {
-            // `self.items += [1]` changes the list in place.
-            if !matches!(s.kind, StmtKind::AugAssign { .. }) {
-                let mut places = Vec::new();
-                stored_places(std::slice::from_ref(s), &mut places);
-                out.extend(places.into_iter().filter_map(|e| match &e.kind {
-                    ExprKind::Attr { name, .. } => Some(name.clone()),
-                    _ => None,
-                }));
-            }
+fn visit_replaced(stmts: &[Stmt], out: &mut HashSet<String>) {
+    for s in stmts {
+        // `self.items += [1]` changes the list in place.
+        if !matches!(s.kind, StmtKind::AugAssign { .. }) {
+            let mut places = Vec::new();
+            stored_places(std::slice::from_ref(s), &mut places);
+            out.extend(places.into_iter().filter_map(|e| match &e.kind {
+                ExprKind::Attr { name, .. } => Some(name.clone()),
+                _ => None,
+            }));
         }
     }
+}
+
+/// For each function, the names of the fields that a call of it can give a new value.
+pub fn replaced_in_calls(program: &Program, typed: &Typed) -> HashMap<String, HashSet<String>> {
+    let any = replaced_fields(program);
+    let mut out = HashMap::new();
+    let mut calls = Vec::new();
+    for (key, f) in super::calls::bodies(program, typed) {
+        let mut names = HashSet::new();
+        visit_replaced(&f.body, &mut names);
+        walk_stmts(&f.body, &mut |e| {
+            let Some(info) = typed.call_info.get(&e.id) else { return };
+            match (&info.kind, info.kind.function_key()) {
+                (CallKind::CallableValue | CallKind::ProtocolMethod { .. }, _) => names.extend(any.iter().cloned()),
+                (CallKind::ClassMethod { class_name, .. }, _) if typed.dyn_classes.contains(class_name) => {
+                    names.extend(any.iter().cloned());
+                }
+                (_, Some(callee)) => calls.push((key.clone(), callee)),
+                _ => {}
+            }
+        });
+        out.insert(key, names);
+    }
+    loop {
+        let mut changed = false;
+        for (caller, callee) in &calls {
+            let new = out.get(callee).cloned().unwrap_or_default();
+            if let Some(names) = out.get_mut(caller) {
+                let before = names.len();
+                names.extend(new);
+                changed |= names.len() != before;
+            }
+        }
+        if !changed {
+            return out;
+        }
+    }
+}
+
+/// Names of fields that some function other than `__init__` gives a new value.
+pub fn replaced_fields(program: &Program) -> HashSet<String> {
+    let visit = visit_replaced;
     let mut out = HashSet::new();
     for item in &program.items {
         match item {

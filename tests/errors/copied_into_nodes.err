@@ -1,0 +1,2 @@
+this changes `self.rows`, but another object got its own copy of that
+43:13

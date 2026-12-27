@@ -1,0 +1,58 @@
+class DNode:
+    def __init__(self, key: int, val: int) -> None:
+        self.key = key
+        self.val = val
+        self.prev: DNode | None = None
+        self.next: DNode | None = None
+class LRU:
+    def __init__(self, cap: int) -> None:
+        self.cap = cap
+        self.map: dict[int, DNode] = {}
+        self.head = DNode(0, 0)
+        self.tail = DNode(0, 0)
+        self.head.next = self.tail
+        self.tail.prev = self.head
+    def _remove(self, n: DNode) -> None:
+        p = n.prev
+        q = n.next
+        assert p is not None and q is not None
+        p.next = q
+        q.prev = p
+    def _add(self, n: DNode) -> None:
+        last = self.tail.prev
+        assert last is not None
+        last.next = n
+        n.prev = last
+        n.next = self.tail
+        self.tail.prev = n
+    def get(self, key: int) -> int:
+        if key in self.map:
+            n = self.map[key]
+            self._remove(n)
+            self._add(n)
+            return n.val
+        return -1
+    def put(self, key: int, val: int) -> None:
+        if key in self.map:
+            self._remove(self.map[key])
+        n = DNode(key, val)
+        self._add(n)
+        self.map[key] = n
+        if len(self.map) > self.cap:
+            old = self.head.next
+            assert old is not None
+            self._remove(old)
+            del self.map[old.key]
+    def order(self) -> list[int]:
+        out = []
+        cur = self.head.next
+        while cur is not None and cur is not self.tail:
+            out.append(cur.key)
+            cur = cur.next
+        return out
+c = LRU(3)
+for i in range(20):
+    c.put(i * 7 % 5, i)
+    print(c.get(i % 4), c.order(), len(c.map))
+c.map[c.order()[0]].val = 77
+print(c.get(c.order()[0]))

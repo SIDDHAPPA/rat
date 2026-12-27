@@ -1,0 +1,47 @@
+import copy
+class N:
+    def __init__(self, v: int) -> None:
+        self.v = v
+        self.kids: list[N] = []
+        self.next: N | None = None
+a = N(1)
+a.next = N(2)
+a.next.next = a
+a.kids = [a, a.next, N(3)]
+b = copy.deepcopy(a)
+b.v = 10
+assert b.next is not None and a.next is not None
+b.next.v = 20
+print(a.v, a.next.v, b.kids[0].v, b.kids[1].v, b.next.next is b, b.kids[0] is b, len(b.kids))
+c = copy.copy(a)
+c.v = 5
+assert c.next is not None
+c.next.v = 50
+print(a.v, a.next.v, c.next is a.next, c is a)
+l = [a, a.next]
+l2 = l[:]
+l3 = copy.deepcopy(l)
+l2[0].v = 99
+l3[1].v = 98
+z = l3[0].next
+assert z is not None
+print(a.v, a.next.v, z.v)
+def swap(p: N, q: N) -> None:
+    p.v, q.v = q.v, p.v
+    p.next, q.next = q.next, p.next
+x, y = N(1), N(2)
+x.next = N(3)
+swap(x, y)
+print(x.v, y.v, x.next is None, y.next.v if y.next else 0)
+grid = [[N(i * j) for j in range(3)] for i in range(3)]
+grid[1][1].next = grid[2][2]
+gn = grid[1][1].next
+assert gn is not None
+gn.v = 44
+print([[g.v for g in row] for row in grid])
+row = [N(0)] * 3
+row[0].v = 8
+print([r.v for r in row])
+t = (a, 1)
+t[0].v = 3
+print(a.v, {"k": a}["k"].v)

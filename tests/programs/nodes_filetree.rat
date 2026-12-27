@@ -1,0 +1,45 @@
+class Dir:
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self.children: list[Dir] = []
+        self.size = 0
+class FS:
+    def __init__(self) -> None:
+        self.root = Dir("/")
+    def mkdir(self, path: str) -> None:
+        cur = self.root
+        for part in path.strip("/").split("/"):
+            found = None
+            for c in cur.children:
+                if c.name == part:
+                    found = c
+                    break
+            if found is None:
+                found = Dir(part)
+                cur.children.append(found)
+            cur = cur.children[-1] if cur.children[-1].name == part else found
+            cur.size += 1
+    def mkdir2(self, path: str) -> None:
+        cur = self.root
+        for part in path.strip("/").split("/"):
+            for c in cur.children:
+                if c.name == part:
+                    cur = c
+                    break
+            else:
+                new = Dir(part)
+                cur.children.append(new)
+                cur = new
+            cur.size += 10
+def show(d: Dir, depth: int = 0) -> None:
+    print("  " * depth + d.name, d.size)
+    for c in d.children:
+        show(c, depth + 1)
+fs = FS()
+fs.mkdir("/a/b/c")
+fs.mkdir("/a/d")
+fs.mkdir("/x/b")
+fs.mkdir2("/a/b/z")
+fs.mkdir2("/x")
+fs.mkdir2("/new/one")
+show(fs.root)

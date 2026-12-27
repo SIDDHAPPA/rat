@@ -1,0 +1,18 @@
+class Node:
+    def __init__(self, v: int) -> None:
+        self.v = v
+        self.next: Node | None = None
+head = Node(1)
+cur = head
+for i in range(2, 5):
+    cur.next = Node(i)
+    cur = cur.next
+n: Node | None = head
+while n:
+    n.v *= 2
+    n = n.next
+n = head
+while n:
+    print(n.v, end=" ")
+    n = n.next
+print()

@@ -1,0 +1,73 @@
+# Lists, dicts and strings that a constructor changes are given back as they were.
+class T:
+    kids: list[T]
+    names: dict[str, list[int]]
+    s: str
+    grid: list[list[int]]
+
+    def __init__(self, kids: list[T], names: dict[str, list[int]], s: str, grid: list[list[int]], k: int):
+        self.kids = kids
+        self.names = names
+        self.s = s
+        self.grid = grid
+        if k >= 100:
+            return
+        for i in range(3):
+            self.kids.append(T([], {}, str(i), [], 100))
+            self.names[str(i)] = [k]
+            self.s += str(i)
+            self.grid.append([i])
+            if k == i:
+                raise ValueError(f"{self}")
+        self.kids += [T([], {}, "x", [], 101)]
+        self.grid[0].append(9)
+        self.grid[0][0] = 5
+        if k == 3:
+            raise ValueError(f"{self}")
+        self.kids.reverse()
+        self.kids.pop()
+        del self.names["1"]
+        self.grid.extend([[k]])
+        if k == 4:
+            raise ValueError(f"{self}")
+
+
+class Rows:
+    rows: list[Rows]
+    n: int
+
+    def __init__(self, rows: list[Rows], k: int):
+        self.rows = rows
+        self.n = len(rows)
+        if k < 3:
+            self.rows.append(Rows([], 9))
+            self.rows.extend([Rows([], 9)])
+            self.rows += [Rows([], 9)]
+        if k == 1:
+            raise ValueError(f"{self}")
+        if k == 2:
+            self.rows.clear()
+            raise ValueError(f"{self}")
+
+
+def use_rows(rows: list[Rows], k: int):
+    row = Rows([], 9)
+    row.rows = rows
+    for j in range(3):
+        try:
+            row = Rows(row.rows, k)
+        except ValueError as e:
+            print(k, "error:", e)
+        print(row)
+
+
+for k in range(4):
+    use_rows([Rows([], 9), Rows([Rows([], 9)], 9)], k)
+for k in range(6):
+    t = T([], {"a": [1]}, "s", [[1], [2]], 100)
+    for j in range(2):
+        try:
+            t = T(t.kids, t.names, t.s, t.grid, k)
+        except ValueError as e:
+            print("error:", e)
+        print(t)

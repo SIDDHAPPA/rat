@@ -1,0 +1,34 @@
+from dataclasses import dataclass
+from typing import Optional, Generic, TypeVar
+T = TypeVar("T")
+@dataclass
+class QNode(Generic[T]):
+    data: T
+    next: Optional["QNode[T]"] = None
+class Queue(Generic[T]):
+    def __init__(self) -> None:
+        self.head: Optional[QNode[T]] = None
+        self.n = 0
+    def enqueue(self, x: T) -> None:
+        node = QNode(x)
+        if self.head is None:
+            self.head = node
+        else:
+            cur = self.head
+            while cur.next is not None:
+                cur = cur.next
+            cur.next = node
+        self.n += 1
+    def dequeue(self) -> T:
+        if self.head is None:
+            raise IndexError("empty")
+        x = self.head.data
+        self.head = self.head.next
+        self.n -= 1
+        return x
+q: Queue[str] = Queue()
+for w in "one two three".split():
+    q.enqueue(w)
+print(q.dequeue(), q.dequeue(), q.n)
+q.enqueue("four")
+print(q.dequeue(), q.dequeue(), q.n)

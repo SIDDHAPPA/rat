@@ -359,13 +359,13 @@ InLooks(it=Looks(val=8, next=None, head=Looks(val=8, next=None, head=None, n=1),
 1 twice
 InLooks(it=Looks(val=8, next=None, head=Looks(val=8, next=None, head=Looks(val=8, next=None, head=Looks(val=8, next=None, head=None, n=1), n=17), n=1), n=17))
 2 error: changed Looks(val=78, next=Looks(val=8, next=None, head=None, n=1), head=None, n=1)
-InLooks(it=Looks(val=8, next=None, head=None, n=1))
-2 error: changed Looks(val=78, next=Looks(val=8, next=None, head=None, n=1), head=Looks(val=8, next=None, head=None, n=1), n=1)
-InLooks(it=Looks(val=8, next=None, head=None, n=1))
+InLooks(it=Looks(val=78, next=Looks(val=8, next=None, head=None, n=1), head=None, n=1))
+2 error: changed Looks(val=78, next=Looks(val=8, next=None, head=None, n=1), head=Looks(val=78, next=Looks(val=8, next=None, head=None, n=1), head=None, n=1), n=1)
+InLooks(it=Looks(val=78, next=Looks(val=8, next=None, head=None, n=1), head=None, n=1))
 3 error: bumped 1008
-InLooks(it=Looks(val=8, next=None, head=None, n=1))
+InLooks(it=Looks(val=1008, next=None, head=None, n=1))
 3 error: bumped 1008
-InLooks(it=Looks(val=8, next=None, head=None, n=1))
+InLooks(it=Looks(val=1008, next=None, head=None, n=1))
 4 error: longer
 InLooks(it=Looks(val=8, next=None, head=None, n=1))
 4 error: longer
@@ -375,9 +375,9 @@ InLooks(it=Looks(val=8, next=None, head=None, n=1))
 5 error: shorter None
 InLooks(it=Looks(val=8, next=None, head=None, n=1))
 6 error: in change
-InLooks(it=Looks(val=8, next=None, head=None, n=1))
+InLooks(it=Looks(val=-6, next=None, head=None, n=1))
 6 error: in change
-InLooks(it=Looks(val=8, next=None, head=None, n=1))
+InLooks(it=Looks(val=-6, next=None, head=None, n=1))
 7 error: after change
 InLooks(it=Looks(val=8, next=None, head=None, n=1))
 7 error: after change
@@ -395,13 +395,13 @@ InLooks(it=Looks(val=8, next=None, head=Looks(val=8, next=None, head=Looks(val=8
 1 twice
 InLooks(it=Looks(val=8, next=None, head=Looks(val=8, next=None, head=Looks(val=8, next=None, head=Looks(val=8, next=None, head=Looks(val=8, next=None, head=None, n=1), n=1), n=17), n=1), n=17))
 2 error: changed Looks(val=78, next=Looks(val=8, next=None, head=None, n=1), head=Looks(val=8, next=None, head=None, n=1), n=1)
-InLooks(it=Looks(val=8, next=None, head=Looks(val=8, next=None, head=None, n=1), n=1))
-2 error: changed Looks(val=78, next=Looks(val=8, next=None, head=None, n=1), head=Looks(val=8, next=None, head=Looks(val=8, next=None, head=None, n=1), n=1), n=1)
-InLooks(it=Looks(val=8, next=None, head=Looks(val=8, next=None, head=None, n=1), n=1))
+InLooks(it=Looks(val=78, next=Looks(val=8, next=None, head=None, n=1), head=Looks(val=8, next=None, head=None, n=1), n=1))
+2 error: changed Looks(val=78, next=Looks(val=8, next=None, head=None, n=1), head=Looks(val=78, next=Looks(val=8, next=None, head=None, n=1), head=Looks(val=8, next=None, head=None, n=1), n=1), n=1)
+InLooks(it=Looks(val=78, next=Looks(val=8, next=None, head=None, n=1), head=Looks(val=8, next=None, head=None, n=1), n=1))
 3 error: bumped 1008
-InLooks(it=Looks(val=8, next=None, head=Looks(val=8, next=None, head=None, n=1), n=1))
+InLooks(it=Looks(val=1008, next=None, head=Looks(val=8, next=None, head=None, n=1), n=1))
 3 error: bumped 1008
-InLooks(it=Looks(val=8, next=None, head=Looks(val=8, next=None, head=None, n=1), n=1))
+InLooks(it=Looks(val=1008, next=None, head=Looks(val=8, next=None, head=None, n=1), n=1))
 4 error: longer
 InLooks(it=Looks(val=8, next=None, head=Looks(val=8, next=None, head=None, n=1), n=1))
 4 error: longer
@@ -411,9 +411,9 @@ InLooks(it=Looks(val=8, next=None, head=Looks(val=8, next=None, head=None, n=1),
 5 error: shorter None
 InLooks(it=Looks(val=8, next=None, head=Looks(val=8, next=None, head=None, n=1), n=1))
 6 error: in change
-InLooks(it=Looks(val=8, next=None, head=Looks(val=8, next=None, head=None, n=1), n=1))
+InLooks(it=Looks(val=-6, next=None, head=Looks(val=8, next=None, head=None, n=1), n=1))
 6 error: in change
-InLooks(it=Looks(val=8, next=None, head=Looks(val=8, next=None, head=None, n=1), n=1))
+InLooks(it=Looks(val=-6, next=None, head=Looks(val=8, next=None, head=None, n=1), n=1))
 7 error: after change
 InLooks(it=Looks(val=8, next=None, head=Looks(val=8, next=None, head=None, n=1), n=1))
 7 error: after change
@@ -431,13 +431,13 @@ InLooks(it=Looks(val=8, next=None, head=Looks(val=8, next=None, head=Looks(val=8
 1 twice
 InLooks(it=Looks(val=8, next=None, head=Looks(val=8, next=None, head=Looks(val=8, next=None, head=Looks(val=8, next=None, head=Looks(val=8, next=None, head=Looks(val=8, next=None, head=None, n=1), n=1), n=1), n=17), n=1), n=17))
 2 error: changed Looks(val=78, next=Looks(val=8, next=None, head=None, n=1), head=Looks(val=8, next=None, head=Looks(val=8, next=None, head=None, n=1), n=1), n=1)
-InLooks(it=Looks(val=8, next=None, head=Looks(val=8, next=None, head=Looks(val=8, next=None, head=None, n=1), n=1), n=1))
-2 error: changed Looks(val=78, next=Looks(val=8, next=None, head=None, n=1), head=Looks(val=8, next=None, head=Looks(val=8, next=None, head=Looks(val=8, next=None, head=None, n=1), n=1), n=1), n=1)
-InLooks(it=Looks(val=8, next=None, head=Looks(val=8, next=None, head=Looks(val=8, next=None, head=None, n=1), n=1), n=1))
+InLooks(it=Looks(val=78, next=Looks(val=8, next=None, head=None, n=1), head=Looks(val=8, next=None, head=Looks(val=8, next=None, head=None, n=1), n=1), n=1))
+2 error: changed Looks(val=78, next=Looks(val=8, next=None, head=None, n=1), head=Looks(val=78, next=Looks(val=8, next=None, head=None, n=1), head=Looks(val=8, next=None, head=Looks(val=8, next=None, head=None, n=1), n=1), n=1), n=1)
+InLooks(it=Looks(val=78, next=Looks(val=8, next=None, head=None, n=1), head=Looks(val=8, next=None, head=Looks(val=8, next=None, head=None, n=1), n=1), n=1))
 3 error: bumped 1008
-InLooks(it=Looks(val=8, next=None, head=Looks(val=8, next=None, head=Looks(val=8, next=None, head=None, n=1), n=1), n=1))
+InLooks(it=Looks(val=1008, next=None, head=Looks(val=8, next=None, head=Looks(val=8, next=None, head=None, n=1), n=1), n=1))
 3 error: bumped 1008
-InLooks(it=Looks(val=8, next=None, head=Looks(val=8, next=None, head=Looks(val=8, next=None, head=None, n=1), n=1), n=1))
+InLooks(it=Looks(val=1008, next=None, head=Looks(val=8, next=None, head=Looks(val=8, next=None, head=None, n=1), n=1), n=1))
 4 error: longer
 InLooks(it=Looks(val=8, next=None, head=Looks(val=8, next=None, head=Looks(val=8, next=None, head=None, n=1), n=1), n=1))
 4 error: longer
@@ -447,9 +447,9 @@ InLooks(it=Looks(val=8, next=None, head=Looks(val=8, next=None, head=Looks(val=8
 5 error: shorter None
 InLooks(it=Looks(val=8, next=None, head=Looks(val=8, next=None, head=Looks(val=8, next=None, head=None, n=1), n=1), n=1))
 6 error: in change
-InLooks(it=Looks(val=8, next=None, head=Looks(val=8, next=None, head=Looks(val=8, next=None, head=None, n=1), n=1), n=1))
+InLooks(it=Looks(val=-6, next=None, head=Looks(val=8, next=None, head=Looks(val=8, next=None, head=None, n=1), n=1), n=1))
 6 error: in change
-InLooks(it=Looks(val=8, next=None, head=Looks(val=8, next=None, head=Looks(val=8, next=None, head=None, n=1), n=1), n=1))
+InLooks(it=Looks(val=-6, next=None, head=Looks(val=8, next=None, head=Looks(val=8, next=None, head=None, n=1), n=1), n=1))
 7 error: after change
 InLooks(it=Looks(val=8, next=None, head=Looks(val=8, next=None, head=Looks(val=8, next=None, head=None, n=1), n=1), n=1))
 7 error: after change
@@ -508,9 +508,9 @@ InMaybe(it=Maybe(val=8, next=None, head=None, other=None))
 2 error: maybe
 InMaybe(it=Maybe(val=8, next=None, head=None, other=None))
 3 error: joined
-InMaybe(it=Maybe(val=8, next=None, head=None, other=None))
+InMaybe(it=Maybe(val=8, next=Maybe(val=8, next=None, head=None, other=None), head=None, other=None))
 3 error: joined
-InMaybe(it=Maybe(val=8, next=None, head=None, other=None))
+InMaybe(it=Maybe(val=8, next=Maybe(val=8, next=None, head=None, other=None), head=None, other=None))
 4 ok
 InMaybe(it=Maybe(val=8, next=None, head=Maybe(val=8, next=None, head=None, other=None), other=Maybe(val=8, next=None, head=None, other=None)))
 4 twice
@@ -544,9 +544,9 @@ InMaybe(it=Maybe(val=8, next=None, head=Maybe(val=8, next=None, head=None, other
 2 error: maybe
 InMaybe(it=Maybe(val=8, next=None, head=Maybe(val=8, next=None, head=None, other=None), other=None))
 3 error: joined
-InMaybe(it=Maybe(val=8, next=None, head=Maybe(val=8, next=None, head=None, other=None), other=None))
+InMaybe(it=Maybe(val=8, next=Maybe(val=8, next=None, head=None, other=None), head=Maybe(val=8, next=None, head=None, other=None), other=None))
 3 error: joined
-InMaybe(it=Maybe(val=8, next=None, head=Maybe(val=8, next=None, head=None, other=None), other=None))
+InMaybe(it=Maybe(val=8, next=Maybe(val=8, next=None, head=None, other=None), head=Maybe(val=8, next=None, head=None, other=None), other=None))
 4 ok
 InMaybe(it=Maybe(val=8, next=None, head=Maybe(val=8, next=None, head=Maybe(val=8, next=None, head=None, other=None), other=None), other=Maybe(val=8, next=None, head=None, other=None)))
 4 twice
@@ -580,9 +580,9 @@ InMaybe(it=Maybe(val=8, next=None, head=Maybe(val=8, next=None, head=Maybe(val=8
 2 error: maybe
 InMaybe(it=Maybe(val=8, next=None, head=Maybe(val=8, next=None, head=Maybe(val=8, next=None, head=None, other=None), other=None), other=None))
 3 error: joined
-InMaybe(it=Maybe(val=8, next=None, head=Maybe(val=8, next=None, head=Maybe(val=8, next=None, head=None, other=None), other=None), other=None))
+InMaybe(it=Maybe(val=8, next=Maybe(val=8, next=None, head=None, other=None), head=Maybe(val=8, next=None, head=Maybe(val=8, next=None, head=None, other=None), other=None), other=None))
 3 error: joined
-InMaybe(it=Maybe(val=8, next=None, head=Maybe(val=8, next=None, head=Maybe(val=8, next=None, head=None, other=None), other=None), other=None))
+InMaybe(it=Maybe(val=8, next=Maybe(val=8, next=None, head=None, other=None), head=Maybe(val=8, next=None, head=Maybe(val=8, next=None, head=None, other=None), other=None), other=None))
 4 ok
 InMaybe(it=Maybe(val=8, next=None, head=Maybe(val=8, next=None, head=Maybe(val=8, next=None, head=Maybe(val=8, next=None, head=None, other=None), other=None), other=None), other=Maybe(val=8, next=None, head=None, other=None)))
 4 twice
@@ -657,9 +657,9 @@ InSide(it=Side(val=8, next=None, left=None, right=None))
 3 error: None Side(val=8, next=None, left=Side(val=8, next=None, left=None, right=None), right=None)
 InSide(it=Side(val=8, next=None, left=None, right=None))
 4 error: Side(val=4, next=None, left=None, right=None) None
-InSide(it=Side(val=8, next=None, left=None, right=None))
-4 error: Side(val=4, next=None, left=Side(val=8, next=None, left=None, right=None), right=None) None
-InSide(it=Side(val=8, next=None, left=None, right=None))
+InSide(it=Side(val=4, next=None, left=None, right=None))
+4 error: Side(val=4, next=None, left=Side(val=4, next=None, left=None, right=None), right=None) None
+InSide(it=Side(val=4, next=None, left=None, right=None))
 5 error: None Side(val=8, next=None, left=None, right=None)
 InSide(it=Side(val=8, next=None, left=None, right=None))
 5 error: None Side(val=8, next=None, left=Side(val=8, next=None, left=None, right=None), right=None)
@@ -693,9 +693,9 @@ InSide(it=Side(val=8, next=None, left=None, right=Side(val=8, next=None, left=No
 3 error: None Side(val=8, next=None, left=Side(val=8, next=None, left=None, right=Side(val=8, next=None, left=None, right=None)), right=None)
 InSide(it=Side(val=8, next=None, left=None, right=Side(val=8, next=None, left=None, right=None)))
 4 error: Side(val=4, next=None, left=None, right=Side(val=8, next=None, left=None, right=None)) None
-InSide(it=Side(val=8, next=None, left=None, right=Side(val=8, next=None, left=None, right=None)))
-4 error: Side(val=4, next=None, left=Side(val=8, next=None, left=None, right=Side(val=8, next=None, left=None, right=None)), right=None) None
-InSide(it=Side(val=8, next=None, left=None, right=Side(val=8, next=None, left=None, right=None)))
+InSide(it=Side(val=4, next=None, left=None, right=Side(val=8, next=None, left=None, right=None)))
+4 error: Side(val=4, next=None, left=Side(val=4, next=None, left=None, right=Side(val=8, next=None, left=None, right=None)), right=None) None
+InSide(it=Side(val=4, next=None, left=None, right=Side(val=8, next=None, left=None, right=None)))
 5 error: None Side(val=8, next=None, left=None, right=Side(val=8, next=None, left=None, right=None))
 InSide(it=Side(val=8, next=None, left=None, right=Side(val=8, next=None, left=None, right=None)))
 5 error: None Side(val=8, next=None, left=Side(val=8, next=None, left=None, right=Side(val=8, next=None, left=None, right=None)), right=None)
@@ -729,9 +729,9 @@ InSide(it=Side(val=8, next=None, left=Side(val=8, next=None, left=None, right=Si
 3 error: None Side(val=8, next=None, left=Side(val=8, next=None, left=Side(val=8, next=None, left=None, right=Side(val=8, next=None, left=None, right=None)), right=None), right=None)
 InSide(it=Side(val=8, next=None, left=Side(val=8, next=None, left=None, right=Side(val=8, next=None, left=None, right=None)), right=None))
 4 error: Side(val=4, next=None, left=Side(val=8, next=None, left=None, right=Side(val=8, next=None, left=None, right=None)), right=None) None
-InSide(it=Side(val=8, next=None, left=Side(val=8, next=None, left=None, right=Side(val=8, next=None, left=None, right=None)), right=None))
-4 error: Side(val=4, next=None, left=Side(val=8, next=None, left=Side(val=8, next=None, left=None, right=Side(val=8, next=None, left=None, right=None)), right=None), right=None) None
-InSide(it=Side(val=8, next=None, left=Side(val=8, next=None, left=None, right=Side(val=8, next=None, left=None, right=None)), right=None))
+InSide(it=Side(val=4, next=None, left=Side(val=8, next=None, left=None, right=Side(val=8, next=None, left=None, right=None)), right=None))
+4 error: Side(val=4, next=None, left=Side(val=4, next=None, left=Side(val=8, next=None, left=None, right=Side(val=8, next=None, left=None, right=None)), right=None), right=None) None
+InSide(it=Side(val=4, next=None, left=Side(val=8, next=None, left=None, right=Side(val=8, next=None, left=None, right=None)), right=None))
 5 error: None Side(val=8, next=None, left=Side(val=8, next=None, left=None, right=Side(val=8, next=None, left=None, right=None)), right=None)
 InSide(it=Side(val=8, next=None, left=Side(val=8, next=None, left=None, right=Side(val=8, next=None, left=None, right=None)), right=None))
 5 error: None Side(val=8, next=None, left=Side(val=8, next=None, left=Side(val=8, next=None, left=None, right=Side(val=8, next=None, left=None, right=None)), right=None), right=None)

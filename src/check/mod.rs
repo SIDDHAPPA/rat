@@ -11,6 +11,7 @@ pub use infer::is_json;
 pub mod modes;
 pub mod moves;
 pub mod rewrite;
+pub mod shared;
 pub mod text_methods;
 
 use crate::scope::original_names;
@@ -288,6 +289,12 @@ pub struct Typed {
     pub rebound_params: HashMap<String, HashSet<String>>,
     pub user_exceptions: Vec<(String, String)>,
     pub dyn_classes: HashSet<String>,
+    /// Classes whose values are pointers to shared objects (see `shared`).
+    pub shared: HashSet<String>,
+    /// What functions may change in shared objects.
+    pub effects: shared::Effects,
+    /// Comparisons `a is b` of objects.
+    pub same_objects: Vec<(NodeId, Type, Span)>,
     pub class_descendants: HashMap<String, Vec<String>>,
     pub class_bases: HashMap<String, Option<String>>,
     pub protocols: HashMap<String, ProtocolInfo>,
@@ -370,6 +377,7 @@ fn direct_parts(ty: &Type, typed: &Typed, out: &mut Vec<String>) {
     match ty {
         Type::Class(c) if typed.dyn_classes.contains(c) => out.push(format!("{}Dyn", c)),
         Type::Protocol(p) => out.push(format!("{}ProtoDyn", p)),
+        Type::Class(c) | Type::GenericClass(c, _) if typed.shared.contains(c) => {}
         Type::Class(c) => out.push(c.clone()),
         Type::GenericClass(n, args) | Type::Enum(n, args) => {
             out.push(n.clone());
@@ -567,6 +575,8 @@ impl Typed {
     pub fn place_root<'e>(&self, expr: &'e Expr) -> Option<&'e str> {
         match &expr.kind {
             ExprKind::Name(n) => Some(n.as_str()),
+            // The object is shared, so this changes no variable.
+            ExprKind::Attr { value, .. } if self.is_handle_expr(value) => None,
             ExprKind::Attr { value, .. } | ExprKind::Index { value, .. } => self.place_root(value),
             ExprKind::Call { .. } => self.place_root(self.returned_receiver(expr)?),
             _ => None,
@@ -682,11 +692,13 @@ fn check_program(program: &mut Program, plan: &mut aliases::Plan) -> Result<Type
     let mut typed = infer::infer_program(program)?;
     rewrite::apply_operators(program, &typed);
     let program = &*program;
+    typed.shared = shared::find_shared(program, &typed);
     typed.returns_self = calls::find_returns_self(program, &typed);
     // What the program really changes, as far as that can be known.
     let mut lost_changes = Vec::new();
     typed.callables = Some(callables::trace(program, &typed));
     modes::analyze_modes(program, &mut typed);
+    typed.effects = shared::find_effects(program, &typed);
     calls::check_lost_changes(program, &typed, &mut lost_changes);
     copies::check_copies(program, &typed, &mut lost_changes);
     if !lost_changes.is_empty() {
@@ -695,6 +707,7 @@ fn check_program(program: &mut Program, plan: &mut aliases::Plan) -> Result<Type
     typed.callables = None;
     typed.unclear_params.clear();
     modes::analyze_modes(program, &mut typed);
+    typed.effects = shared::find_effects(program, &typed);
     moves::analyze_moves(program, &mut typed);
     typed.recursive_fns = calls::find_recursive(program, &typed);
 
@@ -722,7 +735,11 @@ fn check_program(program: &mut Program, plan: &mut aliases::Plan) -> Result<Type
             );
         }
     }
+    for (_, _, span) in typed.same_objects.iter().filter(|(_, ty, _)| !typed.is_handle(ty)) {
+        diags.push(infer::cant_compare_identity(*span));
+    }
     typed.apart_args = calls::find_apart(program, &typed);
+    shared::check_given(program, &typed, &mut diags);
     calls::check_mutation(program, &typed, &mut diags);
     diags.extend(lost_changes);
     calls::check_async_changes(program, &typed, &mut diags);

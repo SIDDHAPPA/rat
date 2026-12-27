@@ -303,30 +303,35 @@ impl Type {
     }
 
     pub fn to_rust(&self) -> String {
-        self.to_rust_with(&std::collections::HashSet::new())
+        self.to_rust_with(&Default::default(), &Default::default())
     }
 
-    pub fn to_rust_with(&self, dyn_classes: &std::collections::HashSet<String>) -> String {
+    /// `shared` has the classes whose values are pointers already.
+    pub fn to_rust_with(
+        &self,
+        dyn_classes: &std::collections::HashSet<String>,
+        shared: &std::collections::HashSet<String>,
+    ) -> String {
         match self {
             Type::Int => "i64".into(),
             Type::Float => "f64".into(),
             Type::Bool => "bool".into(),
             Type::Str => "String".into(),
             Type::None => "()".into(),
-            Type::List(t) => format!("Vec<{}>", t.to_rust_with(dyn_classes)),
-            Type::Set(t) => format!("std::collections::BTreeSet<{}>", t.to_rust_with(dyn_classes)),
+            Type::List(t) => format!("Vec<{}>", t.to_rust_with(dyn_classes, shared)),
+            Type::Set(t) => format!("std::collections::BTreeSet<{}>", t.to_rust_with(dyn_classes, shared)),
             Type::Dict(k, v) => format!(
                 "RatDict<{}, {}>",
-                k.to_rust_with(dyn_classes),
-                v.to_rust_with(dyn_classes)
+                k.to_rust_with(dyn_classes, shared),
+                v.to_rust_with(dyn_classes, shared)
             ),
             Type::Tuple(ts) => {
                 if ts.is_empty() {
                     "RatEmptyTuple".into()
                 } else if ts.len() == 1 {
-                    format!("({},)", ts[0].to_rust_with(dyn_classes))
+                    format!("({},)", ts[0].to_rust_with(dyn_classes, shared))
                 } else {
-                    let inner: Vec<String> = ts.iter().map(|t| t.to_rust_with(dyn_classes)).collect();
+                    let inner: Vec<String> = ts.iter().map(|t| t.to_rust_with(dyn_classes, shared)).collect();
                     format!("({})", inner.join(", "))
                 }
             }
@@ -342,12 +347,15 @@ impl Type {
                     escape_rust_type_name(name)
                 } else {
                     let inner: Vec<String> =
-                        args.iter().map(|t| t.to_rust_with(dyn_classes)).collect();
+                        args.iter().map(|t| t.to_rust_with(dyn_classes, shared)).collect();
                     format!("{}<{}>", escape_rust_type_name(name), inner.join(", "))
                 }
             }
             Type::Protocol(name) => format!("{}ProtoDyn", escape_rust_type_name(name)),
             Type::Optional(inner) => match inner.as_ref() {
+                Type::Class(c) | Type::GenericClass(c, _) if shared.contains(c) => {
+                    format!("Option<{}>", inner.to_rust_with(dyn_classes, shared))
+                }
                 Type::Class(cn) => {
                     let cn_r = if dyn_classes.contains(cn) {
                         format!("{}Dyn", escape_rust_type_name(cn))
@@ -358,48 +366,48 @@ impl Type {
                 }
                 Type::GenericClass(cn, args) => {
                     let inner_s: Vec<String> =
-                        args.iter().map(|t| t.to_rust_with(dyn_classes)).collect();
+                        args.iter().map(|t| t.to_rust_with(dyn_classes, shared)).collect();
                     format!(
                         "Option<std::boxed::Box<{}<{}>>>",
                         escape_rust_type_name(cn),
                         inner_s.join(", ")
                     )
                 }
-                other => format!("Option<{}>", other.to_rust_with(dyn_classes)),
+                other => format!("Option<{}>", other.to_rust_with(dyn_classes, shared)),
             },
             Type::Union(_) => "RatUnion".into(),
-            Type::Task(inner) => format!("RatTask<{}>", inner.to_rust_with(dyn_classes)),
-            Type::Gen(inner) => format!("RatGen<{}>", inner.to_rust_with(dyn_classes)),
-            Type::Mutex(inner) => format!("RatMutex<{}>", inner.to_rust_with(dyn_classes)),
+            Type::Task(inner) => format!("RatTask<{}>", inner.to_rust_with(dyn_classes, shared)),
+            Type::Gen(inner) => format!("RatGen<{}>", inner.to_rust_with(dyn_classes, shared)),
+            Type::Mutex(inner) => format!("RatMutex<{}>", inner.to_rust_with(dyn_classes, shared)),
             Type::File => "RatFile".into(),
             Type::Fn(ps, r) => {
                 let args_ty = if ps.is_empty() {
                     "()".to_string()
                 } else if ps.len() == 1 {
-                    format!("({},)", ps[0].to_rust_with(dyn_classes))
+                    format!("({},)", ps[0].to_rust_with(dyn_classes, shared))
                 } else {
                     let inner: Vec<String> =
-                        ps.iter().map(|t| t.to_rust_with(dyn_classes)).collect();
+                        ps.iter().map(|t| t.to_rust_with(dyn_classes, shared)).collect();
                     format!("({})", inner.join(", "))
                 };
-                format!("RatFn<{}, {}>", args_ty, r.to_rust_with(dyn_classes))
+                format!("RatFn<{}, {}>", args_ty, r.to_rust_with(dyn_classes, shared))
             }
             Type::Param(name) => name.clone(),
             Type::Exception => "RatException".into(),
             Type::Range => "RatRange".into(),
-            Type::Enumerate(t) => format!("Vec<(i64, {})>", t.to_rust_with(dyn_classes)),
+            Type::Enumerate(t) => format!("Vec<(i64, {})>", t.to_rust_with(dyn_classes, shared)),
             Type::Zip(a, b) => format!(
                 "Vec<({}, {})>",
-                a.to_rust_with(dyn_classes),
-                b.to_rust_with(dyn_classes)
+                a.to_rust_with(dyn_classes, shared),
+                b.to_rust_with(dyn_classes, shared)
             ),
-            Type::Reversed(t) => format!("Vec<{}>", t.to_rust_with(dyn_classes)),
-            Type::DictKeys(k) => format!("Vec<{}>", k.to_rust_with(dyn_classes)),
-            Type::DictValues(v) => format!("Vec<{}>", v.to_rust_with(dyn_classes)),
+            Type::Reversed(t) => format!("Vec<{}>", t.to_rust_with(dyn_classes, shared)),
+            Type::DictKeys(k) => format!("Vec<{}>", k.to_rust_with(dyn_classes, shared)),
+            Type::DictValues(v) => format!("Vec<{}>", v.to_rust_with(dyn_classes, shared)),
             Type::DictItems(k, v) => format!(
                 "Vec<({}, {})>",
-                k.to_rust_with(dyn_classes),
-                v.to_rust_with(dyn_classes)
+                k.to_rust_with(dyn_classes, shared),
+                v.to_rust_with(dyn_classes, shared)
             ),
             Type::Var(_) | Type::Unknown => "()".into(),
         }

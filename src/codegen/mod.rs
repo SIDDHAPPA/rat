@@ -8,7 +8,7 @@ use crate::codegen::raising::{find_raising, Raising, RETURNS_ERR};
 use crate::ast::*;
 use crate::check::{holds_by_value, order_methods};
 use crate::constants::constant_of_fn;
-use crate::check::{FuncSig, ParamMode, Typed, GLOBALS_ID, TOPLEVEL_ID};
+use crate::check::{CallKind, FuncSig, ParamMode, Typed, GLOBALS_ID, TOPLEVEL_ID};
 use crate::nest::is_shared;
 use crate::scope::{is_global, original_names};
 use crate::diagnostics::SourceMap;
@@ -16,6 +16,10 @@ use crate::types::{escape_rust_ident, escape_rust_type_name, unmangle_display, T
 use std::collections::{HashMap, HashSet};
 
 use crate::check::hashable::HASHABLE;
+use crate::check::shared::Writes;
+
+/// The end of the name of the struct that a shared object is.
+pub const SHARED_OBJECT: &str = "__rat_obj";
 
 const PRELUDE: &str = include_str!("../runtime/prelude.rs");
 
@@ -64,6 +68,10 @@ pub struct Codegen<'a> {
     pub self_reads: HashMap<String, Option<HashSet<String>>>,
     /// Names of fields that are given new values outside of `__init__`.
     pub replaced_fields: HashSet<String>,
+    /// The same, for what each function can do.
+    pub replaced_in_calls: HashMap<String, HashSet<String>>,
+    /// What may change in shared objects while the references that are made now are in use.
+    pub during: Writes,
     /// Working out a constant doesn't change which line the program is at.
     pub in_constant: bool,
     /// Classes that enums hold in a `Box`, because objects of them contain that enum again.
@@ -194,6 +202,8 @@ pub fn generate_with_mode(
         stored_params: HashMap::new(),
         self_reads: HashMap::new(),
         replaced_fields: crate::check::changes::replaced_fields(program),
+        replaced_in_calls: crate::check::changes::replaced_in_calls(program, typed),
+        during: Writes::default(),
         in_constant: false,
         boxed_classes: find_boxed_classes(typed),
         raising: find_raising(program, typed),
@@ -207,6 +217,11 @@ pub fn generate_with_mode(
     // Long expressions become deeply nested macros.
     cg.line("#![recursion_limit = \"8192\"]");
     cg.out.push_str(PRELUDE);
+    if !typed.shared.is_empty() {
+        cg.out.push_str(include_str!("../runtime/shared.rs"));
+        let uses_deepcopy = typed.call_info.values().any(|c| matches!(&c.kind, CallKind::UserFn(f) if f == "copy__deepcopy"));
+        cg.line(&format!("const RAT_USES_DEEPCOPY: bool = {};", uses_deepcopy));
+    }
     let uses = |modules: &str| {
         let is_in = |name: &str| modules.split(' ').any(|m| name.starts_with(m));
         program.items.iter().any(|i| match i {
@@ -449,7 +464,7 @@ fn initial_values<'p>(program: &Program, stmts: Vec<&'p Stmt>) -> Vec<&'p Stmt> 
 
 impl<'a> Codegen<'a> {
     pub fn rt(&self, ty: &Type) -> String {
-        ty.to_rust_with(&self.typed.dyn_classes)
+        ty.to_rust_with(&self.typed.dyn_classes, &self.typed.shared)
     }
 
     pub fn fresh_tmp(&mut self) -> String {
@@ -599,6 +614,29 @@ impl<'a> Codegen<'a> {
             }
         }
         format!("#[derive({})]", traits.join(", "))
+    }
+
+    /// `==` and `<` for a class whose values are pointers to objects.
+    fn emit_shared_compare(&mut self, c: &ClassDef, rust_type: &str, tp_decl: &str) {
+        let ops = self.typed.compare_methods(&c.name);
+        if !ops.contains("__eq__") {
+            // Without `__eq__`, only an object itself is equal to it. A class that is just its
+            // fields gets one from Python.
+            // Without `black_box`, Rust makes a loop of this, which never ends for a cycle.
+            let has_init = c.methods.iter().any(|m| m.name == "__init__");
+            let rest = if has_init && !c.is_dataclass { "" } else { " || { rat_stack_check(); *std::hint::black_box(&(**self == **__rat_o)) }" };
+            self.line(&format!("impl{} PartialEq for {} {{", tp_decl, rust_type));
+            self.line(&format!("    fn eq(&self, __rat_o: &Self) -> bool {{ self.rat_id() == __rat_o.rat_id(){} }}", rest));
+            self.line("}");
+        }
+        if !ops.iter().any(|m| !matches!(*m, "__eq__" | "__ne__")) {
+            self.line(&format!("impl{} PartialOrd for {} {{", tp_decl, rust_type));
+            self.line("    fn partial_cmp(&self, __rat_o: &Self) -> Option<std::cmp::Ordering> {");
+            self.line("        rat_stack_check();");
+            self.line("        *std::hint::black_box(&(**self).partial_cmp(&**__rat_o))");
+            self.line("    }");
+            self.line("}");
+        }
     }
 
     fn is_key_type(&self, name: &str) -> bool {
@@ -1627,8 +1665,16 @@ impl {0} {{
         let tp_decl = self.format_type_params_decl(&cinfo.type_params);
         let tp_use = self.format_type_params_use(&cinfo.type_params);
 
-        self.line(&self.derives(&c.name));
-        self.line(&format!("struct {}{} {{", cname, tp_decl));
+        let is_shared = self.typed.shared.contains(&c.name);
+        // The struct with the fields.
+        let object = if is_shared { format!("{}{}", cname, SHARED_OBJECT) } else { cname.clone() };
+        if is_shared {
+            self.line(&format!("type {}{} = RatShared<{}{}>;", cname, tp_use, object, tp_use));
+            self.line("#[derive(Clone, PartialEq, PartialOrd)]");
+        } else {
+            self.line(&self.derives(&c.name));
+        }
+        self.line(&format!("struct {}{} {{", object, tp_decl));
         self.indent += 1;
         for f in &cinfo.fields {
             self.line(&format!(
@@ -1643,7 +1689,7 @@ impl {0} {{
 
         // Default impl using optional field default expressions.
         let empty_ctx = FnCtx::empty();
-        self.line(&format!("impl{} Default for {}{} {{", tp_decl, cname, tp_use));
+        self.line(&format!("impl{} Default for {}{} {{", tp_decl, object, tp_use));
         self.indent += 1;
         self.line("fn default() -> Self {");
         self.indent += 1;
@@ -1666,6 +1712,9 @@ impl {0} {{
         self.out.push('\n');
 
         self.emit_compare_impls(&c.name, &format!("{}{}", cname, tp_use), &tp_decl);
+        if is_shared {
+            self.emit_shared_compare(c, &format!("{}{}", cname, tp_use), &tp_decl);
+        }
 
         if c.exc_base.is_some() {
             self.line(&format!(
@@ -1707,6 +1756,9 @@ impl {cname} {{
         } else {
             self.line("fn rat_repr(&self) -> String {");
             self.indent += 1;
+            if is_shared {
+                self.line("let Some(_shown) = self.rat_show() else { return \"...\".to_string() };");
+            }
             if cinfo.fields.is_empty() {
                 self.line(&format!("format!(\"{}()\")", disp_name));
             } else {
@@ -1773,8 +1825,10 @@ impl {cname} {{
         }
         let version = lent.map(version_suffix).unwrap_or_default();
         let (params, args) = (params.join(", "), args.join(", "));
+        let is_shared = sig.class_name.as_ref().is_some_and(|c| self.typed.shared.contains(c));
+        let object = if is_shared { "rat_share(Default::default())" } else { "Self::default()" };
         self.line(&format!("fn __rat_new{}({}) -> Self {{", version, params));
-        self.line("    let mut __rat_obj = Self::default();");
+        self.line(&format!("    let mut __rat_obj: Self = {};", object));
         self.line(&format!("    __rat_obj.__init__{}({});", version, args));
         self.line("    __rat_obj");
         self.line("}");
@@ -1783,7 +1837,7 @@ impl {cname} {{
                 "fn __rat_new{}{}({}) -> Result<Self, RatPayload> {{",
                 version, RETURNS_ERR, params
             ));
-            self.line("    let mut __rat_obj = Self::default();");
+            self.line(&format!("    let mut __rat_obj: Self = {};", object));
             self.line(&format!("    __rat_obj.__init__{}{}({})?;", version, RETURNS_ERR, args));
             self.line("    Ok(__rat_obj)");
             self.line("}");

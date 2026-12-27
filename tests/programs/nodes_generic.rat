@@ -1,0 +1,47 @@
+from typing import Generic, TypeVar
+T = TypeVar("T")
+class Node(Generic[T]):
+    def __init__(self, val: T) -> None:
+        self.val = val
+        self.next: "Node[T] | None" = None
+class Queue(Generic[T]):
+    def __init__(self) -> None:
+        self.head: Node[T] | None = None
+        self.tail: Node[T] | None = None
+        self.size = 0
+    def push(self, v: T) -> None:
+        n = Node(v)
+        if self.tail is None:
+            self.head = n
+        else:
+            self.tail.next = n
+        self.tail = n
+        self.size += 1
+    def pop(self) -> T:
+        if self.head is None:
+            raise IndexError("empty queue")
+        v = self.head.val
+        self.head = self.head.next
+        if self.head is None:
+            self.tail = None
+        self.size -= 1
+        return v
+    def items(self) -> list[T]:
+        out: list[T] = []
+        cur = self.head
+        while cur is not None:
+            out.append(cur.val)
+            cur = cur.next
+        return out
+q: Queue[int] = Queue()
+for i in range(5):
+    q.push(i * i)
+print(q.pop(), q.pop(), q.items(), q.size)
+s: Queue[str] = Queue()
+s.push("a")
+s.push("b")
+print(s.pop() + s.pop(), s.size, s.items())
+try:
+    s.pop()
+except IndexError as e:
+    print("E", e)

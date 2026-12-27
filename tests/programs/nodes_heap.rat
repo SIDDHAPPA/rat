@@ -1,0 +1,29 @@
+import heapq
+class H:
+    def __init__(self, w: int, ch: str = "", l: "H | None" = None, r: "H | None" = None) -> None:
+        self.w = w
+        self.ch = ch
+        self.l = l
+        self.r = r
+    def __lt__(self, o: "H") -> bool:
+        return self.w < o.w
+def codes(n: "H | None", pre: str, out: dict[str, str]) -> None:
+    if n is None:
+        return
+    if n.ch:
+        out[n.ch] = pre or "0"
+    codes(n.l, pre + "0", out)
+    codes(n.r, pre + "1", out)
+text = "abracadabra alakazam"
+freq: dict[str, int] = {}
+for c in text:
+    freq[c] = freq.get(c, 0) + 1
+hp = [H(w * 100 + ord(c), c) for c, w in freq.items()]
+heapq.heapify(hp)
+while len(hp) > 1:
+    x = heapq.heappop(hp)
+    y = heapq.heappop(hp)
+    heapq.heappush(hp, H(x.w + y.w, "", x, y))
+out: dict[str, str] = {}
+codes(hp[0], "", out)
+print(sorted(out.items()), hp[0].w)

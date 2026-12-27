@@ -1,0 +1,13 @@
+class Node:
+    def __init__(self, v: int) -> None:
+        self.items: list[int] = [v]
+        self.next: Node | None = None
+
+    def add_all(self, xs: list[int]) -> int:
+        self.items.append(0)
+        return len(xs)
+
+
+n = Node(1)
+m = n
+print(n.add_all(m.items))
