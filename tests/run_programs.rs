@@ -10,7 +10,10 @@ use std::sync::Mutex;
 fn run_program(path: &Path) -> Result<(), String> {
     let name = path.display().to_string();
     let src = fs::read_to_string(path).unwrap();
-    let expected = fs::read_to_string(path.with_extension("out"))
+    // Paths look different on Windows.
+    let windows = path.with_extension("windows.out");
+    let out_file = if cfg!(windows) && windows.exists() { windows } else { path.with_extension("out") };
+    let expected = fs::read_to_string(out_file)
         .map_err(|e| format!("missing .out file: {}", e))?;
 
     let proj = compile_project_ext(&src, &name).map_err(|(diags, map)| {

@@ -120,6 +120,11 @@ fn run_command() -> ExitCode {
                 };
                 match fmt::format_source(&src) {
                     Ok(formatted) => {
+                        // Keeps the line ends of Windows.
+                        let formatted = match src.split_once('\n') {
+                            Some((first, _)) if first.ends_with('\r') => formatted.replace('\n', "\r\n"),
+                            _ => formatted,
+                        };
                         if formatted != src {
                             if check_only {
                                 eprintln!("needs formatting: {}", f.display());
@@ -241,6 +246,11 @@ fn run_command() -> ExitCode {
                     .unwrap_or("a.out");
                 PathBuf::from(stem)
             });
+            // Windows only starts programs whose names end like this.
+            let out = match out.extension() {
+                None if cfg!(windows) && !out.is_dir() => out.with_extension("exe"),
+                _ => out,
+            };
             let proj = match compile_file(file) {
                 Ok(p) => p,
                 Err(code) => return code,

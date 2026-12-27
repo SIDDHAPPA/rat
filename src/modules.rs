@@ -213,8 +213,12 @@ fn resolve_crate_spec_path(spec: &mut CrateSpec, dir: &Path) {
 fn bundled_module(name: &str) -> Option<&'static str> {
     Some(match name {
         MORE_MATH => include_str!("std/_math.rat"),
-        MORE_OS => include_str!("std/_os.rat"),
+        MORE_OS if cfg!(windows) => {
+            concat!(include_str!("std/_os.rat"), "\n\nsep = \"\\\\\"\nlinesep = \"\\r\\n\"\nname = \"nt\"\n")
+        }
+        MORE_OS => concat!(include_str!("std/_os.rat"), "\n\nsep = \"/\"\nlinesep = \"\\n\"\nname = \"posix\"\n"),
         MORE_SYS => include_str!("std/_sys.rat"),
+        OS_PATH if cfg!(windows) => include_str!("std/_ospath_windows.rat"),
         OS_PATH => include_str!("std/_ospath.rat"),
         "asyncio" => include_str!("std/asyncio.rat"),
         "bisect" => include_str!("std/bisect.rat"),

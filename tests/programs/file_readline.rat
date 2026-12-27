@@ -2,7 +2,7 @@
 
 import os
 
-path = "/tmp/rat_readline_test.txt"
+path = "rat_readline_test.txt"
 with open(path, "w") as f:
     f.write("one\ntwo é\n\nfour" + "x" * 9000 + "\nlast")
 with open(path) as f:
@@ -18,7 +18,7 @@ with open(path) as f:
 
 os.remove(path)
 
-path = "/tmp/rat_readline_test.txt"
+path = "rat_readline_test.txt"
 w = open(path, "w")
 w.write("a\n")
 w.close()

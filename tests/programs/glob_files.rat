@@ -1,0 +1,20 @@
+# Finding files: hidden ones need a pattern with a dot.
+import os
+import glob
+from pathlib import Path
+os.makedirs("tmp_glob_dir/sub/deep", exist_ok=True)
+for n in ["tmp_glob_dir/a.txt", "tmp_glob_dir/B.TEXT", "tmp_glob_dir/sub/c.txt", "tmp_glob_dir/sub/deep/d.txt", "tmp_glob_dir/.hid.txt"]:
+    Path(n).write_text("x")
+def show(paths: list[str]) -> list[str]:
+    return sorted(p.replace("\\", "/") for p in paths)
+
+
+print(show(glob.glob("tmp_glob_dir/*.txt")), show(glob.glob("tmp_glob_dir/**/*.txt", recursive=True)), glob.glob("tmp_glob_dir/a.txt"), glob.glob("tmp_glob_dir/none"))
+print(show([str(p) for p in Path("tmp_glob_dir").glob("*/*.txt")]), show([str(p) for p in Path("tmp_glob_dir").glob("sub/*")]))
+print([(a.replace("\\", "/"), sorted(b), sorted(c)) for a, b, c in os.walk("tmp_glob_dir")])
+print(show(glob.glob("tmp_glob_dir/.*")), show(glob.glob("tmp_glob_dir/*/*")), show(glob.glob("tmp_glob_dir/*")))
+for path in Path("tmp_glob_dir").rglob("*"):
+    if path.is_file():
+        path.unlink()
+for name in ["sub/deep", "sub", ""]:
+    os.rmdir("tmp_glob_dir/" + name)

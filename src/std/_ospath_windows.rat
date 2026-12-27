@@ -1,0 +1,157 @@
+extern def exists(path: str) -> bool = "rat_os_path_exists"
+extern def isfile(path: str) -> bool = "rat_os_isfile"
+extern def isdir(path: str) -> bool = "rat_os_isdir"
+extern def getsize(path: str) -> int = "rat_os_getsize"
+extern def getmtime(path: str) -> float = "rat_os_getmtime"
+extern def cwd() -> str = "rat_os_getcwd"
+extern def home() -> str = "rat_os_home"
+extern def realpath(path: str) -> str = "rat_os_realpath"
+
+sep = "\\"
+altsep = "/"
+path_class = "WindowsPath"
+
+
+def splitroot(p: str) -> tuple[str, str, str]:
+    """The drive or network share, the separator after it, and the rest."""
+    text = p.replace("/", "\\")
+    if text.startswith("\\\\"):
+        start = 8 if text[:8].upper() == "\\\\?\\UNC\\" else 2
+        first = text.find("\\", start)
+        if first == -1:
+            return (p, "", "")
+        second = text.find("\\", first + 1)
+        if second == -1:
+            return (p, "", "")
+        return (p[:second], p[second:second + 1], p[second + 1:])
+    if text.startswith("\\"):
+        return ("", p[:1], p[1:])
+    if text[1:2] == ":":
+        if text[2:3] == "\\":
+            return (p[:2], p[2:3], p[3:])
+        return (p[:2], "", p[2:])
+    return ("", "", p)
+
+
+def splitdrive(p: str) -> tuple[str, str]:
+    drive, root, rest = splitroot(p)
+    return (drive, root + rest)
+
+
+def fold(text: str) -> str:
+    return text.replace("/", "\\").lower()
+
+
+def last_sep(p: str) -> int:
+    return max(p.rfind("\\"), p.rfind("/"))
+
+
+def isabs(s: str) -> bool:
+    start = s[:3].replace("/", "\\")
+    return start[1:] == ":\\" or start.startswith("\\\\")
+
+
+def join(a: str, *p: str) -> str:
+    drive, root, path = splitroot(a)
+    for b in p:
+        drive2, root2, path2 = splitroot(b)
+        if root2 != "":
+            if drive2 != "" or drive == "":
+                drive = drive2
+            root = root2
+            path = path2
+            continue
+        if drive2 != "" and drive2 != drive:
+            if drive2.lower() != drive.lower():
+                drive = drive2
+                root = root2
+                path = path2
+                continue
+            drive = drive2
+        if path != "" and not path.endswith("\\") and not path.endswith("/"):
+            path += "\\"
+        path += path2
+    if path != "" and root == "" and drive != "" and drive[-1] not in ":\\/":
+        return drive + "\\" + path
+    return drive + root + path
+
+
+def split(p: str) -> tuple[str, str]:
+    drive, root, rest = splitroot(p)
+    i = last_sep(rest) + 1
+    return (drive + root + rest[:i].rstrip("\\/"), rest[i:])
+
+
+def basename(p: str) -> str:
+    return split(p)[1]
+
+
+def dirname(p: str) -> str:
+    return split(p)[0]
+
+
+def splitext(p: str) -> tuple[str, str]:
+    start = last_sep(p) + 1
+    dot = p.rfind(".")
+    if dot < start or not p[start:dot].strip("."):
+        return (p, "")
+    return (p[:dot], p[dot:])
+
+
+def normpath(path: str) -> str:
+    drive, root, rest = splitroot(path.replace("/", "\\"))
+    parts: list[str] = []
+    for part in rest.split("\\"):
+        if part == "" or part == ".":
+            continue
+        if part != "..":
+            parts.append(part)
+        elif parts and parts[-1] != "..":
+            parts.pop()
+        elif root == "":
+            parts.append(part)
+    out = drive + root + "\\".join(parts)
+    return out if out else "."
+
+
+def abspath(path: str) -> str:
+    return normpath(join(cwd(), path))
+
+
+def expanduser(path: str) -> str:
+    if path == "~" or path.startswith("~/") or path.startswith("~\\"):
+        return home() + path[1:]
+    return path
+
+
+def relpath(path: str, start: str = ".") -> str:
+    drive, _, rest = splitroot(abspath(path))
+    drive2, _, rest2 = splitroot(abspath(start))
+    if drive.lower() != drive2.lower():
+        raise ValueError(f"path is on mount {drive!r}, start on mount {drive2!r}")
+    a = [p for p in rest.split("\\") if p]
+    b = [p for p in rest2.split("\\") if p]
+    same = 0
+    while same < len(a) and same < len(b) and a[same].lower() == b[same].lower():
+        same += 1
+    parts = [".."] * (len(b) - same) + a[same:]
+    return "\\".join(parts) if parts else "."
+
+
+def anchor(text: str) -> str:
+    drive, root, _ = splitroot(text)
+    return drive + root
+
+
+def names(text: str) -> list[str]:
+    return [p for p in splitroot(text)[2].split("\\") if p and p != "."]
+
+
+def cleaned(path: str) -> str:
+    """The path as `pathlib` shows it."""
+    drive, root, rest = splitroot(path.replace("/", "\\"))
+    pieces = drive.split("\\")
+    if root == "" and pieces[-1] != "" and (len(pieces) == 6 or len(pieces) == 4 and pieces[2] not in ["?", "."]):
+        root = "\\"
+    out = drive + root + "\\".join([p for p in rest.split("\\") if p and p != "."])
+    return out if out else "."

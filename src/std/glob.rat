@@ -1,10 +1,26 @@
 import _ospath
 
-extern def glob_in(path: str, pattern: str) -> list[str] = "rat_os_glob"
+extern def glob_in(path: str, pattern: str) -> list[str] = "rat_os_glob_shown"
 
 
 def glob(pathname: str, recursive: bool = False) -> list[str]:
+    if _ospath.sep == "\\":
+        return glob_windows(pathname)
     if pathname.startswith("/"):
         return glob_in("/", pathname)
     found = glob_in(".", pathname)
     return [p[2:] for p in found]
+
+
+def glob_windows(pathname: str) -> list[str]:
+    """Keeps the folders before the first pattern as they are written, as Python does."""
+    end = len(pathname)
+    for mark in "*?[":
+        if mark in pathname:
+            end = min(end, pathname.find(mark))
+    if end == len(pathname):
+        return [pathname] if _ospath.exists(pathname) else []
+    start = max(pathname[:end].rfind("\\"), pathname[:end].rfind("/")) + 1
+    folder = _ospath.dirname(pathname[:start])
+    found = glob_in(folder if folder else ".", pathname[start:])
+    return [_ospath.join(folder, p[len(folder) if folder else 1:].lstrip("\\/")) for p in found]

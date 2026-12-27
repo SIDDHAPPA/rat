@@ -8,6 +8,7 @@ extern def home() -> str = "rat_os_home"
 extern def realpath(path: str) -> str = "rat_os_realpath"
 
 sep = "/"
+path_class = "PosixPath"
 
 
 def isabs(s: str) -> bool:
@@ -86,3 +87,23 @@ def relpath(path: str, start: str = ".") -> str:
         same += 1
     parts = [".."] * (len(b) - same) + a[same:]
     return "/".join(parts) if parts else "."
+
+
+def fold(text: str) -> str:
+    return text
+
+
+def anchor(text: str) -> str:
+    if text.startswith("//") and not text.startswith("///"):
+        return "//"
+    return "/" if text.startswith("/") else ""
+
+
+def names(text: str) -> list[str]:
+    return [p for p in text.split("/") if p and p != "."]
+
+
+def cleaned(path: str) -> str:
+    """The path as `pathlib` shows it."""
+    out = anchor(path) + "/".join(names(path))
+    return out if out else "."

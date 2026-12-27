@@ -3927,7 +3927,21 @@ fn rat_io_err(e: std::io::Error, path: &str) -> RatPayload {
         std::io::ErrorKind::NotADirectory => "NotADirectoryError",
         _ => "OSError",
     };
+    // Windows has its own numbers and texts for these.
+    let known = match kind {
+        _ if !cfg!(windows) => None,
+        "FileNotFoundError" => Some((2, "No such file or directory")),
+        "PermissionError" => Some((13, "Permission denied")),
+        "FileExistsError" => Some((17, "File exists")),
+        "NotADirectoryError" => Some((20, "Not a directory")),
+        _ if e.kind() == std::io::ErrorKind::DirectoryNotEmpty => Some((41, "Directory not empty")),
+        _ => None,
+    };
     let text = match e.raw_os_error() {
+        Some(_) if known.is_some() => {
+            let (code, why) = known.unwrap_or_default();
+            format!("[Errno {}] {}: {}", code, why, rat_repr_str(path))
+        }
         Some(code) => {
             let why = e.to_string();
             let why = why.split(" (os error").next().unwrap_or_default();

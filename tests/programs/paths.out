@@ -1,0 +1,685 @@
+'' ('', '') ('', '')   . False
+   .    . [] [] False . PosixPath('.')
+      | . | True False
+       .
+     .. | .. | False True
+       ValueError
+     a/b | a/b | False True
+       ValueError
+     a\b | a\b | False True
+       ValueError
+     a//b/ | a/b | False True
+       ValueError
+     C: | C: | False True
+       ValueError
+     C:/ | C: | False True
+       ValueError
+     C:a | C:a | False True
+       ValueError
+     c:\Users\Ann\x.tar.gz | c:\Users\Ann\x.tar.gz | False True
+       ValueError
+     /a/b/ | /a/b | False False
+       ValueError
+     \\srv\share\d\f.txt | \\srv\share\d\f.txt | False True
+       ValueError
+     //srv/share | //srv/share | False False
+       ValueError
+     \\?\C:\x | \\?\C:\x | False True
+       ValueError
+     a/../../b | a/../../b | False True
+       ValueError
+     C:\..\a | C:\..\a | False True
+       ValueError
+     .hidden | .hidden | False True
+       ValueError
+     ./a/./b.c | a/b.c | False True
+       ValueError
+     é\日本.txt | é\日本.txt | False True
+       ValueError
+'..' ('', '..') ('..', '') ..  .. False
+   .. .. ..  . ['.'] ['..'] False .. PosixPath('..')
+     ../ | .. | False False
+       ..
+     ../.. | ../.. | True False
+       .
+     ../a/b | ../a/b | False True
+       ValueError
+     ../a\b | ../a\b | False True
+       ValueError
+     ../a//b/ | ../a/b | False True
+       ValueError
+     ../C: | ../C: | False True
+       ValueError
+     ../C:/ | ../C: | False True
+       ValueError
+     ../C:a | ../C:a | False True
+       ValueError
+     ../c:\Users\Ann\x.tar.gz | ../c:\Users\Ann\x.tar.gz | False True
+       ValueError
+     /a/b/ | /a/b | False False
+       ValueError
+     ../\\srv\share\d\f.txt | ../\\srv\share\d\f.txt | False True
+       ValueError
+     //srv/share | //srv/share | False False
+       ValueError
+     ../\\?\C:\x | ../\\?\C:\x | False True
+       ValueError
+     ../a/../../b | ../a/../../b | False True
+       ValueError
+     ../C:\..\a | ../C:\..\a | False True
+       ValueError
+     ../.hidden | ../.hidden | False True
+       ValueError
+     .././a/./b.c | ../a/b.c | False True
+       ValueError
+     ../é\日本.txt | ../é\日本.txt | False True
+       ValueError
+'a/b' ('a', 'b') ('a/b', '') b a a/b False
+   a/b b b  a ['a', '.'] ['a', 'b'] False a/b PosixPath('a/b')
+     a/b/ | a/b | False False
+       a/b
+     a/b/.. | a/b/.. | False False
+       ValueError
+     a/b/a/b | a/b/a/b | True False
+       .
+     a/b/a\b | a/b/a\b | False True
+       ValueError
+     a/b/a//b/ | a/b/a/b | True False
+       .
+     a/b/C: | a/b/C: | False False
+       ValueError
+     a/b/C:/ | a/b/C: | False False
+       ValueError
+     a/b/C:a | a/b/C:a | False False
+       ValueError
+     a/b/c:\Users\Ann\x.tar.gz | a/b/c:\Users\Ann\x.tar.gz | False True
+       ValueError
+     /a/b/ | /a/b | False False
+       ValueError
+     a/b/\\srv\share\d\f.txt | a/b/\\srv\share\d\f.txt | False False
+       ValueError
+     //srv/share | //srv/share | False False
+       ValueError
+     a/b/\\?\C:\x | a/b/\\?\C:\x | False False
+       ValueError
+     a/b/a/../../b | a/b/a/../../b | False False
+       ValueError
+     a/b/C:\..\a | a/b/C:\..\a | False False
+       ValueError
+     a/b/.hidden | a/b/.hidden | False False
+       ValueError
+     a/b/./a/./b.c | a/b/a/b.c | False True
+       ValueError
+     a/b/é\日本.txt | a/b/é\日本.txt | False True
+       ValueError
+'a\\b' ('', 'a\\b') ('a\\b', '') a\b  a\b False
+   a\b a\b a\b  . ['.'] ['a\\b'] False a\b PosixPath('a\\b')
+     a\b/ | a\b | False False
+       a\b
+     a\b/.. | a\b/.. | False False
+       ValueError
+     a\b/a/b | a\b/a/b | False False
+       ValueError
+     a\b/a\b | a\b/a\b | True False
+       .
+     a\b/a//b/ | a\b/a/b | False False
+       ValueError
+     a\b/C: | a\b/C: | False False
+       ValueError
+     a\b/C:/ | a\b/C: | False False
+       ValueError
+     a\b/C:a | a\b/C:a | False False
+       ValueError
+     a\b/c:\Users\Ann\x.tar.gz | a\b/c:\Users\Ann\x.tar.gz | False True
+       ValueError
+     /a/b/ | /a/b | False False
+       ValueError
+     a\b/\\srv\share\d\f.txt | a\b/\\srv\share\d\f.txt | False False
+       ValueError
+     //srv/share | //srv/share | False False
+       ValueError
+     a\b/\\?\C:\x | a\b/\\?\C:\x | False False
+       ValueError
+     a\b/a/../../b | a\b/a/../../b | False False
+       ValueError
+     a\b/C:\..\a | a\b/C:\..\a | False False
+       ValueError
+     a\b/.hidden | a\b/.hidden | False False
+       ValueError
+     a\b/./a/./b.c | a\b/a/b.c | False False
+       ValueError
+     a\b/é\日本.txt | a\b/é\日本.txt | False True
+       ValueError
+'a//b/' ('a//b', '') ('a//b/', '')  a//b a/b False
+   a/b b b  a ['a', '.'] ['a', 'b'] False a/b PosixPath('a/b')
+     a//b/ | a/b | False False
+       a/b
+     a//b/.. | a/b/.. | False False
+       ValueError
+     a//b/a/b | a/b/a/b | True False
+       .
+     a//b/a\b | a/b/a\b | False True
+       ValueError
+     a//b/a//b/ | a/b/a/b | True False
+       .
+     a//b/C: | a/b/C: | False False
+       ValueError
+     a//b/C:/ | a/b/C: | False False
+       ValueError
+     a//b/C:a | a/b/C:a | False False
+       ValueError
+     a//b/c:\Users\Ann\x.tar.gz | a/b/c:\Users\Ann\x.tar.gz | False True
+       ValueError
+     /a/b/ | /a/b | False False
+       ValueError
+     a//b/\\srv\share\d\f.txt | a/b/\\srv\share\d\f.txt | False False
+       ValueError
+     //srv/share | //srv/share | False False
+       ValueError
+     a//b/\\?\C:\x | a/b/\\?\C:\x | False False
+       ValueError
+     a//b/a/../../b | a/b/a/../../b | False False
+       ValueError
+     a//b/C:\..\a | a/b/C:\..\a | False False
+       ValueError
+     a//b/.hidden | a/b/.hidden | False False
+       ValueError
+     a//b/./a/./b.c | a/b/a/b.c | False True
+       ValueError
+     a//b/é\日本.txt | a/b/é\日本.txt | False True
+       ValueError
+'C:' ('', 'C:') ('C:', '') C:  C: False
+   C: C: C:  . ['.'] ['C:'] False C: PosixPath('C:')
+     C:/ | C: | False False
+       C:
+     C:/.. | C:/.. | False False
+       ValueError
+     C:/a/b | C:/a/b | False True
+       ValueError
+     C:/a\b | C:/a\b | False True
+       ValueError
+     C:/a//b/ | C:/a/b | False True
+       ValueError
+     C:/C: | C:/C: | True False
+       .
+     C:/C:/ | C:/C: | True False
+       .
+     C:/C:a | C:/C:a | False True
+       ValueError
+     C:/c:\Users\Ann\x.tar.gz | C:/c:\Users\Ann\x.tar.gz | False True
+       ValueError
+     /a/b/ | /a/b | False False
+       ValueError
+     C:/\\srv\share\d\f.txt | C:/\\srv\share\d\f.txt | False True
+       ValueError
+     //srv/share | //srv/share | False False
+       ValueError
+     C:/\\?\C:\x | C:/\\?\C:\x | False True
+       ValueError
+     C:/a/../../b | C:/a/../../b | False True
+       ValueError
+     C:/C:\..\a | C:/C:\..\a | False True
+       ValueError
+     C:/.hidden | C:/.hidden | False False
+       ValueError
+     C:/./a/./b.c | C:/a/b.c | False True
+       ValueError
+     C:/é\日本.txt | C:/é\日本.txt | False True
+       ValueError
+'C:/' ('C:', '') ('C:/', '')  C: C: False
+   C: C: C:  . ['.'] ['C:'] False C: PosixPath('C:')
+     C:/ | C: | False False
+       C:
+     C:/.. | C:/.. | False False
+       ValueError
+     C:/a/b | C:/a/b | False True
+       ValueError
+     C:/a\b | C:/a\b | False True
+       ValueError
+     C:/a//b/ | C:/a/b | False True
+       ValueError
+     C:/C: | C:/C: | True False
+       .
+     C:/C:/ | C:/C: | True False
+       .
+     C:/C:a | C:/C:a | False True
+       ValueError
+     C:/c:\Users\Ann\x.tar.gz | C:/c:\Users\Ann\x.tar.gz | False True
+       ValueError
+     /a/b/ | /a/b | False False
+       ValueError
+     C:/\\srv\share\d\f.txt | C:/\\srv\share\d\f.txt | False True
+       ValueError
+     //srv/share | //srv/share | False False
+       ValueError
+     C:/\\?\C:\x | C:/\\?\C:\x | False True
+       ValueError
+     C:/a/../../b | C:/a/../../b | False True
+       ValueError
+     C:/C:\..\a | C:/C:\..\a | False True
+       ValueError
+     C:/.hidden | C:/.hidden | False False
+       ValueError
+     C:/./a/./b.c | C:/a/b.c | False True
+       ValueError
+     C:/é\日本.txt | C:/é\日本.txt | False True
+       ValueError
+'C:a' ('', 'C:a') ('C:a', '') C:a  C:a False
+   C:a C:a C:a  . ['.'] ['C:a'] False C:a PosixPath('C:a')
+     C:a/ | C:a | False False
+       C:a
+     C:a/.. | C:a/.. | False False
+       ValueError
+     C:a/a/b | C:a/a/b | False True
+       ValueError
+     C:a/a\b | C:a/a\b | False True
+       ValueError
+     C:a/a//b/ | C:a/a/b | False True
+       ValueError
+     C:a/C: | C:a/C: | False False
+       ValueError
+     C:a/C:/ | C:a/C: | False False
+       ValueError
+     C:a/C:a | C:a/C:a | True False
+       .
+     C:a/c:\Users\Ann\x.tar.gz | C:a/c:\Users\Ann\x.tar.gz | False True
+       ValueError
+     /a/b/ | /a/b | False False
+       ValueError
+     C:a/\\srv\share\d\f.txt | C:a/\\srv\share\d\f.txt | False True
+       ValueError
+     //srv/share | //srv/share | False False
+       ValueError
+     C:a/\\?\C:\x | C:a/\\?\C:\x | False True
+       ValueError
+     C:a/a/../../b | C:a/a/../../b | False True
+       ValueError
+     C:a/C:\..\a | C:a/C:\..\a | False False
+       ValueError
+     C:a/.hidden | C:a/.hidden | False False
+       ValueError
+     C:a/./a/./b.c | C:a/a/b.c | False True
+       ValueError
+     C:a/é\日本.txt | C:a/é\日本.txt | False True
+       ValueError
+'c:\\Users\\Ann\\x.tar.gz' ('', 'c:\\Users\\Ann\\x.tar.gz') ('c:\\Users\\Ann\\x.tar', '.gz') c:\Users\Ann\x.tar.gz  c:\Users\Ann\x.tar.gz False
+   c:\Users\Ann\x.tar.gz c:\Users\Ann\x.tar.gz c:\Users\Ann\x.tar .gz . ['.'] ['c:\\Users\\Ann\\x.tar.gz'] False c:\Users\Ann\x.tar.gz PosixPath('c:\\Users\\Ann\\x.tar.gz')
+     c:\Users\Ann\x.tar.gz/ | c:\Users\Ann\x.tar.gz | False False
+       c:\Users\Ann\x.tar.gz
+     c:\Users\Ann\x.tar.gz/.. | c:\Users\Ann\x.tar.gz/.. | False False
+       ValueError
+     c:\Users\Ann\x.tar.gz/a/b | c:\Users\Ann\x.tar.gz/a/b | False False
+       ValueError
+     c:\Users\Ann\x.tar.gz/a\b | c:\Users\Ann\x.tar.gz/a\b | False False
+       ValueError
+     c:\Users\Ann\x.tar.gz/a//b/ | c:\Users\Ann\x.tar.gz/a/b | False False
+       ValueError
+     c:\Users\Ann\x.tar.gz/C: | c:\Users\Ann\x.tar.gz/C: | False False
+       ValueError
+     c:\Users\Ann\x.tar.gz/C:/ | c:\Users\Ann\x.tar.gz/C: | False False
+       ValueError
+     c:\Users\Ann\x.tar.gz/C:a | c:\Users\Ann\x.tar.gz/C:a | False False
+       ValueError
+     c:\Users\Ann\x.tar.gz/c:\Users\Ann\x.tar.gz | c:\Users\Ann\x.tar.gz/c:\Users\Ann\x.tar.gz | True False
+       .
+     /a/b/ | /a/b | False False
+       ValueError
+     c:\Users\Ann\x.tar.gz/\\srv\share\d\f.txt | c:\Users\Ann\x.tar.gz/\\srv\share\d\f.txt | False False
+       ValueError
+     //srv/share | //srv/share | False False
+       ValueError
+     c:\Users\Ann\x.tar.gz/\\?\C:\x | c:\Users\Ann\x.tar.gz/\\?\C:\x | False False
+       ValueError
+     c:\Users\Ann\x.tar.gz/a/../../b | c:\Users\Ann\x.tar.gz/a/../../b | False False
+       ValueError
+     c:\Users\Ann\x.tar.gz/C:\..\a | c:\Users\Ann\x.tar.gz/C:\..\a | False False
+       ValueError
+     c:\Users\Ann\x.tar.gz/.hidden | c:\Users\Ann\x.tar.gz/.hidden | False False
+       ValueError
+     c:\Users\Ann\x.tar.gz/./a/./b.c | c:\Users\Ann\x.tar.gz/a/b.c | False False
+       ValueError
+     c:\Users\Ann\x.tar.gz/é\日本.txt | c:\Users\Ann\x.tar.gz/é\日本.txt | False True
+       ValueError
+'/a/b/' ('/a/b', '') ('/a/b/', '')  /a/b /a/b True
+   /a/b b b  /a ['/a', '/'] ['/', 'a', 'b'] True /a/b PosixPath('/a/b')
+     /a/b/ | /a/b | False True
+       ValueError
+     /a/b/.. | /a/b/.. | False True
+       ValueError
+     /a/b/a/b | /a/b/a/b | False True
+       ValueError
+     /a/b/a\b | /a/b/a\b | False True
+       ValueError
+     /a/b/a//b/ | /a/b/a/b | False True
+       ValueError
+     /a/b/C: | /a/b/C: | False True
+       ValueError
+     /a/b/C:/ | /a/b/C: | False True
+       ValueError
+     /a/b/C:a | /a/b/C:a | False True
+       ValueError
+     /a/b/c:\Users\Ann\x.tar.gz | /a/b/c:\Users\Ann\x.tar.gz | False True
+       ValueError
+     /a/b/ | /a/b | True False
+       .
+     /a/b/\\srv\share\d\f.txt | /a/b/\\srv\share\d\f.txt | False True
+       ValueError
+     //srv/share | //srv/share | False False
+       ValueError
+     /a/b/\\?\C:\x | /a/b/\\?\C:\x | False True
+       ValueError
+     /a/b/a/../../b | /a/b/a/../../b | False True
+       ValueError
+     /a/b/C:\..\a | /a/b/C:\..\a | False True
+       ValueError
+     /a/b/.hidden | /a/b/.hidden | False True
+       ValueError
+     /a/b/./a/./b.c | /a/b/a/b.c | False True
+       ValueError
+     /a/b/é\日本.txt | /a/b/é\日本.txt | False True
+       ValueError
+'\\\\srv\\share\\d\\f.txt' ('', '\\\\srv\\share\\d\\f.txt') ('\\\\srv\\share\\d\\f', '.txt') \\srv\share\d\f.txt  \\srv\share\d\f.txt False
+   \\srv\share\d\f.txt \\srv\share\d\f.txt \\srv\share\d\f .txt . ['.'] ['\\\\srv\\share\\d\\f.txt'] False \\srv\share\d\f.txt PosixPath('\\\\srv\\share\\d\\f.txt')
+     \\srv\share\d\f.txt/ | \\srv\share\d\f.txt | False False
+       \\srv\share\d\f.txt
+     \\srv\share\d\f.txt/.. | \\srv\share\d\f.txt/.. | False False
+       ValueError
+     \\srv\share\d\f.txt/a/b | \\srv\share\d\f.txt/a/b | False True
+       ValueError
+     \\srv\share\d\f.txt/a\b | \\srv\share\d\f.txt/a\b | False True
+       ValueError
+     \\srv\share\d\f.txt/a//b/ | \\srv\share\d\f.txt/a/b | False True
+       ValueError
+     \\srv\share\d\f.txt/C: | \\srv\share\d\f.txt/C: | False False
+       ValueError
+     \\srv\share\d\f.txt/C:/ | \\srv\share\d\f.txt/C: | False False
+       ValueError
+     \\srv\share\d\f.txt/C:a | \\srv\share\d\f.txt/C:a | False False
+       ValueError
+     \\srv\share\d\f.txt/c:\Users\Ann\x.tar.gz | \\srv\share\d\f.txt/c:\Users\Ann\x.tar.gz | False True
+       ValueError
+     /a/b/ | /a/b | False False
+       ValueError
+     \\srv\share\d\f.txt/\\srv\share\d\f.txt | \\srv\share\d\f.txt/\\srv\share\d\f.txt | True False
+       .
+     //srv/share | //srv/share | False False
+       ValueError
+     \\srv\share\d\f.txt/\\?\C:\x | \\srv\share\d\f.txt/\\?\C:\x | False False
+       ValueError
+     \\srv\share\d\f.txt/a/../../b | \\srv\share\d\f.txt/a/../../b | False True
+       ValueError
+     \\srv\share\d\f.txt/C:\..\a | \\srv\share\d\f.txt/C:\..\a | False False
+       ValueError
+     \\srv\share\d\f.txt/.hidden | \\srv\share\d\f.txt/.hidden | False False
+       ValueError
+     \\srv\share\d\f.txt/./a/./b.c | \\srv\share\d\f.txt/a/b.c | False True
+       ValueError
+     \\srv\share\d\f.txt/é\日本.txt | \\srv\share\d\f.txt/é\日本.txt | False True
+       ValueError
+'//srv/share' ('//srv', 'share') ('//srv/share', '') share //srv //srv/share True
+   //srv/share share share  //srv ['//srv', '//'] ['//', 'srv', 'share'] True //srv/share PosixPath('//srv/share')
+     //srv/share/ | //srv/share | False True
+       ValueError
+     //srv/share/.. | //srv/share/.. | False True
+       ValueError
+     //srv/share/a/b | //srv/share/a/b | False True
+       ValueError
+     //srv/share/a\b | //srv/share/a\b | False True
+       ValueError
+     //srv/share/a//b/ | //srv/share/a/b | False True
+       ValueError
+     //srv/share/C: | //srv/share/C: | False True
+       ValueError
+     //srv/share/C:/ | //srv/share/C: | False True
+       ValueError
+     //srv/share/C:a | //srv/share/C:a | False True
+       ValueError
+     //srv/share/c:\Users\Ann\x.tar.gz | //srv/share/c:\Users\Ann\x.tar.gz | False True
+       ValueError
+     /a/b/ | /a/b | False True
+       ValueError
+     //srv/share/\\srv\share\d\f.txt | //srv/share/\\srv\share\d\f.txt | False True
+       ValueError
+     //srv/share | //srv/share | True False
+       .
+     //srv/share/\\?\C:\x | //srv/share/\\?\C:\x | False True
+       ValueError
+     //srv/share/a/../../b | //srv/share/a/../../b | False True
+       ValueError
+     //srv/share/C:\..\a | //srv/share/C:\..\a | False True
+       ValueError
+     //srv/share/.hidden | //srv/share/.hidden | False True
+       ValueError
+     //srv/share/./a/./b.c | //srv/share/a/b.c | False True
+       ValueError
+     //srv/share/é\日本.txt | //srv/share/é\日本.txt | False True
+       ValueError
+'\\\\?\\C:\\x' ('', '\\\\?\\C:\\x') ('\\\\?\\C:\\x', '') \\?\C:\x  \\?\C:\x False
+   \\?\C:\x \\?\C:\x \\?\C:\x  . ['.'] ['\\\\?\\C:\\x'] False \\?\C:\x PosixPath('\\\\?\\C:\\x')
+     \\?\C:\x/ | \\?\C:\x | False False
+       \\?\C:\x
+     \\?\C:\x/.. | \\?\C:\x/.. | False False
+       ValueError
+     \\?\C:\x/a/b | \\?\C:\x/a/b | False True
+       ValueError
+     \\?\C:\x/a\b | \\?\C:\x/a\b | False True
+       ValueError
+     \\?\C:\x/a//b/ | \\?\C:\x/a/b | False True
+       ValueError
+     \\?\C:\x/C: | \\?\C:\x/C: | False False
+       ValueError
+     \\?\C:\x/C:/ | \\?\C:\x/C: | False False
+       ValueError
+     \\?\C:\x/C:a | \\?\C:\x/C:a | False False
+       ValueError
+     \\?\C:\x/c:\Users\Ann\x.tar.gz | \\?\C:\x/c:\Users\Ann\x.tar.gz | False True
+       ValueError
+     /a/b/ | /a/b | False False
+       ValueError
+     \\?\C:\x/\\srv\share\d\f.txt | \\?\C:\x/\\srv\share\d\f.txt | False True
+       ValueError
+     //srv/share | //srv/share | False False
+       ValueError
+     \\?\C:\x/\\?\C:\x | \\?\C:\x/\\?\C:\x | True False
+       .
+     \\?\C:\x/a/../../b | \\?\C:\x/a/../../b | False True
+       ValueError
+     \\?\C:\x/C:\..\a | \\?\C:\x/C:\..\a | False False
+       ValueError
+     \\?\C:\x/.hidden | \\?\C:\x/.hidden | False False
+       ValueError
+     \\?\C:\x/./a/./b.c | \\?\C:\x/a/b.c | False True
+       ValueError
+     \\?\C:\x/é\日本.txt | \\?\C:\x/é\日本.txt | False True
+       ValueError
+'a/../../b' ('a/../..', 'b') ('a/../../b', '') b a/../.. ../b False
+   a/../../b b b  a/../.. ['a/../..', 'a/..', 'a', '.'] ['a', '..', '..', 'b'] False a/../../b PosixPath('a/../../b')
+     a/../../b/ | a/../../b | False False
+       a/../../b
+     a/../../b/.. | a/../../b/.. | False False
+       ValueError
+     a/../../b/a/b | a/../../b/a/b | False True
+       ValueError
+     a/../../b/a\b | a/../../b/a\b | False True
+       ValueError
+     a/../../b/a//b/ | a/../../b/a/b | False True
+       ValueError
+     a/../../b/C: | a/../../b/C: | False False
+       ValueError
+     a/../../b/C:/ | a/../../b/C: | False False
+       ValueError
+     a/../../b/C:a | a/../../b/C:a | False False
+       ValueError
+     a/../../b/c:\Users\Ann\x.tar.gz | a/../../b/c:\Users\Ann\x.tar.gz | False True
+       ValueError
+     /a/b/ | /a/b | False False
+       ValueError
+     a/../../b/\\srv\share\d\f.txt | a/../../b/\\srv\share\d\f.txt | False False
+       ValueError
+     //srv/share | //srv/share | False False
+       ValueError
+     a/../../b/\\?\C:\x | a/../../b/\\?\C:\x | False False
+       ValueError
+     a/../../b/a/../../b | a/../../b/a/../../b | True False
+       .
+     a/../../b/C:\..\a | a/../../b/C:\..\a | False False
+       ValueError
+     a/../../b/.hidden | a/../../b/.hidden | False False
+       ValueError
+     a/../../b/./a/./b.c | a/../../b/a/b.c | False True
+       ValueError
+     a/../../b/é\日本.txt | a/../../b/é\日本.txt | False True
+       ValueError
+'C:\\..\\a' ('', 'C:\\..\\a') ('C:\\.', '.\\a') C:\..\a  C:\..\a False
+   C:\..\a C:\..\a C:\. .\a . ['.'] ['C:\\..\\a'] False C:\..\a PosixPath('C:\\..\\a')
+     C:\..\a/ | C:\..\a | False False
+       C:\..\a
+     C:\..\a/.. | C:\..\a/.. | False False
+       ValueError
+     C:\..\a/a/b | C:\..\a/a/b | False True
+       ValueError
+     C:\..\a/a\b | C:\..\a/a\b | False True
+       ValueError
+     C:\..\a/a//b/ | C:\..\a/a/b | False True
+       ValueError
+     C:\..\a/C: | C:\..\a/C: | False False
+       ValueError
+     C:\..\a/C:/ | C:\..\a/C: | False False
+       ValueError
+     C:\..\a/C:a | C:\..\a/C:a | False True
+       ValueError
+     C:\..\a/c:\Users\Ann\x.tar.gz | C:\..\a/c:\Users\Ann\x.tar.gz | False True
+       ValueError
+     /a/b/ | /a/b | False False
+       ValueError
+     C:\..\a/\\srv\share\d\f.txt | C:\..\a/\\srv\share\d\f.txt | False True
+       ValueError
+     //srv/share | //srv/share | False False
+       ValueError
+     C:\..\a/\\?\C:\x | C:\..\a/\\?\C:\x | False True
+       ValueError
+     C:\..\a/a/../../b | C:\..\a/a/../../b | False True
+       ValueError
+     C:\..\a/C:\..\a | C:\..\a/C:\..\a | True False
+       .
+     C:\..\a/.hidden | C:\..\a/.hidden | False False
+       ValueError
+     C:\..\a/./a/./b.c | C:\..\a/a/b.c | False True
+       ValueError
+     C:\..\a/é\日本.txt | C:\..\a/é\日本.txt | False True
+       ValueError
+'.hidden' ('', '.hidden') ('.hidden', '') .hidden  .hidden False
+   .hidden .hidden .hidden  . ['.'] ['.hidden'] False .hidden PosixPath('.hidden')
+     .hidden/ | .hidden | False False
+       .hidden
+     .hidden/.. | .hidden/.. | False False
+       ValueError
+     .hidden/a/b | .hidden/a/b | False True
+       ValueError
+     .hidden/a\b | .hidden/a\b | False True
+       ValueError
+     .hidden/a//b/ | .hidden/a/b | False True
+       ValueError
+     .hidden/C: | .hidden/C: | False True
+       ValueError
+     .hidden/C:/ | .hidden/C: | False True
+       ValueError
+     .hidden/C:a | .hidden/C:a | False True
+       ValueError
+     .hidden/c:\Users\Ann\x.tar.gz | .hidden/c:\Users\Ann\x.tar.gz | False True
+       ValueError
+     /a/b/ | /a/b | False False
+       ValueError
+     .hidden/\\srv\share\d\f.txt | .hidden/\\srv\share\d\f.txt | False True
+       ValueError
+     //srv/share | //srv/share | False False
+       ValueError
+     .hidden/\\?\C:\x | .hidden/\\?\C:\x | False True
+       ValueError
+     .hidden/a/../../b | .hidden/a/../../b | False True
+       ValueError
+     .hidden/C:\..\a | .hidden/C:\..\a | False True
+       ValueError
+     .hidden/.hidden | .hidden/.hidden | True False
+       .
+     .hidden/./a/./b.c | .hidden/a/b.c | False True
+       ValueError
+     .hidden/é\日本.txt | .hidden/é\日本.txt | False True
+       ValueError
+'./a/./b.c' ('./a/.', 'b.c') ('./a/./b', '.c') b.c ./a/. a/b.c False
+   a/b.c b.c b .c a ['a', '.'] ['a', 'b.c'] False a/b.c PosixPath('a/b.c')
+     ./a/./b.c/ | a/b.c | False False
+       a/b.c
+     ./a/./b.c/.. | a/b.c/.. | False False
+       ValueError
+     ./a/./b.c/a/b | a/b.c/a/b | False False
+       ValueError
+     ./a/./b.c/a\b | a/b.c/a\b | False True
+       ValueError
+     ./a/./b.c/a//b/ | a/b.c/a/b | False False
+       ValueError
+     ./a/./b.c/C: | a/b.c/C: | False False
+       ValueError
+     ./a/./b.c/C:/ | a/b.c/C: | False False
+       ValueError
+     ./a/./b.c/C:a | a/b.c/C:a | False False
+       ValueError
+     ./a/./b.c/c:\Users\Ann\x.tar.gz | a/b.c/c:\Users\Ann\x.tar.gz | False True
+       ValueError
+     /a/b/ | /a/b | False False
+       ValueError
+     ./a/./b.c/\\srv\share\d\f.txt | a/b.c/\\srv\share\d\f.txt | False False
+       ValueError
+     //srv/share | //srv/share | False False
+       ValueError
+     ./a/./b.c/\\?\C:\x | a/b.c/\\?\C:\x | False False
+       ValueError
+     ./a/./b.c/a/../../b | a/b.c/a/../../b | False False
+       ValueError
+     ./a/./b.c/C:\..\a | a/b.c/C:\..\a | False False
+       ValueError
+     ./a/./b.c/.hidden | a/b.c/.hidden | False False
+       ValueError
+     ./a/./b.c/./a/./b.c | a/b.c/a/b.c | True False
+       .
+     ./a/./b.c/é\日本.txt | a/b.c/é\日本.txt | False True
+       ValueError
+'é\\日本.txt' ('', 'é\\日本.txt') ('é\\日本', '.txt') é\日本.txt  é\日本.txt False
+   é\日本.txt é\日本.txt é\日本 .txt . ['.'] ['é\\日本.txt'] False é\日本.txt PosixPath('é\\日本.txt')
+     é\日本.txt/ | é\日本.txt | False False
+       é\日本.txt
+     é\日本.txt/.. | é\日本.txt/.. | False False
+       ValueError
+     é\日本.txt/a/b | é\日本.txt/a/b | False False
+       ValueError
+     é\日本.txt/a\b | é\日本.txt/a\b | False False
+       ValueError
+     é\日本.txt/a//b/ | é\日本.txt/a/b | False False
+       ValueError
+     é\日本.txt/C: | é\日本.txt/C: | False False
+       ValueError
+     é\日本.txt/C:/ | é\日本.txt/C: | False False
+       ValueError
+     é\日本.txt/C:a | é\日本.txt/C:a | False False
+       ValueError
+     é\日本.txt/c:\Users\Ann\x.tar.gz | é\日本.txt/c:\Users\Ann\x.tar.gz | False False
+       ValueError
+     /a/b/ | /a/b | False False
+       ValueError
+     é\日本.txt/\\srv\share\d\f.txt | é\日本.txt/\\srv\share\d\f.txt | False False
+       ValueError
+     //srv/share | //srv/share | False False
+       ValueError
+     é\日本.txt/\\?\C:\x | é\日本.txt/\\?\C:\x | False False
+       ValueError
+     é\日本.txt/a/../../b | é\日本.txt/a/../../b | False False
+       ValueError
+     é\日本.txt/C:\..\a | é\日本.txt/C:\..\a | False False
+       ValueError
+     é\日本.txt/.hidden | é\日本.txt/.hidden | False False
+       ValueError
+     é\日本.txt/./a/./b.c | é\日本.txt/a/b.c | False False
+       ValueError
+     é\日本.txt/é\日本.txt | é\日本.txt/é\日本.txt | True False
+       .
+a/b/C:\x/y / '\n' posix /

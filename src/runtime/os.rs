@@ -56,11 +56,15 @@ fn rat_os_cpu_count() -> i64 {
 }
 
 fn rat_os_env() -> RatDict<String, String> {
-    std::env::vars_os().map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())).collect()
+    let text = |s: std::ffi::OsString| s.to_string_lossy().into_owned();
+    // Windows ignores the case of the names, which Python shows in capitals.
+    let name = |s| if cfg!(windows) { text(s).to_uppercase() } else { text(s) };
+    std::env::vars_os().map(|(k, v)| (name(k), text(v))).collect()
 }
 
 fn rat_os_home() -> String {
-    std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_else(|_| "/".to_string())
+    let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    std::env::var(var).unwrap_or_else(|_| if cfg!(windows) { "~" } else { "/" }.to_string())
 }
 
 fn rat_os_path_exists(path: String) -> bool {
@@ -90,7 +94,7 @@ fn rat_os_getmtime(path: String) -> f64 {
 /// The full path without links. What doesn't exist stays as it is written.
 fn rat_os_realpath(path: String) -> String {
     let full = std::env::current_dir().unwrap_or_default().join(&path);
-    let mut known = std::path::PathBuf::from("/");
+    let mut known = std::path::PathBuf::new();
     let parts: Vec<_> = full.components().collect();
     for part in &parts {
         match part {
@@ -101,10 +105,19 @@ fn rat_os_realpath(path: String) -> String {
                     known = real;
                 }
             }
-            _ => {}
+            std::path::Component::CurDir => {}
+            start => known.push(start),
         }
     }
-    known.to_string_lossy().into_owned()
+    let text = known.to_string_lossy().into_owned();
+    if !cfg!(windows) {
+        return text;
+    }
+    // Windows gives full paths in a long form: `\\?\C:\x` or `\\?\UNC\server\x`.
+    match text.strip_prefix(r"\\?\UNC\") {
+        Some(share) => format!(r"\\{}", share),
+        None => text.strip_prefix(r"\\?\").unwrap_or(&text).to_string(),
+    }
 }
 
 /// The folders and the other files in `path`.
@@ -153,36 +166,55 @@ fn rat_os_match(name: String, pattern: String) -> bool {
 }
 
 fn rat_os_glob(path: String, pattern: String) -> Vec<String> {
-    fn find(dir: &str, parts: &[&str], out: &mut Vec<String>) {
+    rat_os_find(path, pattern, true)
+}
+
+/// Like `rat_os_glob`, but names that start with a dot need a pattern that does so too.
+fn rat_os_glob_shown(path: String, pattern: String) -> Vec<String> {
+    rat_os_find(path, pattern, false)
+}
+
+fn rat_os_find(path: String, pattern: String, with_hidden: bool) -> Vec<String> {
+    fn find(dir: &str, parts: &[&str], with_hidden: bool, out: &mut Vec<String>) {
         let Some((first, rest)) = parts.split_first() else { return };
-        let inside = |name: &str| if dir.ends_with('/') { format!("{}{}", dir, name) } else { format!("{}/{}", dir, name) };
+        let between = if dir.ends_with(std::path::is_separator) { "" } else { std::path::MAIN_SEPARATOR_STR };
+        let inside = |name: &str| format!("{}{}{}", dir, between, name);
         if *first == "**" {
             if rest.is_empty() {
                 out.push(dir.to_string());
             }
-            find(dir, rest, out);
+            find(dir, rest, with_hidden, out);
         }
         let mut names: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().collect();
         names.sort_by_key(|e| e.file_name());
         for e in names {
             let name = e.file_name().to_string_lossy().into_owned();
+            if !with_hidden && name.starts_with('.') && !first.starts_with('.') {
+                continue;
+            }
             if *first == "**" {
                 // Doesn't follow links, which could go in circles.
                 if e.file_type().is_ok_and(|t| t.is_dir()) {
-                    find(&inside(&name), parts, out);
+                    find(&inside(&name), parts, with_hidden, out);
                 }
-            } else if rat_os_match(name.clone(), first.to_string()) {
+            } else if fits(&name, first) {
                 if rest.is_empty() {
                     out.push(inside(&name));
                 } else if e.path().is_dir() {
-                    find(&inside(&name), rest, out);
+                    find(&inside(&name), rest, with_hidden, out);
                 }
             }
         }
     }
+    fn fits(name: &str, pattern: &str) -> bool {
+        if cfg!(windows) {
+            return rat_os_match(name.to_lowercase(), pattern.to_lowercase());
+        }
+        rat_os_match(name.to_string(), pattern.to_string())
+    }
     rat_flush_files();
-    let parts: Vec<&str> = pattern.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
+    let parts: Vec<&str> = pattern.split(std::path::is_separator).filter(|p| !p.is_empty() && *p != ".").collect();
     let mut out = Vec::new();
-    find(&path, &parts, &mut out);
+    find(&path, &parts, with_hidden, &mut out);
     out
 }

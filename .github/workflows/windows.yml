@@ -13,6 +13,14 @@ env:
 
 jobs:
   test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: programs, run: cargo test --release --test run_programs }
+          - { name: other suites, run: cargo test --release --no-fail-fast --bins --lib --test cache_dir --test check_errors --test lsp_test --test rat_test_cmd --test runtime_errors --test simultaneous_runs }
+          - { name: examples, run: python docs/check_examples.py }
+    name: ${{ matrix.name }}
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -24,7 +32,4 @@ jobs:
       - name: Build
         run: cargo build --release
       - name: Test
-        run: cargo test --release --no-fail-fast
-      - name: Examples in the guide
-        if: always()
-        run: python docs/check_examples.py
+        run: ${{ matrix.run }}

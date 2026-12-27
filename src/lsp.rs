@@ -356,7 +356,12 @@ fn write_message<W: Write>(writer: &mut W, msg: &Json) -> Result<(), String> {
 
 fn uri_to_path(uri: &str) -> String {
     let raw = uri.strip_prefix("file://").unwrap_or(uri);
-    percent_decode(raw)
+    let path = percent_decode(raw);
+    // `/c:/folder/a.rat` on Windows.
+    match path.strip_prefix('/') {
+        Some(rest) if cfg!(windows) && rest.as_bytes().get(1) == Some(&b':') => rest.to_string(),
+        _ => path,
+    }
 }
 
 fn percent_decode(s: &str) -> String {
@@ -384,9 +389,10 @@ fn path_to_uri(path: &str) -> String {
         path.to_string()
     } else {
         std::fs::canonicalize(path)
-            .map(|p| p.to_string_lossy().to_string())
+            .map(|p| crate::driver::plain_path(&p))
             .unwrap_or_else(|_| path.to_string())
     };
+    let abs = if cfg!(windows) { abs.replace('\\', "/") } else { abs };
     let mut out = String::from("file://");
     if !abs.starts_with('/') {
         out.push('/');

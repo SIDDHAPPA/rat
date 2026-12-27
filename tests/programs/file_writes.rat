@@ -1,7 +1,7 @@
 # What `write` collects must be there when anything looks at the file.
 import os
 
-path = "/tmp/rat_file_writes_test.txt"
+path = "rat_file_writes_test.txt"
 
 
 def left_open() -> None:

@@ -22,7 +22,7 @@ except ValueError as e:
     print(f"caught:{e}")
 print(g.log)
 
-tmp = "/tmp/rat_phase_d_io_test.txt"
+tmp = "rat_phase_d_io_test.txt"
 with open(tmp, "w") as f:
     f.write("alpha\n")
     f.write("beta\n")

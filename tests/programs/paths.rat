@@ -1,0 +1,16 @@
+# Paths as in Python. On Windows, the output is that of `paths.windows.out`.
+import os
+from pathlib import Path
+
+texts = ["", "..", "a/b", "a\\b", "a//b/", "C:", "C:/", "C:a", "c:\\Users\\Ann\\x.tar.gz", "/a/b/", "\\\\srv\\share\\d\\f.txt", "//srv/share", "\\\\?\\C:\\x", "a/../../b", "C:\\..\\a", ".hidden", "./a/./b.c", "é\\日本.txt"]
+for t in texts:
+    print(repr(t), os.path.split(t), os.path.splitext(t), os.path.basename(t), os.path.dirname(t), os.path.normpath(t), os.path.isabs(t))
+    p = Path(t)
+    print("  ", p, p.name, p.stem, p.suffix, p.parent, [str(x) for x in p.parents], list(p.parts), p.is_absolute(), p.as_posix(), repr(p))
+    for u in texts:
+        print("    ", os.path.join(t, u), "|", p / u, "|", p == Path(u), p < Path(u))
+        try:
+            print("      ", p.relative_to(u))
+        except ValueError as e:
+            print("       ValueError")
+print(Path("a", "b", "C:\\x", "y"), os.sep, repr(os.linesep), os.name, os.path.sep)

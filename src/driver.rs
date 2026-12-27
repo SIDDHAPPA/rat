@@ -93,6 +93,15 @@ pub fn load_rat_toml_deps(dir: &Path) -> Result<Vec<(String, CrateSpec)>, String
     Ok(deps)
 }
 
+/// A full path as text. Windows gives them as `\\?\C:\x`, which many programs don't understand.
+pub fn plain_path(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if cfg!(windows) && !rest.starts_with("UNC") => rest.to_string(),
+        _ => text.to_string(),
+    }
+}
+
 fn strip_toml_comment(line: &str) -> &str {
     let mut in_str = false;
     let mut escaped = false;
@@ -146,7 +155,7 @@ pub fn compile_project_to_binary(
                 let canon = fs::canonicalize(p).map_err(|e| {
                     format!("crate dependency `{}` path `{}` not found: {}", name, p, e)
                 })?;
-                canonical_deps.push((name.clone(), CrateSpec::Path(canon.to_string_lossy().to_string())));
+                canonical_deps.push((name.clone(), CrateSpec::Path(plain_path(&canon))));
             }
         }
     }

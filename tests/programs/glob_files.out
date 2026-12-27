@@ -1,0 +1,4 @@
+['tmp_glob_dir/a.txt'] ['tmp_glob_dir/a.txt', 'tmp_glob_dir/sub/c.txt', 'tmp_glob_dir/sub/deep/d.txt'] ['tmp_glob_dir/a.txt'] []
+['tmp_glob_dir/sub/c.txt'] ['tmp_glob_dir/sub/c.txt', 'tmp_glob_dir/sub/deep']
+[('tmp_glob_dir', ['sub'], ['.hid.txt', 'B.TEXT', 'a.txt']), ('tmp_glob_dir/sub', ['deep'], ['c.txt']), ('tmp_glob_dir/sub/deep', [], ['d.txt'])]
+['tmp_glob_dir/.hid.txt'] ['tmp_glob_dir/sub/c.txt', 'tmp_glob_dir/sub/deep'] ['tmp_glob_dir/B.TEXT', 'tmp_glob_dir/a.txt', 'tmp_glob_dir/sub']

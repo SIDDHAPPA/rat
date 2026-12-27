@@ -9,16 +9,8 @@ extern def touch_file(path: str) -> None = "rat_os_touch"
 def cleaned(parts: list[str]) -> str:
     text = ""
     for p in parts:
-        if p.startswith("/"):
-            text = p
-        elif text == "":
-            text = p
-        else:
-            text += "/" + p
-    start = "/" if text.startswith("/") else ""
-    names = [p for p in text.split("/") if p and p != "."]
-    out = start + "/".join(names)
-    return out if out else "."
+        text = _ospath.join(text, p) if text else p
+    return _ospath.cleaned(text)
 
 
 class Path:
@@ -29,19 +21,19 @@ class Path:
         return self.text
 
     def __repr__(self) -> str:
-        return f"PosixPath({self.text!r})"
+        return f"{_ospath.path_class}({self.as_posix()!r})"
 
     def __fspath__(self) -> str:
         return self.text
 
     def __eq__(self, other: "Path") -> bool:
-        return self.text == other.text
+        return _ospath.fold(self.text) == _ospath.fold(other.text)
 
     def __hash__(self) -> int:
-        return hash(self.text)
+        return hash(_ospath.fold(self.text))
 
     def __lt__(self, other: "Path") -> bool:
-        return self.text.split("/") < other.text.split("/")
+        return _ospath.fold(self.text).split(_ospath.sep) < _ospath.fold(other.text).split(_ospath.sep)
 
     def __truediv__(self, other: str) -> "Path":
         return Path(self.text, other)
@@ -78,15 +70,18 @@ class Path:
     def parents(self) -> "list[Path]":
         out: list[Path] = []
         p = self.text
-        while p != "." and p != "/":
-            p = cleaned([_ospath.dirname(p)])
+        while True:
+            above = _ospath.cleaned(_ospath.dirname(p))
+            if above == p:
+                return out
+            p = above
             out.append(Path(p))
-        return out
 
     @property
     def parts(self) -> list[str]:
-        names = [p for p in self.text.split("/") if p and p != "."]
-        return ["/"] + names if self.text.startswith("/") else names
+        names = _ospath.names(self.text)
+        anchor = _ospath.anchor(self.text)
+        return [anchor] + names if anchor else names
 
     def with_name(self, name: str) -> "Path":
         return Path(_ospath.dirname(self.text), name)
@@ -97,24 +92,21 @@ class Path:
         return self.with_name(self.stem + suffix)
 
     def is_absolute(self) -> bool:
-        return self.text.startswith("/")
+        return _ospath.isabs(self.text)
 
     def as_posix(self) -> str:
-        return self.text
+        return self.text.replace(_ospath.sep, "/")
 
     def match(self, pattern: str) -> bool:
-        return matches(self.name, pattern)
+        return matches(_ospath.fold(self.name), _ospath.fold(pattern))
 
     def relative_to(self, other: str) -> "Path":
-        base = Path(other).text
-        if base == ".":
-            return Path(self.text)
-        if self.text == base:
-            return Path(".")
-        start = base if base.endswith("/") else base + "/"
-        if not self.text.startswith(start):
-            raise ValueError(f"{self.text!r} is not in the subpath of {base!r}")
-        return Path(self.text[len(start):])
+        base = Path(other)
+        mine, start = self.parts, base.parts
+        inside = _ospath.fold(_ospath.anchor(self.text)) == _ospath.fold(_ospath.anchor(base.text))
+        if not inside or [_ospath.fold(p) for p in mine[:len(start)]] != [_ospath.fold(p) for p in start]:
+            raise ValueError(f"{self.text!r} is not in the subpath of {base.text!r}")
+        return Path(*mine[len(start):])
 
     def resolve(self) -> "Path":
         return Path(_ospath.realpath(self.text))
