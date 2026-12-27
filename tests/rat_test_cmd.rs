@@ -216,3 +216,56 @@ fn examples_are_formatted() {
     let (ok, _, stderr) = rat(&["fmt", "--check", "examples"]);
     assert!(ok, "{}", stderr);
 }
+
+/// Output to a pipe is written in big pieces, but nothing is lost or out of order.
+#[test]
+fn collected_output_is_complete() {
+    use std::io::{Read, Write};
+    use std::process::Stdio;
+    let dir = TempDir::new("output");
+    let many = "for i in range(50000):\n    print(i)\n";
+    let run = |name: &str, text: &str| {
+        let file = dir.write(name, text);
+        rat(&["run", file.to_str().unwrap()])
+    };
+
+    let (ok, out, err) = run("all.rat", many);
+    assert!(ok, "{}", err);
+    let want: String = (0..50000).map(|i| format!("{}\n", i)).collect();
+    assert_eq!(out, want);
+
+    let (ok, out, err) = run("fails.rat", &format!("{}xs = [1]\nprint(xs[3])\n", many));
+    assert!(!ok);
+    assert_eq!(out, want);
+    assert!(err.contains("list index out of range"), "{}", err);
+
+    let (ok, out, _) = run("exits.rat", &format!("import sys\n{}print(\"end\", end=\"\")\nsys.exit(3)\n", many));
+    assert!(!ok);
+    assert_eq!(out, format!("{}end", want));
+
+    let threads = "def f(n: int) -> None:\n    print(n)\nfor i in range(20):\n    spawn(f, i)\n";
+    let (ok, out, err) = run("threads.rat", threads);
+    assert!(ok, "{}", err);
+    assert_eq!(out.lines().count(), 20);
+
+    // A question is shown before the program waits for the answer.
+    let file = dir.write("asks.rat", "print(\"a\")\nprint(\"b\")\nn = input(\"name? \")\nprint(n)\nprint(input())\n");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rat"))
+        .arg("run")
+        .arg(&file)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut asked = [0; 10];
+    stdout.read_exact(&mut asked).unwrap();
+    assert_eq!(&asked, b"a\nb\nname? ");
+    stdin.write_all(b"bob\n").unwrap();
+    let mut name = [0; 4];
+    stdout.read_exact(&mut name).unwrap();
+    assert_eq!(&name, b"bob\n");
+    stdin.write_all(b"x\n").unwrap();
+    assert!(child.wait().unwrap().success());
+}

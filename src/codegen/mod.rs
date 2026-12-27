@@ -56,6 +56,8 @@ pub struct Codegen<'a> {
     pub stored_params: HashMap<String, String>,
     /// The fields of `self` that methods read.
     pub self_reads: HashMap<String, Option<HashSet<String>>>,
+    /// Names of fields that are given new values outside of `__init__`.
+    pub replaced_fields: HashSet<String>,
     /// Working out a constant doesn't change which line the program is at.
     pub in_constant: bool,
     /// Classes that enums hold in a `Box`, because objects of them contain that enum again.
@@ -179,6 +181,7 @@ pub fn generate_with_mode(
         noted_order: None,
         stored_params: HashMap::new(),
         self_reads: HashMap::new(),
+        replaced_fields: crate::check::changes::replaced_fields(program),
         in_constant: false,
         boxed_classes: find_boxed_classes(typed),
         raising: find_raising(program, typed),
@@ -192,6 +195,9 @@ pub fn generate_with_mode(
     // Long expressions become deeply nested macros.
     cg.line("#![recursion_limit = \"8192\"]");
     cg.out.push_str(PRELUDE);
+    let uses_rust = |i: &TopItem| matches!(i, TopItem::RustUse { .. } | TopItem::ExternFunc(_) | TopItem::CrateDep { .. });
+    let uses_rust = program.items.iter().any(uses_rust);
+    cg.line(&format!("const RAT_USES_RUST_CODE: bool = {};", uses_rust));
     cg.out.push('\n');
 
     // Emit user Rust `use` imports.
@@ -314,6 +320,7 @@ pub fn generate_with_mode(
     // Emit entry point.
     cg.line("fn main() {");
     cg.line("    rat_on_big_stack(rat_start);");
+    cg.line("    rat_flush();");
     cg.line("}");
     cg.line("");
     cg.line("fn rat_start() {");
@@ -343,13 +350,14 @@ pub fn generate_with_mode(
             cg.indent += 1;
             cg.line("match std::panic::catch_unwind(__rat_fn) {");
             cg.indent += 1;
-            cg.line("Ok(()) => { rat_finish_threads(); println!(\"test {} ... ok\", __rat_name); __rat_passed += 1; }");
+            cg.line("Ok(()) => { rat_finish_threads(); rat_print(&[format!(\"test {} ... ok\", __rat_name)], \"\", \"\\n\"); __rat_passed += 1; }");
             cg.line("Err(__rat_p) => {");
             cg.indent += 1;
             cg.line("rat_finish_threads();");
             cg.line("let __rat_exc = rat_exc_from_payload(__rat_p);");
             cg.line("let __rat_kind = rat_unmangle(&__rat_exc.kind);");
-            cg.line("println!(\"test {} ... FAILED\", __rat_name);");
+            cg.line("rat_print(&[format!(\"test {} ... FAILED\", __rat_name)], \"\", \"\\n\");");
+            cg.line("rat_flush();");
             cg.line("if __rat_exc.kind == RAT_SYS_EXIT { eprintln!(\"  sys.exit({}) was called\", __rat_exc.msg); }");
             cg.line("else if __rat_exc.msg.is_empty() { eprintln!(\"  RatError: {}\", __rat_kind); } else { eprintln!(\"  RatError: {}: {}\", __rat_kind, __rat_exc.msg); }");
             cg.line("if !__rat_exc.file.is_empty() && __rat_exc.line > 0 { eprintln!(\"    --> {}:{}\", __rat_exc.file, __rat_exc.line); }");
@@ -360,7 +368,8 @@ pub fn generate_with_mode(
             cg.line("}");
             cg.indent -= 1;
             cg.line("}");
-            cg.line("println!(\"\ntest result: {} passed; {} failed\", __rat_passed, __rat_failed);");
+            cg.line("rat_print(&[format!(\"\ntest result: {} passed; {} failed\", __rat_passed, __rat_failed)], \"\", \"\\n\");");
+            cg.line("rat_flush();");
             cg.line("if __rat_failed > 0 { std::process::exit(1); }");
         }
         CodegenMode::Normal => {

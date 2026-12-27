@@ -370,7 +370,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Can `==` compare these types? Not only equal ones: also two numbers, and a class
+    /// Can these types be compared? Not only equal ones: also two numbers, and a class
     /// with its base class.
     pub(super) fn can_compare(&self, a: &Type, b: &Type) -> bool {
         if let Some(ts) = a.members() {
@@ -383,6 +383,17 @@ impl<'a> Checker<'a> {
             || a.is_numeric() && b.is_numeric()
             || matches!((a, b), (Type::Class(x), Type::Class(y))
                 if self.typed.is_subtype(x, y) || self.typed.is_subtype(y, x))
+    }
+
+    /// Can `==` compare these types? Also a `T | None` with None or a `T`.
+    pub(super) fn can_equal(&self, a: &Type, b: &Type) -> bool {
+        match (a, b) {
+            _ if self.can_compare(a, b) => true,
+            (Type::Optional(_), Type::None) | (Type::None, Type::Optional(_)) => true,
+            (Type::Optional(a), Type::Optional(b)) => self.can_equal(a, b),
+            (Type::Optional(t), other) | (other, Type::Optional(t)) => self.can_equal(t, other),
+            _ => false,
+        }
     }
 
     /// Checks that two values of type `ty` can be compared with `<`, `<=`, `>` or `>=`.

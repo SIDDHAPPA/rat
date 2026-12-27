@@ -1,1 +1,1 @@
-RatError: ValueError: invalid literal for int(): 'abc'
+RatError: ValueError: invalid literal for int() with base 10: 'abc'

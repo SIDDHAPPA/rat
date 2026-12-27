@@ -406,6 +406,8 @@ impl<'a> Checker<'a> {
                             }
                         }
                         CmpOp::In | CmpOp::NotIn => match &rr {
+                            // `x == item` is fine for each item, such as `None in xs`.
+                            Type::List(elem) if is_optional(&lp) != is_optional(elem) && self.can_equal(&lp, elem) => {}
                             Type::List(elem) | Type::Set(elem) => {
                                 if !self.can_be_in(&lp, elem) && lp != Type::Unknown {
                                     self.diags.push(Diagnostic::new(
@@ -439,7 +441,7 @@ impl<'a> Checker<'a> {
                                 }
                             }
                             Type::Tuple(ts) => {
-                                if let Some(t) = ts.iter().find(|t| !self.can_compare(&lp, t)) {
+                                if let Some(t) = ts.iter().find(|t| !self.can_equal(&lp, t)) {
                                     self.diags.push(Diagnostic::new(
                                         format!(
                                             "can't compare `{}` and `{}`",
@@ -461,7 +463,7 @@ impl<'a> Checker<'a> {
                         CmpOp::Eq | CmpOp::NotEq => {
                             if lp != Type::Unknown
                                 && rr != Type::Unknown
-                                && !self.can_compare(&lp, &rr)
+                                && !self.can_equal(&lp, &rr)
                             {
                                 self.diags.push(Diagnostic::new(
                                     format!(

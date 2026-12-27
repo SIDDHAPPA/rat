@@ -8,6 +8,6 @@ nan inf 1.00
 {1, 2, 3, 4} {2, 3} {1} {1, 2, 3, 4}
 ValueError: cannot convert float NaN to integer
 ValueError: max() iterable argument is empty
-ValueError: math domain error
+ValueError: expected a nonnegative input, got -1.0
 [0, 2, 4] 100
 é 😀 A

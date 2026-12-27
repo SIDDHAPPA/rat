@@ -1,0 +1,12 @@
+1.0 0.6 1.0 4.5
+0.6 inf 3.5
+False True True False True False
+False True True
+[False, True, False, False] True True
+expected a nonnegative input, got -1.0
+expected a positive input, got -1.0
+0.0
+expected a positive input, got 0.0
+list.index(x): x not in list
+list.remove(x): x not in list
+[Errno 2] No such file or directory: '/no/such/file'

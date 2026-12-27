@@ -358,6 +358,9 @@ fn load_module(
                 own_names.insert(e.name.clone(), format!("{}__{}", prefix, e.name));
                 own_items.push(TopItem::Enum(e));
             }
+            // An imported file isn't the main program.
+            TopItem::Stmt(Stmt { kind: StmtKind::If { branches, else_body: None }, .. })
+                if branches.len() == 1 && is_name_main_guard(&branches[0].0) => {}
             // `constants::check_modules` reports anything but constants.
             TopItem::Stmt(s) => {
                 constants::assigned_names(&s, &mut |n| {

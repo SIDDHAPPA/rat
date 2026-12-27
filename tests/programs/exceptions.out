@@ -1,4 +1,4 @@
-caught value: invalid literal for int(): 'x'
+caught value: invalid literal for int() with base 10: 'x'
 caught zero div
 caught lookup
 caught custom: db down

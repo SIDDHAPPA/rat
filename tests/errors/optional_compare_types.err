@@ -1,0 +1,2 @@
+can't compare `int | None` and `str`
+2:27

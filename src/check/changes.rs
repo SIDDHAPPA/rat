@@ -78,6 +78,36 @@ fn stored_places<'a>(stmts: &'a [Stmt], out: &mut Vec<&'a Expr>) {
     }
 }
 
+/// Names of fields that some function other than `__init__` gives a new value.
+pub fn replaced_fields(program: &Program) -> HashSet<String> {
+    fn visit(stmts: &[Stmt], out: &mut HashSet<String>) {
+        for s in stmts {
+            // `self.items += [1]` changes the list in place.
+            if !matches!(s.kind, StmtKind::AugAssign { .. }) {
+                let mut places = Vec::new();
+                stored_places(std::slice::from_ref(s), &mut places);
+                out.extend(places.into_iter().filter_map(|e| match &e.kind {
+                    ExprKind::Attr { name, .. } => Some(name.clone()),
+                    _ => None,
+                }));
+            }
+        }
+    }
+    let mut out = HashSet::new();
+    for item in &program.items {
+        match item {
+            TopItem::Func(f) => visit(&f.body, &mut out),
+            TopItem::Class(c) => {
+                c.methods.iter().filter(|m| m.name != "__init__").for_each(|m| visit(&m.body, &mut out));
+            }
+            TopItem::Enum(e) => e.methods.iter().for_each(|m| visit(&m.body, &mut out)),
+            TopItem::Stmt(s) => visit(std::slice::from_ref(s), &mut out),
+            _ => {}
+        }
+    }
+    out
+}
+
 impl Changes {
     pub fn find(program: &Program) -> Changes {
         let mut out = Changes::default();

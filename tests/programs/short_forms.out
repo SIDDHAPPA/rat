@@ -1,0 +1,17 @@
+got oh
+7
+abc n: x{name} x  x 3
+one, two, three
+matched
+0.5 1.0 1000.0 0.001 50.0 -0.5 [1.0, 0.25] 3.0 6.0 1.5
+1000
+-10
+invalid literal for int() with base 10: '1__0'
+invalid literal for int() with base 10: '_1'
+invalid literal for int() with base 10: '1_'
+invalid literal for int() with base 10: "it's"
+1000.5
+could not convert string to float: '1_.5'
+10000000000.0
+0.5
+could not convert string to float: 'x'

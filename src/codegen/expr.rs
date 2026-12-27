@@ -1224,7 +1224,11 @@ impl<'a> Codegen<'a> {
         let borrow = args.iter().all(|a| self.is_repeatable(&a.value));
         let mut out = String::from("{ ");
         let mut refs = Vec::new();
-        for a in args {
+        for (i, a) in args.iter().enumerate() {
+            if self.is_changed_later(args, i) {
+                refs.push(self.emit_ref(&a.value, ctx));
+                continue;
+            }
             let t = self.fresh_tmp();
             let v = if borrow {
                 self.emit_ref(&a.value, ctx)
@@ -1480,7 +1484,7 @@ impl<'a> Codegen<'a> {
             Type::Tuple(_) if is_in => return None,
             _ => None,
         };
-        if matches!(op, CmpOp::Is | CmpOp::IsNot) || item.is_some_and(|t| t.members().is_some()) {
+        if matches!(op, CmpOp::Is | CmpOp::IsNot) || item.is_some_and(|t| t.not_none().members().is_some()) {
             return None;
         }
         let (ta, tb, x) = (self.fresh_tmp(), self.fresh_tmp(), self.fresh_tmp());
@@ -1500,7 +1504,7 @@ impl<'a> Codegen<'a> {
         let mut arms = String::new();
         for t in &union {
             let can = match item {
-                Some(item) => self.typed.converts(t, item),
+                Some(item) => self.typed.converts(t, item.not_none()),
                 None => is_in || self.comparable(t, other_ty),
             };
             if !can {
@@ -1524,6 +1528,11 @@ impl<'a> Codegen<'a> {
 
     /// `op` between two values that are each evaluated exactly once.
     fn emit_compare_pair(&mut self, op: CmpOp, a: &Operand, b: &Operand, ctx: &FnCtx) -> String {
+        // First None, then the types of a union.
+        let is_optional = |o: &Operand| matches!(o.ty, Type::Optional(_));
+        if matches!(op, CmpOp::Eq | CmpOp::NotEq) && a.ty != b.ty && (is_optional(a) || is_optional(b)) {
+            return self.emit_compare_optional(op, a, b, ctx);
+        }
         if let Some(test) = self.emit_compare_union(op, a, b, ctx) {
             return test;
         }
@@ -1559,6 +1568,24 @@ impl<'a> Codegen<'a> {
                         tests.push(self.emit_compare_pair(CmpOp::Eq, &left, &item, ctx));
                     }
                     return format!("{}({{ {} {} }})", neg, lets, tests.join(" || "));
+                }
+                if let Type::List(t) = &b.ty {
+                    let is_optional = |t: &Type| matches!(t, Type::Optional(_));
+                    if is_optional(&a.ty) != is_optional(t) {
+                        // `None in xs`: compare with each item.
+                        let (ta, tb) = (self.fresh_tmp(), self.fresh_tmp());
+                        let (l, r) = (self.operand_val(a, ctx), self.operand_ref(b, ctx));
+                        let temp = |ty: &Type, place: &str| Operand {
+                            ty: ty.clone(),
+                            is_place: true,
+                            source: OperandSource::Temp(place.to_string()),
+                        };
+                        let test = self.emit_compare_pair(CmpOp::Eq, &temp(&a.ty, &ta), &temp(t, "(*__item)"), ctx);
+                        return format!(
+                            "{}({{ let {} = {}; let {} = {}; {}.iter().any(|__item| {}) }})",
+                            neg, ta, l, tb, r, tb, test
+                        );
+                    }
                 }
                 if let Type::List(item) | Type::Set(item) = &b.ty {
                     if a.ty.members().is_none() && item.members().is_some() {
@@ -1601,7 +1628,30 @@ impl<'a> Codegen<'a> {
         };
         if a.ty.is_numeric() && b.ty.is_numeric() && a.ty != b.ty {
             let (l, r) = (self.operand_val(a, ctx), self.operand_val(b, ctx));
-            return format!("(({} as f64) {} ({} as f64))", l, sym, r);
+            // A small number is the same as a float.
+            let is_small = |o: &Operand| {
+                let e = match &o.source {
+                    OperandSource::Expr(e) => *e,
+                    OperandSource::Temp(_) => return false,
+                };
+                let e = match &e.kind {
+                    ExprKind::Unary { op: UnaryOp::Neg, expr } => &**expr,
+                    _ => e,
+                };
+                matches!(e.kind, ExprKind::Int(n) if n.unsigned_abs() <= 1 << 53)
+            };
+            if is_small(a) || is_small(b) {
+                return format!("(({} as f64) {} ({} as f64))", l, sym, r);
+            }
+            let test = match op {
+                CmpOp::Eq => "is_eq",
+                CmpOp::NotEq => return format!("(!rat_compare_numbers({}, {}).is_some_and(|o| o.is_eq()))", l, r),
+                CmpOp::Lt => "is_lt",
+                CmpOp::LtEq => "is_le",
+                CmpOp::Gt => "is_gt",
+                _ => "is_ge",
+            };
+            return format!("(rat_compare_numbers({}, {}).is_some_and(|o| o.{}()))", l, r, test);
         }
         if let (Type::Class(x), Type::Class(y)) = (&a.ty, &b.ty) {
             // A class and its base class: compare both as the base class.
@@ -1625,6 +1675,53 @@ impl<'a> Codegen<'a> {
             let (l, r) = (self.operand_val(a, ctx), self.operand_val(b, ctx));
             format!("(({}) {} ({}))", l, sym, r)
         }
+    }
+
+    /// `==` or `!=` between a `T | None` and None, a `T`, or another kind of option.
+    fn emit_compare_optional(&mut self, op: CmpOp, a: &Operand, b: &Operand, ctx: &FnCtx) -> String {
+        // What is it inside of the option in the variable `name`, which may be in a box?
+        let inside = |ty: &Type, name: &str| match ty {
+            Type::Optional(t) => Operand {
+                ty: (**t).clone(),
+                is_place: true,
+                source: OperandSource::Temp(match **t {
+                    Type::Class(_) | Type::GenericClass(_, _) => format!("(**{})", name),
+                    _ => format!("(*{})", name),
+                }),
+            },
+            other => Operand {
+                ty: other.clone(),
+                is_place: true,
+                source: OperandSource::Temp(format!("(*{})", name)),
+            },
+        };
+        let (ta, tb) = (self.fresh_tmp(), self.fresh_tmp());
+        let (l, r) = if a.is_place && b.is_place {
+            (self.operand_ref(a, ctx), self.operand_ref(b, ctx))
+        } else {
+            (format!("&({})", self.operand_val(a, ctx)), format!("&({})", self.operand_val(b, ctx)))
+        };
+        let differs = op == CmpOp::NotEq;
+        let test = match (&a.ty, &b.ty) {
+            (_, Type::None) => format!("{}.is_none() != {}", ta, differs),
+            (Type::None, _) => format!("{}.is_none() != {}", tb, differs),
+            (Type::Optional(_), Type::Optional(_)) => {
+                let both = self.emit_compare_pair(op, &inside(&a.ty, "__a"), &inside(&b.ty, "__b"), ctx);
+                format!(
+                    "match ({}, {}) {{ (Some(__a), Some(__b)) => {}, (None, None) => {}, _ => {} }}",
+                    ta, tb, both, !differs, differs
+                )
+            }
+            (Type::Optional(_), _) => {
+                let some = self.emit_compare_pair(op, &inside(&a.ty, "__a"), &inside(&b.ty, &tb), ctx);
+                format!("match {} {{ Some(__a) => {}, None => {} }}", ta, some, differs)
+            }
+            _ => {
+                let some = self.emit_compare_pair(op, &inside(&a.ty, &ta), &inside(&b.ty, "__b"), ctx);
+                format!("match {} {{ Some(__b) => {}, None => {} }}", tb, some, differs)
+            }
+        };
+        format!("({{ let {} = {}; let {} = {}; {} }})", ta, l, tb, r, test)
     }
 
     fn emit_call(&mut self, call_id: NodeId, callee: &Expr, args: &[CallArg], ctx: &FnCtx) -> String {
@@ -2411,6 +2508,38 @@ impl<'a> Codegen<'a> {
         ok
     }
 
+    /// Can the arguments after the one at `i` change the object that it stands for in place?
+    fn is_changed_later(&self, args: &[CallArg], i: usize) -> bool {
+        let e = &args[i].value;
+        let Some(root) = root_name(e).filter(|_| self.node_type(e).is_mutable_value()) else {
+            return false;
+        };
+        let mut uses = Vec::new();
+        for a in &args[i + 1..] {
+            a.value.walk(&mut |x| {
+                if matches!(x.kind, ExprKind::Call { .. }) && !self.is_repeatable(x) {
+                    uses.push(x);
+                }
+            });
+        }
+        uses.retain(|x| {
+            let mut found = false;
+            x.walk(&mut |y| found |= matches!(&y.kind, ExprKind::Name(n) if n == root));
+            found
+        });
+        // If the place may hold another object afterwards, then this is about the old one.
+        !uses.is_empty() && (self.keeps_object(e) || uses.iter().all(|x| only_uses(x, e, root)))
+    }
+
+    /// Does the place `e` keep its object while other code runs?
+    fn keeps_object(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Attr { value, name } => !self.replaced_fields.contains(name) && self.keeps_object(value),
+            ExprKind::Name(_) => true,
+            _ => false,
+        }
+    }
+
     /// Must arguments be stored in variables first, to run in the order they are written?
     /// `order` lists the position in the call of each value, in parameter order.
     fn needs_call_order(&self, vals: &[(usize, &Expr)]) -> bool {
@@ -2476,7 +2605,8 @@ impl<'a> Codegen<'a> {
         }
         let given: Vec<(usize, &Expr)> =
             arg_map.iter().flatten().map(|ai| (*ai, &args[*ai].value)).collect();
-        let reorder = self.needs_call_order(&given);
+        let late: Vec<bool> = (0..args.len()).map(|i| self.is_changed_later(args, i)).collect();
+        let reorder = self.needs_call_order(&given) || late.contains(&true);
         let defaults_ctx = FnCtx::empty();
 
         // (position in the call, `let`), sorted at the end.
@@ -2493,6 +2623,8 @@ impl<'a> Codegen<'a> {
                 out.args.push("Default::default()".to_string());
                 continue;
             };
+            // `f(xs, xs.pop())` gives `f` the list as it is after the `pop`.
+            let order = if late.get(order) == Some(&true) { order + args.len() + 1 } else { order };
             let mut in_temp = |this: &mut Self, v: String| {
                 let tmp = this.fresh_tmp();
                 lets.push((order, format!("let mut {} = {}; ", tmp, v)));
@@ -3087,6 +3219,30 @@ impl<'a> Codegen<'a> {
                 let mut end = "\"\\n\"".to_string();
                 let mut parts = Vec::new();
                 let has_kw = args.iter().any(|a| a.name.is_some());
+                let late: Vec<bool> = (0..args.len()).map(|i| self.is_changed_later(args, i)).collect();
+                if late.contains(&true) {
+                    // `print(xs, xs.pop())` shows `xs` as it is after the `pop`.
+                    for (a, late) in args.iter().zip(&late) {
+                        let v = if a.name.is_some() {
+                            self.emit_expr_val(&a.value, ctx)
+                        } else {
+                            format!("({}).rat_str()", self.emit_ref(&a.value, ctx))
+                        };
+                        let v = if *late {
+                            v
+                        } else {
+                            let t = self.fresh_tmp();
+                            lets.push_str(&format!("let {} = {}; ", t, v));
+                            t
+                        };
+                        match a.name.as_deref() {
+                            Some("sep") => sep = format!("&{}", v),
+                            Some(_) => end = format!("&{}", v),
+                            None => parts.push(v),
+                        }
+                    }
+                    return format!("{{ {}rat_print(&[{}], {}, {}); }}", lets, parts.join(", "), sep, end);
+                }
                 for a in args {
                     if let Some(kw) = &a.name {
                         let v = self.emit_expr_val(&a.value, ctx);
@@ -3319,7 +3475,8 @@ impl<'a> Codegen<'a> {
                     None if float => "0.0f64".to_string(),
                     None => "0i64".to_string(),
                 };
-                format!("rat_sum({}, {})", it, start)
+                let sum = if item == Type::Float { "rat_sum_floats" } else { "rat_sum" };
+                format!("{}({}, {})", sum, it, start)
             }
             "sorted" => {
                 let a0 = &args[0].value;
@@ -3531,20 +3688,21 @@ impl<'a> Codegen<'a> {
             "ceil" => self.emit_checked(call_id, "rat_float_to_int", &format!("(({}) as f64).ceil()", a0)),
             "sin" | "cos" | "tan" | "exp" => {
                 let x = self.fresh_tmp();
-                let check = format!("{x}.{name}(), &[{x}], false");
+                let check = format!("{x}.{name}(), &[{x}], false, \"expected a finite input, got \"");
                 let check = self.emit_checked(call_id, "rat_math_check", &check);
                 format!("{{ let {x} = ({a0}) as f64; {check} }}")
             }
             "log" => {
                 let x = self.fresh_tmp();
-                let check = format!("{x}.ln(), &[{x}], {x} == 0.0");
+                let got = if self.node_type(&args[0].value) == Type::Float { ", got " } else { "" };
+                let check = format!("{x}.ln(), &[{x}], {x} == 0.0, \"expected a positive input{got}\"");
                 let check = self.emit_checked(call_id, "rat_math_check", &check);
                 format!("{{ let {x} = ({a0}) as f64; {check} }}")
             }
             "pow" => {
                 let a1 = self.emit_expr_val(&args[1].value, ctx);
                 let (x, y) = (self.fresh_tmp(), self.fresh_tmp());
-                let check = format!("{x}.powf({y}), &[{x}, {y}], {x} == 0.0 && {y} < 0.0");
+                let check = format!("{x}.powf({y}), &[{x}, {y}], {x} == 0.0 && {y} < 0.0, \"math domain error\"");
                 let check = self.emit_checked(call_id, "rat_math_check", &check);
                 format!(
                     "{{ let {x} = ({a0}) as f64; let {y} = ({a1}) as f64; {check} }}"
@@ -3655,6 +3813,37 @@ fn lent_modes(sig: &crate::check::FuncSig) -> Vec<ParamMode> {
             m => *m,
         })
         .collect()
+}
+
+/// The variable that the place `e`, such as `x.a[0]`, starts at.
+fn root_name(e: &Expr) -> Option<&str> {
+    match &e.kind {
+        ExprKind::Name(n) => Some(n),
+        ExprKind::Attr { value, .. } => root_name(value),
+        ExprKind::Index { value, index } if matches!(index.kind, ExprKind::Name(_) | ExprKind::Int(_) | ExprKind::Str(_)) => {
+            root_name(value)
+        }
+        _ => None,
+    }
+}
+
+fn is_same_place(a: &Expr, b: &Expr) -> bool {
+    match (&a.kind, &b.kind) {
+        (ExprKind::Name(a), ExprKind::Name(b)) | (ExprKind::Str(a), ExprKind::Str(b)) => a == b,
+        (ExprKind::Int(a), ExprKind::Int(b)) => a == b,
+        (ExprKind::Attr { value: a, name: n }, ExprKind::Attr { value: b, name: m }) => n == m && is_same_place(a, b),
+        (ExprKind::Index { value: a, index: i }, ExprKind::Index { value: b, index: j }) => {
+            is_same_place(a, b) && is_same_place(i, j)
+        }
+        _ => false,
+    }
+}
+
+/// Does `e` use the variable `root` only to reach `place`?
+fn only_uses(e: &Expr, place: &Expr, root: &str) -> bool {
+    is_same_place(e, place)
+        || !matches!(&e.kind, ExprKind::Name(n) if n == root)
+            && e.children().into_iter().all(|c| only_uses(c, place, root))
 }
 
 fn is_place_expr(expr: &Expr) -> bool {

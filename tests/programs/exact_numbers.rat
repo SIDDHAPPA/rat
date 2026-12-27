@@ -1,0 +1,36 @@
+import math
+
+# `sum` keeps track of what gets lost in rounding.
+print(sum([0.1] * 10), sum([0.1, 0.2, 0.3]), sum([1e16, 1.0, -1e16]), sum(x / 10 for x in range(10)))
+print(sum([0.1, 0.2], 0.3), sum([1.5, math.inf]), sum([1, 2], 0.5))
+
+# A big int has no exact float.
+n = 9007199254740993
+f = 9007199254740992.0
+print(n == f, n != f, n > f, n <= f, f < n, f >= n)
+big = 9223372036854775807
+print(big == 9223372036854775808.0, big < 9223372036854775808.0, 9223372036854775808.0 > big)
+xs = [2, 3]
+print([x < y for x in xs for y in [2.0, 2.5]], xs[0] == 2.0, xs[0] != float("nan"))
+
+for v in [-1.0, 0.0]:
+    try:
+        print(math.sqrt(v))
+    except ValueError as e:
+        print(e)
+    try:
+        print(math.log(v))
+    except ValueError as e:
+        print(e)
+try:
+    print(xs.index(7))
+except ValueError as e:
+    print(e)
+try:
+    xs.remove(7)
+except ValueError as e:
+    print(e)
+try:
+    open("/no/such/file")
+except FileNotFoundError as e:
+    print(e)

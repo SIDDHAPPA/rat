@@ -2,6 +2,10 @@
 
 use super::*;
 
+pub(super) fn is_optional(ty: &Type) -> bool {
+    matches!(ty, Type::Optional(_))
+}
+
 pub(super) fn is_condition_type(ty: &Type) -> bool {
     if let Type::Union(ts) = ty {
         return ts.iter().all(is_condition_type);

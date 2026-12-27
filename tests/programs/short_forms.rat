@@ -1,0 +1,36 @@
+# One-line classes, strings next to each other, and floats such as `.5` and `1.`.
+class Bad(Exception): pass
+class Worse(Bad): ...
+class Pair: a: int = 3; b: int = 4
+
+
+try:
+    raise Worse("oh")
+except Bad as e:
+    print("got", e)
+p = Pair()
+print(p.a + p.b)
+
+name = "x"
+print("a" 'b' "c", "n: " f"{name}" "{name}", f"{name}" f"{name:>3}", len("ab" "c"))
+print("one, "
+      "two, "  # still the same text
+      "three")
+match "ab":
+    case "a" "b":
+        print("matched")
+    case _:
+        print("no")
+
+print(.5, 1., 1.e3, 1.e-3, .5e2, -.5, [1., .25], 1.+2., 3.*2, .5 + 1)
+
+for s in ["1_000", " -1_0 ", "1__0", "_1", "1_", "it's"]:
+    try:
+        print(int(s))
+    except ValueError as e:
+        print(e)
+for s in ["1_000.5", "1_.5", "1e1_0", ".5", "x"]:
+    try:
+        print(float(s))
+    except ValueError as e:
+        print(e)

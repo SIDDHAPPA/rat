@@ -229,14 +229,17 @@ fn rat_report_uncaught(payload: RatPayload) -> ! {
     let exc = rat_exc_from_payload(payload);
     if exc.kind == RAT_SYS_EXIT {
         rat_finish_threads();
+        rat_flush();
         std::process::exit(exc.msg.parse::<i64>().map_or(0, |c| (c & 0xff) as i32));
     }
     rat_print_error(&exc);
     rat_finish_threads();
+    rat_flush();
     std::process::exit(1);
 }
 
 fn rat_print_error(exc: &RatException) {
+    rat_flush();
     let kind = rat_unmangle(&exc.kind);
     if exc.msg.is_empty() {
         eprintln!("RatError: {}", kind);
@@ -457,12 +460,53 @@ fn rat_spawn_thread<R: Send + 'static>(
     }
 }
 
+/// Output that goes to a file or another program and isn't written yet.
+struct RatOutput {
+    text: Vec<u8>,
+    written_at: Option<std::time::Instant>,
+}
+
+static RAT_OUTPUT: std::sync::Mutex<RatOutput> =
+    std::sync::Mutex::new(RatOutput { text: Vec::new(), written_at: None });
+
+impl RatOutput {
+    fn write(&mut self) -> std::io::Result<()> {
+        use std::io::Write;
+        self.written_at = Some(std::time::Instant::now());
+        let mut out = std::io::stdout().lock();
+        let result = out.write_all(&self.text).and_then(|_| out.flush());
+        self.text.clear();
+        result
+    }
+}
+
+/// Is output collected and written in big pieces? Not on a terminal, and not if Rust code of
+/// the program may print too.
+fn rat_collects_output() -> bool {
+    use std::io::IsTerminal;
+    static COLLECTS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *COLLECTS.get_or_init(|| !RAT_USES_RUST_CODE && !std::io::stdout().is_terminal())
+}
+
+/// Writes what `print` has collected, before anything else that others can notice.
+fn rat_flush() {
+    let mut out = rat_lock(&RAT_OUTPUT);
+    if out.text.is_empty() {
+        return;
+    }
+    if let Err(e) = out.write() {
+        if e.kind() != std::io::ErrorKind::BrokenPipe {
+            eprintln!("RatError: OSError: can't write output: {}", e);
+        }
+        std::process::exit(1);
+    }
+}
+
 /// Prints like Python's `print`. Ends the program quietly if nobody reads the output
 /// any more, as in `rat run x.rat | head`.
 fn rat_print(parts: &[String], sep: &str, end: &str) {
     use std::io::Write;
-    let mut out = std::io::stdout().lock();
-    let mut write = || -> std::io::Result<()> {
+    fn write_to(out: &mut impl Write, parts: &[String], sep: &str, end: &str) -> std::io::Result<()> {
         for (i, p) in parts.iter().enumerate() {
             if i > 0 {
                 out.write_all(sep.as_bytes())?;
@@ -470,9 +514,22 @@ fn rat_print(parts: &[String], sep: &str, end: &str) {
             out.write_all(p.as_bytes())?;
         }
         out.write_all(end.as_bytes())
+    }
+    let result = if rat_collects_output() {
+        const FULL: usize = 1 << 16;
+        const SOON: std::time::Duration = std::time::Duration::from_millis(100);
+        let mut out = rat_lock(&RAT_OUTPUT);
+        let _ = write_to(&mut out.text, parts, sep, end);
+        // A program that prints now and then shows it right away.
+        if out.text.len() >= FULL || out.written_at.is_none_or(|t| t.elapsed() >= SOON) {
+            out.write()
+        } else {
+            Ok(())
+        }
+    } else {
+        write_to(&mut std::io::stdout().lock(), parts, sep, end)
     };
-    if let Err(e) = write() {
-        drop(out);
+    if let Err(e) = result {
         if e.kind() == std::io::ErrorKind::BrokenPipe {
             std::process::exit(1);
         }
@@ -1246,7 +1303,7 @@ fn rat_list_index<T: PartialEq>(xs: &Vec<T>, val: &T) -> i64 {
 fn rat_list_index_or<T: PartialEq>(xs: &Vec<T>, val: &T) -> Result<i64, RatPayload> {
     Ok(match xs.iter().position(|x| x == val) {
         Some(i) => i as i64,
-        None => return Err(rat_payload("ValueError", "item is not in list".to_string())),
+        None => return Err(rat_payload("ValueError", "list.index(x): x not in list".to_string())),
     })
 }
 
@@ -1259,7 +1316,7 @@ fn rat_list_remove_or<T: PartialEq>(xs: &mut Vec<T>, val: &T) -> Result<(), RatP
         Some(i) => {
             xs.remove(i);
         }
-        None => return Err(rat_payload("ValueError", "item is not in list".to_string())),
+        None => return Err(rat_payload("ValueError", "list.remove(x): x not in list".to_string())),
     }
     Ok(())
 }
@@ -1514,20 +1571,22 @@ fn rat_sqrt(x: f64) -> f64 {
 
 fn rat_sqrt_or(x: f64) -> Result<f64, RatPayload> {
     if x < 0.0 {
-        return Err(rat_payload("ValueError", "math domain error".to_string()));
+        return Err(rat_payload("ValueError", format!("expected a nonnegative input, got {}", x.rat_repr())));
     }
     Ok(x.sqrt())
 }
 
-/// Checks the result `r` of a `math` function called with `args`.
+/// Checks the result `r` of a `math` function called with `args`. If they are wrong, `wrong`
+/// says why; it may end with "got ".
 #[inline]
-fn rat_math_check(r: f64, args: &[f64], pole: bool) -> f64 {
-    rat_ok(rat_math_check_or(r, args, pole))
+fn rat_math_check(r: f64, args: &[f64], pole: bool, wrong: &str) -> f64 {
+    rat_ok(rat_math_check_or(r, args, pole, wrong))
 }
 
-fn rat_math_check_or(r: f64, args: &[f64], pole: bool) -> Result<f64, RatPayload> {
+fn rat_math_check_or(r: f64, args: &[f64], pole: bool, wrong: &str) -> Result<f64, RatPayload> {
     if r.is_nan() && !args.iter().any(|a| a.is_nan()) || pole {
-        return Err(rat_payload("ValueError", "math domain error".to_string()));
+        let got = if wrong.ends_with(' ') { args[0].rat_repr() } else { String::new() };
+        return Err(rat_payload("ValueError", format!("{}{}", wrong, got)));
     }
     if r.is_infinite() && args.iter().all(|a| a.is_finite()) {
         return Err(rat_payload("OverflowError", "math range error".to_string()));
@@ -1974,9 +2033,10 @@ impl Iterator for RatRange {
 fn rat_input(prompt: &str) -> String {
     use std::io::Write;
     if !prompt.is_empty() {
-        print!("{}", prompt);
-        let _ = std::io::stdout().flush();
+        rat_print(&[prompt.to_string()], "", "");
     }
+    rat_flush();
+    let _ = std::io::stdout().flush();
     let mut line = String::new();
     if matches!(std::io::stdin().read_line(&mut line), Ok(0)) {
         rat_raise("EOFError", "EOF when reading a line".to_string());
@@ -1990,15 +2050,35 @@ fn rat_input(prompt: &str) -> String {
     line
 }
 
+/// The text of a number without the spaces around it and the `_` between its digits.
+fn rat_number_text(s: &str) -> Option<std::borrow::Cow<'_, str>> {
+    let s = s.trim();
+    if !s.contains('_') {
+        return Some(s.into());
+    }
+    let b = s.as_bytes();
+    let is_digit = |i: usize| b.get(i).is_some_and(|c| c.is_ascii_digit());
+    let ok = (0..b.len()).all(|i| b[i] != b'_' || i > 0 && is_digit(i - 1) && is_digit(i + 1));
+    ok.then(|| s.replace('_', "").into())
+}
+
 fn rat_parse_int_or(s: &str) -> Result<i64, RatPayload> {
-    s.trim().parse().map_err(|_| {
-        rat_payload("ValueError", format!("invalid literal for int(): '{}'", s))
-    })
+    use std::num::IntErrorKind::{NegOverflow, PosOverflow};
+    match rat_number_text(s).map(|t| t.parse::<i64>()) {
+        Some(Ok(n)) => Ok(n),
+        Some(Err(e)) if matches!(e.kind(), PosOverflow | NegOverflow) => {
+            Err(rat_payload("OverflowError", "integer overflow".to_string()))
+        }
+        _ => Err(rat_payload(
+            "ValueError",
+            format!("invalid literal for int() with base 10: {}", rat_repr_str(s)),
+        )),
+    }
 }
 
 fn rat_parse_float_or(s: &str) -> Result<f64, RatPayload> {
-    s.trim().parse().map_err(|_| {
-        rat_payload("ValueError", format!("could not convert string to float: '{}'", s))
+    rat_number_text(s).and_then(|t| t.parse().ok()).ok_or_else(|| {
+        rat_payload("ValueError", format!("could not convert string to float: {}", rat_repr_str(s)))
     })
 }
 
@@ -2048,6 +2128,52 @@ fn rat_round_int_digits(x: i64, digits: i64) -> i64 {
 
 fn rat_sum<T: std::ops::Add<Output = T>>(items: impl Iterator<Item = T>, start: T) -> T {
     items.fold(start, |a, b| a + b)
+}
+
+/// Adds floats like Python, which also keeps track of what gets lost in rounding.
+fn rat_sum_floats(items: impl Iterator<Item = f64>, start: f64) -> f64 {
+    let (mut sum, mut lost) = (start, 0.0);
+    for x in items {
+        let next = sum + x;
+        lost += if sum.abs() >= x.abs() { (sum - next) + x } else { (x - next) + sum };
+        sum = next;
+    }
+    if lost != 0.0 && lost.is_finite() {
+        sum + lost
+    } else {
+        sum
+    }
+}
+
+/// Compares an `int` and a `float` by their exact values. A big `int` has no exact `float`.
+trait RatCompareNumber<T> {
+    fn rat_compare(self, other: T) -> Option<std::cmp::Ordering>;
+}
+
+impl RatCompareNumber<f64> for i64 {
+    #[inline(always)]
+    fn rat_compare(self, other: f64) -> Option<std::cmp::Ordering> {
+        let near = self as f64;
+        if near != other || self.unsigned_abs() <= 1 << 53 {
+            return near.partial_cmp(&other);
+        }
+        if other >= 9223372036854775808.0 {
+            return Some(std::cmp::Ordering::Less);
+        }
+        Some(self.cmp(&(other as i64)))
+    }
+}
+
+impl RatCompareNumber<i64> for f64 {
+    #[inline(always)]
+    fn rat_compare(self, other: i64) -> Option<std::cmp::Ordering> {
+        other.rat_compare(self).map(|o| o.reverse())
+    }
+}
+
+#[inline(always)]
+fn rat_compare_numbers<A: RatCompareNumber<B>, B>(a: A, b: B) -> Option<std::cmp::Ordering> {
+    a.rat_compare(b)
 }
 
 fn rat_best_of<T: PartialOrd>(
@@ -2360,6 +2486,7 @@ fn rat_str_count(s: &str, sub: &str) -> i64 {
 
 fn rat_sleep_ms(ms: i64) {
     if ms > 0 {
+        rat_flush();
         std::thread::sleep(std::time::Duration::from_millis(ms as u64));
     }
 }
@@ -2376,7 +2503,10 @@ fn rat_wake_by(t: std::time::Instant) {
 /// Nothing is ready: sleep until the next async timer, or yield if there is none.
 fn rat_idle() {
     match RAT_WAKE_AT.with(|c| c.take()) {
-        Some(t) => std::thread::sleep(t.saturating_duration_since(std::time::Instant::now())),
+        Some(t) => {
+            rat_flush();
+            std::thread::sleep(t.saturating_duration_since(std::time::Instant::now()))
+        }
         None => std::thread::yield_now(),
     }
 }
@@ -3144,7 +3274,15 @@ fn rat_io_err(e: std::io::Error, path: &str) -> RatPayload {
         std::io::ErrorKind::NotFound => "FileNotFoundError",
         _ => "OSError",
     };
-    rat_payload(kind, format!("{}: {}", path, e))
+    let text = match e.raw_os_error() {
+        Some(code) => {
+            let why = e.to_string();
+            let why = why.split(" (os error").next().unwrap_or_default();
+            format!("[Errno {}] {}: {}", code, why, rat_repr_str(path))
+        }
+        None => format!("{}: {}", path, e),
+    };
+    rat_payload(kind, text)
 }
 
 fn rat_open(path: &str, mode: &str) -> RatFile {
@@ -3166,7 +3304,7 @@ fn rat_open_or(path: &str, mode: &str) -> Result<RatFile, RatPayload> {
         "r+" | "w+" => {
             opts.read(true).write(true).create(mode == "w+").truncate(mode == "w+");
         }
-        _ => return Err(rat_payload("ValueError", format!("unsupported file mode: {}", mode))),
+        _ => return Err(rat_payload("ValueError", format!("invalid mode: {}", rat_repr_str(mode)))),
     }
     let file = match opts.open(path) {
         Ok(f) => f,

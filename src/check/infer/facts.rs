@@ -1,4 +1,4 @@
-//! What conditions say about variables: `is not None` and `isinstance`.
+//! What conditions say about variables: `is not None`, `if x:`, `x == 3` and `isinstance`.
 
 use super::*;
 
@@ -122,13 +122,28 @@ impl<'a> Checker<'a> {
                 }
             }
             ExprKind::Compare { left, ops } => {
-                let optional = matches!(self.typed.node_types.get(&left.id), Some(Type::Optional(_)));
-                if let (Some(path), [(op, _)], true) = (field_path(left), ops.as_slice(), optional) {
-                    match op {
-                        CmpOp::IsNot => yes.insert((path, Fact::NotNone)),
-                        CmpOp::Is => no.insert((path, Fact::NotNone)),
-                        _ => false,
+                let [(op, right)] = ops.as_slice() else {
+                    return (yes, no);
+                };
+                for (e, other) in [(&**left, right), (right, &**left)] {
+                    let Some(path) = self.optional_path(e) else {
+                        continue;
                     };
+                    let known = match self.typed.node_types.get(&other.id).map(|t| self.store.deep_resolve(t)) {
+                        Some(Type::None) => match op {
+                            CmpOp::IsNot | CmpOp::NotEq => &mut yes,
+                            CmpOp::Is | CmpOp::Eq => &mut no,
+                            _ => continue,
+                        },
+                        // Only None is equal to None.
+                        Some(Type::Optional(_) | Type::Unknown | Type::Var(_)) | None => continue,
+                        Some(_) => match op {
+                            CmpOp::Eq => &mut yes,
+                            CmpOp::NotEq => &mut no,
+                            _ => continue,
+                        },
+                    };
+                    known.insert((path, Fact::NotNone));
                 }
             }
             ExprKind::Call { args, .. } => {
@@ -166,6 +181,10 @@ impl<'a> Checker<'a> {
                         yes.insert((path, Fact::IsClass(target.clone())));
                     }
                 }
+            }
+            // `if x:` is false for None, but also for 0 and "".
+            ExprKind::Name(_) | ExprKind::Attr { .. } => {
+                yes.extend(self.optional_path(expr).map(|p| (p, Fact::NotNone)));
             }
             _ => {}
         }
@@ -252,6 +271,13 @@ impl<'a> Checker<'a> {
             }
         }
         (yes, no)
+    }
+
+    /// The path of a variable or field that is a `T | None` here.
+    fn optional_path(&self, expr: &Expr) -> Option<String> {
+        let path = field_path(expr)?;
+        let ty = self.store.deep_resolve(self.typed.node_types.get(&expr.id)?);
+        matches!(ty, Type::Optional(_)).then_some(path)
     }
 
     /// Can a variable of type `ty` hold an object of `class`, more specific than `ty` says?

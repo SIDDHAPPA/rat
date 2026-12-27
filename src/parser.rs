@@ -656,6 +656,30 @@ impl Parser {
         Ok(f)
     }
 
+    /// Starts the body of a class. Is it on the same line, as in `class Empty: pass`?
+    fn start_body(&mut self, what: &str) -> Result<bool, Diagnostic> {
+        if !matches!(self.peek_kind(), TokenKind::Newline) {
+            return Ok(true);
+        }
+        self.advance();
+        self.expect(&TokenKind::Indent, what)?;
+        self.skip_newlines();
+        Ok(false)
+    }
+
+    /// Is this the end of a class body that `start_body` started?
+    fn at_body_end(&mut self, one_line: bool) -> bool {
+        if !one_line {
+            return matches!(self.peek_kind(), TokenKind::Dedent | TokenKind::Eof);
+        }
+        // The line may end with a `;`.
+        let after = |p: &Self, kind| p.tokens[p.pos - 1].kind == kind;
+        if after(self, TokenKind::Semicolon) && matches!(self.peek_kind(), TokenKind::Newline) {
+            self.advance();
+        }
+        after(self, TokenKind::Newline) || matches!(self.peek_kind(), TokenKind::Dedent | TokenKind::Eof)
+    }
+
     fn parse_class_or_enum(&mut self) -> Result<TopItem, Diagnostic> {
         let cls_tok = self.expect(&TokenKind::Class, "`class`")?;
         let (name, name_span) = self.expect_ident("class name")?;
@@ -725,26 +749,27 @@ impl Parser {
             )?));
         }
         self.expect(&TokenKind::Colon, "`:`")?;
-        self.expect(&TokenKind::Newline, "newline after `:`")?;
-        self.expect(&TokenKind::Indent, "indented class body")?;
-        self.skip_newlines();
+        let one_line = self.start_body("indented class body")?;
 
         let mut fields = Vec::new();
         let mut methods = Vec::new();
         let mut end_span = name_span;
 
-        while !matches!(self.peek_kind(), TokenKind::Dedent | TokenKind::Eof) {
+        while !self.at_body_end(one_line) {
             match self.peek_kind() {
-                TokenKind::Pass => {
+                TokenKind::Pass | TokenKind::Ellipsis => {
                     end_span = self.advance().span;
                     self.expect_stmt_end()?;
                 }
                 TokenKind::Str(_) => {
                     // Docstring
                     end_span = self.advance().span;
+                    while matches!(self.peek_kind(), TokenKind::Str(_)) {
+                        self.advance();
+                    }
                     self.expect_stmt_end()?;
                 }
-                TokenKind::Def | TokenKind::Async => {
+                TokenKind::Def | TokenKind::Async if !one_line => {
                     let m = self.parse_def()?;
                     end_span = m.span;
                     methods.push(m);
@@ -791,9 +816,13 @@ impl Parser {
                     ));
                 }
             }
-            self.skip_newlines();
+            if !one_line {
+                self.skip_newlines();
+            }
         }
-        self.expect(&TokenKind::Dedent, "dedent")?;
+        if !one_line {
+            self.expect(&TokenKind::Dedent, "dedent")?;
+        }
         let owner = format!("class `{}`", name);
         check_unique(fields.iter().map(|f| (&f.name, f.span)), "field", &owner)?;
         check_unique(methods.iter().map(|m| (&m.name, m.name_span)), "method", &owner)?;
@@ -816,15 +845,13 @@ impl Parser {
         type_params: Vec<TypeParam>,
     ) -> Result<EnumDef, Diagnostic> {
         self.expect(&TokenKind::Colon, "`:`")?;
-        self.expect(&TokenKind::Newline, "newline after `:`")?;
-        self.expect(&TokenKind::Indent, "indented enum body")?;
-        self.skip_newlines();
+        let one_line = self.start_body("indented enum body")?;
 
         let mut variants = Vec::new();
         let mut methods = Vec::new();
         let mut end_span = name_span;
 
-        while !matches!(self.peek_kind(), TokenKind::Dedent | TokenKind::Eof) {
+        while !self.at_body_end(one_line) {
             match self.peek_kind() {
                 TokenKind::Pass | TokenKind::Ellipsis => {
                     end_span = self.advance().span;
@@ -832,9 +859,12 @@ impl Parser {
                 }
                 TokenKind::Str(_) => {
                     end_span = self.advance().span;
+                    while matches!(self.peek_kind(), TokenKind::Str(_)) {
+                        self.advance();
+                    }
                     self.expect_stmt_end()?;
                 }
-                TokenKind::Def | TokenKind::Async => {
+                TokenKind::Def | TokenKind::Async if !one_line => {
                     let m = self.parse_def()?;
                     if m.name == "__init__" {
                         return Err(Diagnostic::new(
@@ -902,9 +932,13 @@ impl Parser {
                     ));
                 }
             }
-            self.skip_newlines();
+            if !one_line {
+                self.skip_newlines();
+            }
         }
-        self.expect(&TokenKind::Dedent, "dedent")?;
+        if !one_line {
+            self.expect(&TokenKind::Dedent, "dedent")?;
+        }
         let owner = format!("enum `{}`", name);
         check_unique(methods.iter().map(|m| (&m.name, m.name_span)), "method", &owner)?;
         for v in &variants {
@@ -1353,12 +1387,17 @@ impl Parser {
                     span: tok.span,
                 })
             }
-            TokenKind::Str(s) => {
+            TokenKind::Str(mut s) => {
                 self.advance();
+                let mut span = tok.span;
+                while let TokenKind::Str(more) = self.peek_kind() {
+                    s.push_str(more);
+                    span = span.merge(self.advance().span);
+                }
                 Ok(Pattern {
                     id: self.fresh_id(),
                     kind: PatternKind::Str(s),
-                    span: tok.span,
+                    span,
                 })
             }
             TokenKind::Minus => {
@@ -2571,6 +2610,79 @@ impl Parser {
         }
     }
 
+    /// One or more strings in a row, which are joined: `"a" f"{b}"`.
+    fn parse_strings(&mut self) -> Result<Expr, Diagnostic> {
+        let mut span = self.peek().span;
+        let mut parts: Vec<FStringPart> = Vec::new();
+        let mut is_plain = true;
+        let add_text = |parts: &mut Vec<FStringPart>, text: String| match parts.last_mut() {
+            Some(FStringPart::Text(t)) => t.push_str(&text),
+            _ => parts.push(FStringPart::Text(text)),
+        };
+        loop {
+            let tok = self.peek().clone();
+            match tok.kind {
+                TokenKind::Str(s) => add_text(&mut parts, s),
+                TokenKind::FString(raw_parts) => {
+                    is_plain = false;
+                    for raw in raw_parts {
+                        match raw {
+                            FStringRawPart::Text(t) => add_text(&mut parts, t),
+                            FStringRawPart::Expr {
+                                raw,
+                                start,
+                                line,
+                                col,
+                                conversion,
+                                format_spec,
+                                spec_span,
+                            } => {
+                                let mut expr = self.parse_fstring_expr(&raw, start, line, col)?;
+                                if let Some(c) = conversion {
+                                    let span = expr.span;
+                                    let name = if c == 'r' { SHOW_REPR } else { SHOW_STR };
+                                    let kind = ExprKind::Name(name.to_string());
+                                    let callee = Box::new(Expr { id: self.fresh_id(), kind, span });
+                                    let args = vec![CallArg { name: None, value: expr, span }];
+                                    let kind = ExprKind::Call { callee, args };
+                                    expr = Expr { id: self.fresh_id(), kind, span };
+                                }
+                                let expr = Box::new(expr);
+                                parts.push(FStringPart::Expr { expr, format_spec, spec_span });
+                            }
+                        }
+                    }
+                }
+                _ => break,
+            }
+            self.advance();
+            span = span.merge(tok.span);
+        }
+        let kind = match parts.pop() {
+            Some(FStringPart::Text(s)) if is_plain => ExprKind::Str(s),
+            last => {
+                parts.extend(last);
+                ExprKind::FString(parts)
+            }
+        };
+        Ok(Expr { id: self.fresh_id(), kind, span })
+    }
+
+    fn parse_fstring_expr(&mut self, raw: &str, start: usize, line: usize, col: usize) -> Result<Expr, Diagnostic> {
+        let mut tokens = lex_fragment(raw, start, line, col)?;
+        crate::lexer::set_file(&mut tokens, self.file);
+        let mut inner = Parser::new(tokens, self.next_id, self.file);
+        let expr = inner.parse_expr()?;
+        if !matches!(inner.peek_kind(), TokenKind::Newline | TokenKind::Eof) {
+            return Err(Diagnostic::new(
+                "unexpected token inside f-string expression",
+                inner.peek().span,
+            ));
+        }
+        self.next_id = inner.next_id;
+        Ok(expr)
+    }
+
     fn parse_comparison(&mut self) -> Result<Expr, Diagnostic> {
         let left = self.parse_bitor()?;
         let mut ops = Vec::new();
@@ -2972,14 +3084,7 @@ impl Parser {
                     span: tok.span,
                 })
             }
-            TokenKind::Str(s) => {
-                self.advance();
-                Ok(Expr {
-                    id: self.fresh_id(),
-                    kind: ExprKind::Str(s),
-                    span: tok.span,
-                })
-            }
+            TokenKind::Str(_) | TokenKind::FString(_) => self.parse_strings(),
             TokenKind::True => {
                 self.advance();
                 Ok(Expr {
@@ -3010,58 +3115,6 @@ impl Parser {
                 Ok(Expr {
                     id: self.fresh_id(),
                     kind: ExprKind::Name(name),
-                    span: tok.span,
-                })
-            }
-            TokenKind::FString(raw_parts) => {
-                self.advance();
-                let mut parts = Vec::new();
-                for rp in raw_parts {
-                    match rp {
-                        FStringRawPart::Text(t) => parts.push(FStringPart::Text(t)),
-                        FStringRawPart::Expr {
-                            raw,
-                            start,
-                            line,
-                            col,
-                            conversion,
-                            format_spec,
-                            spec_span,
-                        } => {
-                            let mut sub_tokens = lex_fragment(&raw, start, line, col)?;
-                            crate::lexer::set_file(&mut sub_tokens, self.file);
-                            let mut sub_parser = Parser::new(sub_tokens, self.next_id, self.file);
-                            let mut sub_expr = sub_parser.parse_expr()?;
-                            if !matches!(
-                                sub_parser.peek_kind(),
-                                TokenKind::Newline | TokenKind::Eof
-                            ) {
-                                return Err(Diagnostic::new(
-                                    "unexpected token inside f-string expression",
-                                    sub_parser.peek().span,
-                                ));
-                            }
-                            self.next_id = sub_parser.next_id;
-                            if let Some(c) = conversion {
-                                let span = sub_expr.span;
-                                let name = if c == 'r' { SHOW_REPR } else { SHOW_STR };
-                                let kind = ExprKind::Name(name.to_string());
-                                let callee = Box::new(Expr { id: self.fresh_id(), kind, span });
-                                let args = vec![CallArg { name: None, value: sub_expr, span }];
-                                let kind = ExprKind::Call { callee, args };
-                                sub_expr = Expr { id: self.fresh_id(), kind, span };
-                            }
-                            parts.push(FStringPart::Expr {
-                                expr: Box::new(sub_expr),
-                                format_spec,
-                                spec_span,
-                            });
-                        }
-                    }
-                }
-                Ok(Expr {
-                    id: self.fresh_id(),
-                    kind: ExprKind::FString(parts),
                     span: tok.span,
                 })
             }

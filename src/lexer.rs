@@ -409,7 +409,7 @@ impl<'a> Lexer<'a> {
                     let tok = self.lex_string()?;
                     tokens.push(tok);
                 }
-                b'0'..=b'9' => {
+                b'0'..=b'9' | b'.' if b != b'.' || self.peek_at(1).is_some_and(|c| c.is_ascii_digit()) => {
                     let tok = self.lex_number()?;
                     tokens.push(tok);
                 }
@@ -569,7 +569,18 @@ impl<'a> Lexer<'a> {
         }
 
         let mut is_float = false;
-        if self.peek() == Some(b'.') && self.peek_at(1).map(|c| c.is_ascii_digit()).unwrap_or(false) {
+        // `1.5` and `.5`, but also `1.` and `1.e3`.
+        let after_dot = |i: usize| self.peek_at(i + 1);
+        let is_fraction = match after_dot(0) {
+            Some(b'e' | b'E') => match after_dot(1) {
+                Some(b'+' | b'-') => after_dot(2).is_some_and(|c| c.is_ascii_digit()),
+                next => next.is_some_and(|c| c.is_ascii_digit()),
+            },
+            Some(b'.' | b'_') => false,
+            Some(c) => !c.is_ascii_alphabetic() && c.is_ascii(),
+            None => true,
+        };
+        if self.peek() == Some(b'.') && is_fraction {
             is_float = true;
             self.advance_char();
             while let Some(b) = self.peek() {

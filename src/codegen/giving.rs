@@ -266,7 +266,7 @@ fn binds(s: &Stmt, var: &str) -> bool {
 fn is_none_test(e: &Expr, var: &str) -> bool {
     matches!(&e.kind, ExprKind::Compare { left, ops }
         if matches!(&left.kind, ExprKind::Name(n) if n == var)
-            && matches!(ops.as_slice(), [(CmpOp::IsNot, e)] if e.kind == ExprKind::None))
+            && matches!(ops.as_slice(), [(CmpOp::IsNot | CmpOp::NotEq, e)] if e.kind == ExprKind::None))
 }
 
 fn root_of(path: &str) -> &str {
@@ -519,11 +519,15 @@ impl<'a> Finder<'_, 'a> {
                         if field_path(target).is_some() && self.is_safe(value))) => {}
                 // If `rest` is None, then `cur.next` is None, also after taking it.
                 StmtKind::If { branches, else_body: None } if branches.len() == 1 => {
-                    let ExprKind::Compare { left, ops } = &branches[0].0.kind else {
-                        return false;
+                    let is_none = match &branches[0].0.kind {
+                        ExprKind::Compare { left, ops } => {
+                            matches!(ops.as_slice(), [(CmpOp::Is | CmpOp::Eq, e)] if e.kind == ExprKind::None)
+                                && field_path(left).as_ref() == Some(&to)
+                        }
+                        ExprKind::Unary { op: UnaryOp::Not, expr } => self.is_object_test(expr, &to),
+                        _ => false,
                     };
-                    let is_none = matches!(ops.as_slice(), [(CmpOp::Is, e)] if e.kind == ExprKind::None);
-                    if !is_none || field_path(left).as_ref() != Some(&to) {
+                    if !is_none {
                         return false;
                     }
                 }
@@ -536,6 +540,13 @@ impl<'a> Finder<'_, 'a> {
     fn is_local(&self, var: &str, key: Option<&str>) -> bool {
         let sig = key.and_then(|k| self.cg.typed.func_sigs.get(k));
         var != "self" && sig.is_some_and(|s| !s.params.iter().any(|p| p.name == var))
+    }
+
+    /// Is `e` just `path`, which holds an object or None? Then `if path:` is false only for None.
+    fn is_object_test(&self, e: &Expr, path: &str) -> bool {
+        field_path(e).as_deref() == Some(path)
+            && matches!(self.cg.node_type(e), Type::Optional(t)
+                if matches!(*t, Type::Class(_) | Type::GenericClass(_, _)))
     }
 
     /// Is it certain that working out `e` raises no exception?
@@ -830,7 +841,7 @@ impl<'a> Finder<'_, 'a> {
                         && matches!(self.cg.declared_type(field), Type::Optional(_))
                         && matches!(&s.kind, StmtKind::If { branches, else_body: None }
                             if branches.len() == 1
-                                && is_none_test(&branches[0].0, param)
+                                && (is_none_test(&branches[0].0, param) || self.is_object_test(&branches[0].0, param))
                                 && branches[0].1.iter().any(|s| s.id == store.stmt.id))
                         && !any_stmt(stmts, &|s| matches!(s.kind, StmtKind::Return(_)))
                         && self.changes(stmts, field, Some(store.stmt.id)).is_empty();

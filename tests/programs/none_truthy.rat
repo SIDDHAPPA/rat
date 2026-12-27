@@ -1,0 +1,75 @@
+# `if x:` and `x == 3` rule out None, for variables and fields.
+class Node:
+    val: int
+    next: Node | None = None
+
+
+class Tree:
+    val: int
+    left: Tree | None = None
+    right: Tree | None = None
+
+    def add(self, val: int) -> None:
+        if val < self.val:
+            if self.left:
+                self.left.add(val)
+            else:
+                self.left = Tree(val)
+        elif not self.right:
+            self.right = Tree(val)
+        else:
+            self.right.add(val)
+
+
+def total(n: Node | None) -> int:
+    t = 0
+    while n:
+        t += n.val
+        n = n.next
+    return t
+
+
+def size(t: Tree) -> int:
+    return 1 + (size(t.left) if t.left else 0) + (size(t.right) if t.right else 0)
+
+
+def shout(s: str | None) -> str:
+    if not s:
+        return "-"
+    return s.upper() if len(s) > 1 and s != "no" else s
+
+
+def kind(x: int | None) -> str:
+    if x == 3:
+        return f"three, then {x + 1}"
+    if x == None:
+        return "none"
+    return "zero" if not x else f"{x * 2}"
+
+
+def reverse(head: Node | None) -> Node | None:
+    prev: Node | None = None
+    cur = head
+    while cur:
+        rest = cur.next
+        cur.next = prev
+        prev = cur
+        cur = rest
+    return prev
+
+
+print(total(Node(1, Node(2, Node(3)))), total(None), total(reverse(Node(4, Node(5)))))
+t = Tree(5)
+for v in [3, 8, 1, 4, 9]:
+    t.add(v)
+print(size(t))
+print(shout("ab"), shout("a"), shout(""), shout(None), shout("no"))
+print(kind(3), kind(None), kind(0), kind(7), sep="; ")
+
+ages = {"ann": 30}
+print(ages.get("ann") == 30, 30 != ages.get("bob"), ages.get("bob") == None, ages.get("ann") != None)
+xs: list[int | None] = [1, None, 0]
+print([x + 1 for x in xs if x], 1 in xs, None in xs, 5 in xs, ages.get("bob") in [1, 2])
+f: float | None = 1.0
+g: int | None = 1
+print(f == g, f == 1, g == 1.5)

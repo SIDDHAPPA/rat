@@ -1,0 +1,36 @@
+# Comparing a `T | None` with a union, and looking for one in a list.
+def has(ys: list[int | str], ts: tuple[int | str, int], y: int | None, z: str | None) -> None:
+    print(y in ys, z in ys, y in ts, y == ys[0], ys[0] == y, y != ys[0], z == ys[0])
+    k: int | None = 1
+    print(k in ys, ys[0] == k, k not in ys)
+
+
+def opt(xs: list[int | str | None], u: int | str, o: int | str | None, i: int | None, f: float) -> None:
+    print(u in xs, o in xs, 1 in xs, "zz" in xs, None in xs)
+    print(xs[0] == i, o == i, i == o, i != o, o == u, u == o, o != None, o == f)
+
+
+def mixed(u: int | str, o: int | str | None, xs: list[int | None], ys: list[int | str], zs: list[str]) -> None:
+    print(u in xs, u in ys, u in zs, u not in xs, o in ys, o in (1, "b"))
+
+
+class Box:
+    value: int
+
+
+def boxes(b: Box | None, u: Box | int, o: Box | int | None) -> None:
+    print(b == u, u == b, o == b, b != u, o == u)
+
+
+has([1, "a"], (1, 2), 1, "a")
+has([1, "a"], (1, 2), None, None)
+opt([1, "a", None], 1, 1, 1, 1.0)
+opt([1, "a", None], "b", None, None, 2.5)
+opt([1, "a"], "a", "a", 2, 2.5)
+mixed(1, 1, [1, None], [1, "b"], ["b"])
+mixed("b", None, [1, None], [1, "b"], ["b"])
+mixed(2, "b", [1, None], [1, "b"], ["b"])
+box = Box(1)
+boxes(box, box, box)
+boxes(None, box, None)
+boxes(box, 3, 3)

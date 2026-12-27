@@ -1,0 +1,31 @@
+# Arguments are shown as they are when all of them are worked out.
+class Bag:
+    items: list[int]
+
+    def pop(self) -> int:
+        return self.items.pop()
+
+    def __str__(self) -> str:
+        return f"Bag of {len(self.items)}"
+
+
+def add(xs: list[int]) -> int:
+    xs.append(5)
+    return len(xs)
+
+
+def show(xs: list[int], n: int) -> None:
+    print("show", xs, n)
+
+
+xs = [1]
+print(xs, xs.pop())
+print(xs, add(xs), xs, sep="|", end=f" {add(xs)}\n")
+print("{} {}".format(xs, add(xs)), f"{xs} {add(xs)}")
+print(xs[0], add(xs), len(xs))
+show(xs, xs.pop())
+b = Bag([1, 2, 3])
+print(b, b.pop(), b.items, b.items.pop())
+m = [[1, 2], [3]]
+print(m[0], m[0].pop(), m)
+print(m[0], m.pop(0), m)
