@@ -2,6 +2,8 @@
 
 A small web server, for a page or a service that your program offers. Python doesn't have this module. For a complete program, see [Build a web page](../guides/web.md).
 
+> **Note:** this needs a version of Rat after 1.0.4. `rat --version` shows yours.
+
 ### `serve(handler, port: int = 8000, host: str = "127.0.0.1") -> None`
 
 Starts the server and prints its address. For each request, it calls `handler`, a function that takes a `Request` and returns a `Response`. It goes on until the program is stopped, for example with Ctrl+C or `sys.exit()`.

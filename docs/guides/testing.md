@@ -49,7 +49,7 @@ rat test
 
 This finds all test files in the folder and in the ones below. Each function whose name starts with `test_` is a test. The last lines tell how many passed.
 
-The code at the top level of a test file runs once before its tests, so they can share values such as `TODAY = date(2026, 12, 28)`. What is below `if __name__ == "__main__":` doesn't run.
+The code at the top level of a test file runs once before its tests, so they can share values such as `TODAY = date(2026, 12, 28)`. What is below `if __name__ == "__main__":` doesn't run. Up to Rat 1.0.4, only variables with a constant value are set.
 
 To run one file:
 
