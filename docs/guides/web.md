@@ -2,7 +2,7 @@
 
 The [`web`](../library/web.md) module turns a program into a web server. The browser shows the page, and Rat does the work.
 
-> **Note:** this needs a version of Rat after 1.0.4. `rat --version` shows yours.
+> **Note:** this needs Rat 1.0.5 or newer. `rat --version` shows yours.
 
 ## Show and change data
 

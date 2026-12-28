@@ -1,9 +1,11 @@
 # Changelog
 
-## Unreleased
+## 1.0.5
 
-- The new module [`web`](https://ratlang.github.io/library/web.html) is a small web server: `serve(handle, port=8000)`.
+- The new module [`web`](https://ratlang.github.io/library/web.html) is a small web server: `serve(handle, port=8000)`. It has forms, files and redirects, and there is a [guide](https://ratlang.github.io/guides/web.html).
 - `rat test` runs the top level of a test file before its tests, as Python does. Before, only variables with a constant value could be used.
+
+To install or update Rat, see the [install steps](https://ratlang.github.io/01-getting-started.html).
 
 ## 1.0.4
 

@@ -2,7 +2,7 @@
 
 A small web server, for a page or a service that your program offers. Python doesn't have this module. For a complete program, see [Build a web page](../guides/web.md).
 
-> **Note:** this needs a version of Rat after 1.0.4. `rat --version` shows yours.
+> **Note:** this needs Rat 1.0.5 or newer. `rat --version` shows yours.
 
 ### `serve(handler, port: int = 8000, host: str = "127.0.0.1") -> None`
 
