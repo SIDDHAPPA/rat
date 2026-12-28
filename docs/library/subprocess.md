@@ -40,7 +40,7 @@ The result has `returncode`, `stdout`, `stderr`, `args` and `check_returncode()`
 import subprocess
 
 try:
-    subprocess.run("echo no such thing >&2; exit 3", shell=True, check=True, capture_output=True, text=True)
+    subprocess.run("echo no such thing >&2 && exit 3", shell=True, check=True, capture_output=True, text=True)
 except subprocess.CalledProcessError as e:
     print("status", e.returncode, "and", e.stderr.strip())
 try:

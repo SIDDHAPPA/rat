@@ -36,6 +36,8 @@ def check(page: str, update: bool) -> tuple[int, list[str]]:
                 f.write(code)
             done = subprocess.run([RAT, "check" if want is None else "run", name], cwd=folder, encoding="utf-8",
                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            # On a new computer, the first program that uses `requests` says this.
+            done.stdout = re.sub(r"^Preparing the module .*\n", "", done.stdout, flags=re.M)
             shown = want
             if os.sep == "\\" and want is not None:
                 # The pages show paths as on a Mac or Linux.
