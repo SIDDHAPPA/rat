@@ -1,0 +1,2 @@
+def first(q: deque[int]) -> int:
+    return q[0]

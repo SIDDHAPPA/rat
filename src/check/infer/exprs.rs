@@ -1311,7 +1311,9 @@ impl<'a> Checker<'a> {
         cands.extend(self.cur_params.keys().cloned());
         cands.extend(self.cur_locals.keys().cloned());
         let mut d = Diagnostic::new(format!("`{}` is not defined", name), span);
-        if let Some(s) = find_similar(name, cands.iter().map(|s| s.as_str())) {
+        if let Some(import) = crate::modules::missing_import(name, true) {
+            d = d.with_help(import);
+        } else if let Some(s) = find_similar(name, cands.iter().map(|s| s.as_str())) {
             d = d.with_help(format!("did you mean `{}`?", s));
         }
         self.diags.push(d);

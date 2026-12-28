@@ -1,5 +1,11 @@
 # Changelog
 
+## Not released yet
+
+- Variables that functions share, such as those at the top level or of the function around an inner one, are two to three times as fast while a program has one thread.
+- `json.loads` is faster if a value can have several types, such as `int | str`.
+- If a name such as `deque`, `sqrt` or `json` isn't known, the message says which import is missing.
+
 ## 1.0.3
 
 - Rat runs on Windows, with its own download for Intel and AMD computers. `os.path`, `pathlib` and `glob` handle Windows paths as Python does, and `rat build` makes an `.exe`.

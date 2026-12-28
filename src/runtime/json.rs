@@ -396,7 +396,7 @@ impl RatJsonParser<'_> {
 }
 
 /// Reads `text`, and makes a value of the declared type of it with `read`.
-fn rat_json_loads_or<T>(text: String, read: impl Fn(&RatJsonValue) -> RatJsonResult<T>) -> RatJsonResult<T> {
+fn rat_json_loads_or<T>(text: String, read: impl Fn(&RatJsonValue) -> RatJsonRead<'_, T>) -> RatJsonResult<T> {
     let mut p = RatJsonParser { text: &text, pos: 0 };
     p.space();
     let value = p.value(0)?;
@@ -404,39 +404,58 @@ fn rat_json_loads_or<T>(text: String, read: impl Fn(&RatJsonValue) -> RatJsonRes
     if p.pos < text.len() {
         return p.fail("Extra data", p.pos);
     }
-    read(&value)
+    read(&value).map_err(RatJsonWrong::payload)
 }
 
-fn rat_json_loads<T>(text: String, read: impl Fn(&RatJsonValue) -> RatJsonResult<T>) -> T {
+fn rat_json_loads<T>(text: String, read: impl Fn(&RatJsonValue) -> RatJsonRead<'_, T>) -> T {
     rat_ok(rat_json_loads_or(text, read))
 }
 
-fn rat_json_wrong<T>(wanted: &str, v: &RatJsonValue) -> RatJsonResult<T> {
-    let got = match v {
-        RatJsonValue::Null => "null".to_string(),
-        RatJsonValue::Bool(b) => b.to_string(),
-        RatJsonValue::Int(n) => n.to_string(),
-        RatJsonValue::Float(x) => x.rat_repr(),
-        RatJsonValue::Str(s) => rat_repr_str(s),
-        RatJsonValue::List(_) => "a list".to_string(),
-        RatJsonValue::Dict(_) => "a dict".to_string(),
-    };
-    Err(rat_payload("TypeError", format!("the JSON has {} where `{}` is declared", got, wanted)))
+/// A value that isn't of the declared type. It is only put into words if nothing else fits.
+struct RatJsonWrong<'a> {
+    wanted: &'static str,
+    value: &'a RatJsonValue,
 }
 
-fn rat_json_none(v: &RatJsonValue) -> RatJsonResult<()> {
+type RatJsonRead<'a, T> = Result<T, RatJsonWrong<'a>>;
+
+impl RatJsonWrong<'_> {
+    fn payload(self) -> RatPayload {
+        let got = match self.value {
+            RatJsonValue::Null => "null".to_string(),
+            RatJsonValue::Bool(b) => b.to_string(),
+            RatJsonValue::Int(n) => n.to_string(),
+            RatJsonValue::Float(x) => x.rat_repr(),
+            RatJsonValue::Str(s) => rat_repr_str(s),
+            RatJsonValue::List(_) => "a list".to_string(),
+            RatJsonValue::Dict(_) => "a dict".to_string(),
+        };
+        rat_payload("TypeError", format!("the JSON has {} where `{}` is declared", got, self.wanted))
+    }
+}
+
+fn rat_json_wrong<'a, T>(wanted: &'static str, value: &'a RatJsonValue) -> RatJsonRead<'a, T> {
+    Err(RatJsonWrong { wanted, value })
+}
+
+/// Tries to read one of the types that the value can have.
+fn rat_json_try<T>(v: &RatJsonValue, read: impl Fn(&RatJsonValue) -> RatJsonRead<'_, T>) -> Option<T> {
+    read(v).ok()
+}
+
+fn rat_json_none(v: &RatJsonValue) -> RatJsonRead<'_, ()> {
     if let RatJsonValue::Null = v { Ok(()) } else { rat_json_wrong("None", v) }
 }
 
-fn rat_json_bool(v: &RatJsonValue) -> RatJsonResult<bool> {
+fn rat_json_bool(v: &RatJsonValue) -> RatJsonRead<'_, bool> {
     if let RatJsonValue::Bool(b) = v { Ok(*b) } else { rat_json_wrong("bool", v) }
 }
 
-fn rat_json_int(v: &RatJsonValue) -> RatJsonResult<i64> {
+fn rat_json_int(v: &RatJsonValue) -> RatJsonRead<'_, i64> {
     if let RatJsonValue::Int(n) = v { Ok(*n) } else { rat_json_wrong("int", v) }
 }
 
-fn rat_json_float(v: &RatJsonValue) -> RatJsonResult<f64> {
+fn rat_json_float(v: &RatJsonValue) -> RatJsonRead<'_, f64> {
     match v {
         RatJsonValue::Float(x) => Ok(*x),
         RatJsonValue::Int(n) => Ok(*n as f64),
@@ -444,19 +463,19 @@ fn rat_json_float(v: &RatJsonValue) -> RatJsonResult<f64> {
     }
 }
 
-fn rat_json_str(v: &RatJsonValue) -> RatJsonResult<String> {
+fn rat_json_str(v: &RatJsonValue) -> RatJsonRead<'_, String> {
     if let RatJsonValue::Str(s) = v { Ok(s.clone()) } else { rat_json_wrong("str", v) }
 }
 
-fn rat_json_option<T>(v: &RatJsonValue, read: impl Fn(&RatJsonValue) -> RatJsonResult<T>) -> RatJsonResult<Option<T>> {
+fn rat_json_option<T>(v: &RatJsonValue, read: impl Fn(&RatJsonValue) -> RatJsonRead<'_, T>) -> RatJsonRead<'_, Option<T>> {
     if let RatJsonValue::Null = v { Ok(None) } else { read(v).map(Some) }
 }
 
-fn rat_json_list<T>(v: &RatJsonValue, read: impl Fn(&RatJsonValue) -> RatJsonResult<T>) -> RatJsonResult<Vec<T>> {
+fn rat_json_list<T>(v: &RatJsonValue, read: impl Fn(&RatJsonValue) -> RatJsonRead<'_, T>) -> RatJsonRead<'_, Vec<T>> {
     if let RatJsonValue::List(items) = v { items.iter().map(read).collect() } else { rat_json_wrong("list", v) }
 }
 
-fn rat_json_dict<T>(v: &RatJsonValue, read: impl Fn(&RatJsonValue) -> RatJsonResult<T>) -> RatJsonResult<RatDict<String, T>> {
+fn rat_json_dict<T>(v: &RatJsonValue, read: impl Fn(&RatJsonValue) -> RatJsonRead<'_, T>) -> RatJsonRead<'_, RatDict<String, T>> {
     let RatJsonValue::Dict(entries) = v else { return rat_json_wrong("dict", v) };
     let mut out = RatDict::default();
     for (k, v) in entries {

@@ -1,0 +1,78 @@
+# Variables that several functions use, before and after the first thread starts.
+import json
+
+seen: list[int] = [1, 2]
+total = 0
+
+
+def read_all() -> list[int]:
+    return seen
+
+
+def grow(xs: list[int]) -> Task[list[int]]:
+    xs.append(3)
+    # The first thread of the program starts while `seen` is being changed, and waits.
+    task = spawn(read_all)
+    sleep_ms(30)
+    xs.append(4)
+    return task
+
+
+def add(times: int) -> int:
+    global total
+    for _ in range(times):
+        total += 1
+    return times
+
+
+def groups(links: list[tuple[int, int]], n: int) -> int:
+    parent = list(range(n))
+    joined = 0
+
+    def root(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def join(a: int, b: int) -> None:
+        nonlocal joined
+        a, b = root(a), root(b)
+        if a != b:
+            parent[a] = b
+            joined += 1
+
+    for a, b in links:
+        join(a, b)
+    return n - joined
+
+
+def snapshots() -> None:
+    items = [1, 2, 3]
+
+    def double() -> None:
+        # The loop goes over the list as it was.
+        for x in items.copy():
+            items.append(x * 2)
+
+    before = items.copy()
+    double()
+    print(before, items)
+
+
+links = [(0, 1), (2, 3), (1, 3), (5, 6)]
+print(groups(links, 8))
+snapshots()
+print(add(5), total)
+task = grow(seen)
+print(task.join(), seen)
+print([t.join() for t in [spawn(groups, links, 8) for _ in range(3)]])
+snapshots()
+print(add(5), total)
+
+for text in ['{"a": 1, "b": "t", "c": 2.5, "d": [1, 2]}', '{"a": {"b": 1}}', '{"a": [1, "x"]}', '{"a": null}']:
+    try:
+        value: dict[str, int | float | str | list[int]] = json.loads(text)
+        print(value)
+    except TypeError as e:
+        print(e)

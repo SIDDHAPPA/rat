@@ -4737,7 +4737,7 @@ fn json_reader(t: &Type) -> String {
             let (last, first): (Vec<&Type>, Vec<&Type>) = ts.iter().partition(|t| **t == Type::Float);
             let tries = first.into_iter().chain(last).map(|t| {
                 let made = if t.is_boxed_member() { "std::boxed::Box::new(x)" } else { "x" };
-                format!("if let Ok(x) = ({})(v) {{ return Ok({}({})); }}", json_reader(t), t.variant(), made)
+                format!("if let Some(x) = rat_json_try(v, {}) {{ return Ok({}({})); }}", json_reader(t), t.variant(), made)
             });
             let tries: Vec<String> = tries.collect();
             format!("|v: &RatJsonValue| {{ {} rat_json_wrong({:?}, v) }}", tries.join(" "), t.display())

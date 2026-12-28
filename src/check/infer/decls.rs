@@ -1195,10 +1195,7 @@ impl<'a> Checker<'a> {
                 }
                 other if self.is_exception_class(other) => Type::Exception,
                 other => {
-                    self.diags.push(Diagnostic::new(
-                        format!("unknown type `{}`", other),
-                        ann.span,
-                    ));
+                    self.push_unknown_type(other, format!("unknown type `{}`", other), ann.span);
                     Type::Unknown
                 }
             },
@@ -1414,13 +1411,17 @@ impl<'a> Checker<'a> {
                     Type::GenericClass(other.to_string(), resolved_args)
                 }
                 other => {
-                    self.diags.push(Diagnostic::new(
-                        format!("`{}` isn't supported in Rat yet", other),
-                        ann.span,
-                    ));
+                    self.push_unknown_type(other, format!("`{}` isn't supported in Rat yet", other), ann.span);
                     Type::Unknown
                 }
             },
         }
+    }
+
+    fn push_unknown_type(&mut self, name: &str, message: String, span: Span) {
+        self.diags.push(match crate::modules::missing_import(name, false) {
+            Some(import) => Diagnostic::new(format!("unknown type `{}`", name), span).with_help(import),
+            None => Diagnostic::new(message, span),
+        });
     }
 }

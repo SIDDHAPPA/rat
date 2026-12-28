@@ -1,0 +1,11 @@
+4
+[1, 2, 3] [1, 2, 3, 2, 4, 6]
+5 5
+[1, 2, 3, 4] [1, 2, 3, 4]
+[4, 4, 4]
+[1, 2, 3] [1, 2, 3, 2, 4, 6]
+5 10
+{'a': 1, 'b': 't', 'c': 2.5, 'd': [1, 2]}
+the JSON has a dict where `float | int | list[int] | str` is declared
+the JSON has a list where `float | int | list[int] | str` is declared
+the JSON has null where `float | int | list[int] | str` is declared

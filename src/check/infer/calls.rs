@@ -770,6 +770,8 @@ impl<'a> Checker<'a> {
             d = d.with_help("it takes two or three lists, or one list and `repeat=2`");
         } else if name.starts_with("itertools__") && (name.contains("comb") || name.contains("perm")) {
             d = d.with_help("the number of items must be `2` or `3`, as it decides the type");
+        } else if let Some(import) = crate::modules::missing_import(name, false) {
+            d = d.with_help(import);
         } else if let Some(s) = find_similar(name, cands) {
             d = d.with_help(format!("did you mean `{}`?", unmangle_display(s)));
         } else if !unmangle_display(name).contains('.') {

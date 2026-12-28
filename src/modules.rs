@@ -277,6 +277,38 @@ const BUNDLED: [&str; 27] = [
     "time", "typing", "abc",
 ];
 
+/// Names that programs often use without their import, for messages. Words that a program may well
+/// use for something of its own, such as `add` or `search`, are left out.
+const IMPORTED_NAMES: [(&str, &str); 14] = [
+    ("bisect", "bisect_left bisect_right insort insort_left insort_right"),
+    ("collections", "deque defaultdict Counter"),
+    ("copy", "copy deepcopy"),
+    ("csv", "DictReader DictWriter"),
+    ("dataclasses", "asdict astuple"),
+    ("datetime", "datetime date timedelta"),
+    ("functools", "reduce partial"),
+    ("heapq", "heappush heappop heapify heappushpop heapreplace nsmallest nlargest"),
+    ("itertools", "accumulate chain combinations cycle islice pairwise permutations takewhile dropwhile"),
+    ("math", "sqrt ceil floor log log2 log10 exp sin cos tan gcd factorial isqrt pi inf"),
+    ("pathlib", "Path"),
+    ("random", "randint randrange shuffle uniform"),
+    ("statistics", "mean median stdev variance"),
+    ("time", "time sleep perf_counter monotonic"),
+];
+
+/// The import that is probably missing if `name` isn't known. `is_value` says that it isn't called
+/// and isn't a type, so it can be a module.
+pub fn missing_import(name: &str, is_value: bool) -> Option<String> {
+    let from = IMPORTED_NAMES.iter().find(|(_, names)| names.split(' ').any(|n| n == name));
+    let from = from.map(|(module, _)| format!("`from {} import {}`", module, name));
+    let whole = (is_value && BUNDLED.contains(&name)).then(|| format!("`import {}`", name));
+    let import = match (whole, from) {
+        (Some(whole), Some(from)) => format!("{} or {}", whole, from),
+        (whole, from) => whole.or(from)?,
+    };
+    Some(format!("it has to be imported: write {} at the top of the file", import))
+}
+
 /// The bundled module with the functions of `math` that aren't built in.
 const MORE_MATH: &str = "_math";
 /// `math.prod` for ints and for floats.
@@ -1392,5 +1424,27 @@ fn extract_dotted_attr(e: &Expr) -> Option<String> {
             Some(base)
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every name that a message says to import has to be there.
+    #[test]
+    fn imported_names_exist() {
+        for (module, names) in IMPORTED_NAMES {
+            for name in names.split(' ') {
+                let source = bundled_module(if module == "math" { MORE_MATH } else { module }).unwrap();
+                let is_there = ["def", "class", "extern def"].iter().any(|kind| {
+                    let start = format!("{} {}", kind, name);
+                    source.lines().any(|l| {
+                        l.strip_prefix(&start).is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphabetic() || c == '_'))
+                    })
+                });
+                assert!(is_there || module == "math" && is_builtin_math(name), "{}.{}", module, name);
+            }
+        }
     }
 }

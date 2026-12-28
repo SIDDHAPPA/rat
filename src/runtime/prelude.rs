@@ -497,6 +497,10 @@ fn rat_spawn_thread<R: Send + 'static>(
     let running = RatThreadRunning::new();
     let link = std::sync::Arc::new(std::sync::Mutex::new(RatThreadLink::default()));
     let link2 = std::sync::Arc::clone(&link);
+    if !rat_has_threads() {
+        let _ = RAT_FIRST_THREAD.set(rat_thread_id());
+        RAT_HAS_THREADS.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     let started = std::thread::Builder::new()
         .stack_size(RAT_THREAD_STACK)
         .spawn(move || {
@@ -3375,74 +3379,207 @@ fn rat_thread_id() -> std::thread::ThreadId {
     RAT_THREAD_ID.with(|id| *id)
 }
 
-/// A top-level variable that functions use. Reading it gives a snapshot, which stays the same
-/// when the variable changes.
+/// Can there be other threads? Is set before the first one starts, and stays set. Rust functions
+/// of the program could start some too.
+static RAT_HAS_THREADS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(RAT_USES_RUST_CODE);
+
+fn rat_has_threads() -> bool {
+    RAT_HAS_THREADS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The thread that started the first other one, if that wasn't Rust code.
+static RAT_FIRST_THREAD: std::sync::OnceLock<std::thread::ThreadId> = std::sync::OnceLock::new();
+
+/// Like `Arc`, but counting is as fast as with `Rc` while there are no other threads.
+struct RatSnapshot<T>(std::ptr::NonNull<RatCounted<T>>);
+
+struct RatCounted<T> {
+    count: std::sync::atomic::AtomicUsize,
+    value: T,
+}
+
+// SAFETY: as for `Arc`. Without atomic steps, it only counts while no other thread can.
+unsafe impl<T: Send + Sync> Send for RatSnapshot<T> {}
+unsafe impl<T: Send + Sync> Sync for RatSnapshot<T> {}
+
+impl<T> RatSnapshot<T> {
+    fn new(value: T) -> Self {
+        let counted = RatCounted { count: std::sync::atomic::AtomicUsize::new(1), value };
+        RatSnapshot(std::ptr::NonNull::from(std::boxed::Box::leak(std::boxed::Box::new(counted))))
+    }
+
+    #[inline(always)]
+    fn counted(&self) -> &RatCounted<T> {
+        // SAFETY: it is freed with the last snapshot.
+        unsafe { self.0.as_ref() }
+    }
+
+    fn is_only(&self) -> bool {
+        self.counted().count.load(std::sync::atomic::Ordering::Acquire) == 1
+    }
+}
+
+impl<T: Clone> RatSnapshot<T> {
+    /// The value, for changing it. Other snapshots keep the one they have.
+    #[inline(always)]
+    fn make_mut(&mut self) -> &mut T {
+        if !self.is_only() {
+            *self = RatSnapshot::new(self.counted().value.clone());
+        }
+        // SAFETY: nobody else has it.
+        unsafe { &mut self.0.as_mut().value }
+    }
+
+    fn into_value(mut self) -> T
+    where
+        T: Default,
+    {
+        std::mem::take(self.make_mut())
+    }
+}
+
+impl<T> Clone for RatSnapshot<T> {
+    #[inline(always)]
+    fn clone(&self) -> Self {
+        let count = &self.counted().count;
+        if rat_has_threads() {
+            count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        } else {
+            count.store(count.load(std::sync::atomic::Ordering::Relaxed) + 1, std::sync::atomic::Ordering::Relaxed);
+        }
+        RatSnapshot(self.0)
+    }
+}
+
+impl<T> std::ops::Deref for RatSnapshot<T> {
+    type Target = T;
+    #[inline(always)]
+    fn deref(&self) -> &T {
+        &self.counted().value
+    }
+}
+
+impl<T> Drop for RatSnapshot<T> {
+    #[inline(always)]
+    fn drop(&mut self) {
+        let count = &self.counted().count;
+        let before = if rat_has_threads() {
+            count.fetch_sub(1, std::sync::atomic::Ordering::AcqRel)
+        } else {
+            let n = count.load(std::sync::atomic::Ordering::Relaxed);
+            count.store(n - 1, std::sync::atomic::Ordering::Relaxed);
+            n
+        };
+        if before == 1 {
+            // SAFETY: this was the last one.
+            drop(unsafe { std::boxed::Box::from_raw(self.0.as_ptr()) });
+        }
+    }
+}
+
+/// A variable that several functions use. Reading it gives a snapshot, which stays the same when
+/// the variable changes.
 struct RatGlobal<T> {
     name: &'static str,
-    state: std::sync::Mutex<RatGlobalState<T>>,
+    /// Is only used while `lock` is held, or while there are no other threads: taking a lock is
+    /// slow compared to most things that programs do with a variable.
+    state: std::cell::UnsafeCell<RatGlobalState<T>>,
+    lock: std::sync::Mutex<()>,
     given_back: std::sync::Condvar,
-    /// How many threads wait for `given_back`. Only changes while `state` is locked.
+    /// How many threads wait for `given_back`. Only changes while `lock` is held.
     waiting: std::sync::atomic::AtomicUsize,
 }
 
+// SAFETY: see `state`. No reference to it is kept: values leave it as a `RatSnapshot`.
+unsafe impl<T: Send + Sync> Sync for RatGlobal<T> {}
+unsafe impl<T: Send + Sync> Send for RatGlobal<T> {}
+
 enum RatGlobalState<T> {
     Unset,
-    Set(std::sync::Arc<T>),
-    /// A thread is changing it.
-    Taken(std::thread::ThreadId),
+    Set(RatSnapshot<T>),
+    /// A thread is changing it. There is no id if it was the only thread.
+    Taken(Option<std::thread::ThreadId>),
 }
 
 struct RatGlobalMut<'a, T: Clone + Default> {
     global: &'a RatGlobal<T>,
     /// Is only None while it is dropped.
-    value: Option<std::sync::Arc<T>>,
+    value: Option<RatSnapshot<T>>,
 }
 
 impl<T: Clone + Default> RatGlobal<T> {
     const fn new(name: &'static str) -> Self {
         RatGlobal {
             name,
-            state: std::sync::Mutex::new(RatGlobalState::Unset),
+            state: std::cell::UnsafeCell::new(RatGlobalState::Unset),
+            lock: std::sync::Mutex::new(()),
             given_back: std::sync::Condvar::new(),
             waiting: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
-    /// Waits while another thread is changing the variable.
-    fn lock(&self) -> std::sync::MutexGuard<'_, RatGlobalState<T>> {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        while let RatGlobalState::Taken(id) = &*state {
-            if *id == rat_thread_id() {
-                drop(state);
-                rat_raise("RuntimeError", format!("`{}` is used while a call that changes it is running", self.name));
-            }
-            self.waiting.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            state = self.given_back.wait(state).unwrap_or_else(|e| e.into_inner());
-            self.waiting.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    /// Holds the lock, if there can be other threads.
+    #[inline(always)]
+    fn hold(&self) -> Option<std::sync::MutexGuard<'_, ()>> {
+        match rat_has_threads() {
+            true => Some(rat_lock(&self.lock)),
+            false => None,
         }
-        state
     }
 
-    fn get(&self) -> std::sync::Arc<T> {
-        let state = self.lock();
-        if let RatGlobalState::Set(v) = &*state {
-            return v.clone();
+    /// Runs `f`, which must not use the variable itself, when no other thread is changing it.
+    #[inline(always)]
+    fn with<R>(&self, f: impl FnOnce(&mut RatGlobalState<T>) -> R) -> R {
+        let mut held = self.hold();
+        // SAFETY: no other thread is here, as `held` says, and `f` doesn't come back here.
+        while let RatGlobalState::Taken(id) = unsafe { &*self.state.get() } {
+            held = self.wait(held, *id);
         }
-        drop(state);
+        f(unsafe { &mut *self.state.get() })
+    }
+
+    #[cold]
+    fn wait<'a>(
+        &'a self,
+        held: Option<std::sync::MutexGuard<'a, ()>>,
+        id: Option<std::thread::ThreadId>,
+    ) -> Option<std::sync::MutexGuard<'a, ()>> {
+        let id = id.or(RAT_FIRST_THREAD.get().copied());
+        let Some(held) = held.filter(|_| id != Some(rat_thread_id())) else {
+            rat_raise("RuntimeError", format!("`{}` is used while a call that changes it is running", self.name));
+        };
+        self.waiting.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let held = self.given_back.wait(held).unwrap_or_else(|e| e.into_inner());
+        self.waiting.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        Some(held)
+    }
+
+    #[cold]
+    fn undefined(&self) -> ! {
         rat_raise("NameError", format!("name '{}' is not defined", self.name))
     }
 
+    #[inline(always)]
+    fn get(&self) -> RatSnapshot<T> {
+        let value = self.with(|state| match state {
+            RatGlobalState::Set(v) => Some(v.clone()),
+            _ => None,
+        });
+        value.unwrap_or_else(|| self.undefined())
+    }
+
+    #[inline(always)]
     fn take(&self, is_new: bool) -> RatGlobalMut<'_, T> {
-        let mut state = self.lock();
-        let taken = RatGlobalState::Taken(rat_thread_id());
-        match std::mem::replace(&mut *state, taken) {
-            RatGlobalState::Set(v) => RatGlobalMut { global: self, value: Some(v) },
-            _ if is_new => RatGlobalMut { global: self, value: Some(Default::default()) },
-            _ => {
-                *state = RatGlobalState::Unset;
-                drop(state);
-                rat_raise("NameError", format!("name '{}' is not defined", self.name))
-            }
+        let value = self.with(|state| match state {
+            RatGlobalState::Unset if !is_new => None,
+            _ => match std::mem::replace(state, RatGlobalState::Taken(rat_has_threads().then(rat_thread_id))) {
+                RatGlobalState::Set(v) => Some(v),
+                _ => Some(RatSnapshot::new(T::default())),
+            },
+        });
+        match value {
+            Some(v) => RatGlobalMut { global: self, value: Some(v) },
+            None => self.undefined(),
         }
     }
 
@@ -3466,18 +3603,19 @@ impl<T: Clone + Default> std::ops::Deref for RatGlobalMut<'_, T> {
 
 impl<T: Clone + Default> std::ops::DerefMut for RatGlobalMut<'_, T> {
     fn deref_mut(&mut self) -> &mut T {
-        std::sync::Arc::make_mut(self.value.as_mut().unwrap())
+        self.value.as_mut().unwrap().make_mut()
     }
 }
 
 impl<T: Clone + Default> Drop for RatGlobalMut<'_, T> {
     fn drop(&mut self) {
         if let Some(v) = self.value.take() {
-            let mut state = self.global.state.lock().unwrap_or_else(|e| e.into_inner());
-            *state = RatGlobalState::Set(v);
+            let held = self.global.hold();
+            // SAFETY: no other thread is here, as `held` says.
+            unsafe { *self.global.state.get() = RatGlobalState::Set(v) };
             // Waking up threads takes time, also if there are none.
             if self.global.waiting.load(std::sync::atomic::Ordering::Relaxed) > 0 {
-                drop(state);
+                drop(held);
                 self.global.given_back.notify_all();
             }
         }
@@ -3502,16 +3640,13 @@ impl<T, G: Clone + Default> Drop for RatGiveBack<'_, T, G> {
     fn drop(&mut self) {
         // An inner function that lives on still needs the value.
         let is_last = std::sync::Arc::strong_count(&self.shared) == 1;
-        let mut state = self.shared.lock();
-        let value = match is_last {
-            true => std::mem::replace(&mut *state, RatGlobalState::Unset),
-            false => match &*state {
-                RatGlobalState::Set(v) => RatGlobalState::Set(v.clone()),
-                _ => RatGlobalState::Unset,
-            },
-        };
+        let value = self.shared.with(|state| match (is_last, &*state) {
+            (true, _) => std::mem::replace(state, RatGlobalState::Unset),
+            (false, RatGlobalState::Set(v)) => RatGlobalState::Set(v.clone()),
+            (false, _) => RatGlobalState::Unset,
+        });
         if let RatGlobalState::Set(v) = value {
-            *self.param = (self.back)(std::sync::Arc::unwrap_or_clone(v));
+            *self.param = (self.back)(v.into_value());
         }
     }
 }
