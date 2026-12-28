@@ -117,7 +117,10 @@ fn check_project(
     main_path: &str,
     run_main: bool,
 ) -> Result<CheckedProject, CompileError> {
-    let (mut program, map) = modules::load_project(main_src, main_path)?;
+    // Tests import their file, so its `if __name__ == "__main__":` doesn't run.
+    let stem = Path::new(main_path).file_stem().map(|s| s.to_string_lossy());
+    let name = stem.filter(|_| !run_main).unwrap_or("__main__".into());
+    let (mut program, map) = modules::load_project_as(main_src, main_path, &name)?;
     if let Err(diags) = constants::check_modules(&program) {
         return Err((diags, map));
     }

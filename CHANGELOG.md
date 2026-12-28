@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `rat test` runs the top level of a test file before its tests, as Python does. Before, only variables with a constant value could be used.
+
 ## 1.0.4
 
 - Variables that functions share, such as those at the top level or of the function around an inner one, are up to about three times as fast while a program has one thread.

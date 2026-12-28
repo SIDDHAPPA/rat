@@ -14,6 +14,15 @@ pub fn load_project(
     main_src: &str,
     main_path: &str,
 ) -> Result<(Program, SourceMap), (Vec<Diagnostic>, SourceMap)> {
+    load_project_as(main_src, main_path, "__main__")
+}
+
+/// Loads the program, whose main file has the given `__name__`.
+pub fn load_project_as(
+    main_src: &str,
+    main_path: &str,
+    main_name: &str,
+) -> Result<(Program, SourceMap), (Vec<Diagnostic>, SourceMap)> {
     let mut map = SourceMap::default();
     let main_src = &*plain_lines(main_src);
     let main_file = map.add(main_path, main_src);
@@ -137,7 +146,7 @@ pub fn load_project(
     merged_items.extend(kept_main_items);
 
     let mut program = Program { items: merged_items, next_id };
-    pick_variants(&mut program);
+    pick_variants(&mut program, main_name);
     drop_unused(&mut program, &map);
     match members::resolve(&mut program) {
         Ok(()) => Ok((program, map)),
@@ -466,7 +475,7 @@ fn pick_variant(name: &str, args: &mut Vec<CallArg>, fresh: &mut dyn FnMut() -> 
     }
 }
 
-fn pick_variants(program: &mut Program) {
+fn pick_variants(program: &mut Program, main_name: &str) {
     fn in_expr(e: &mut Expr, known: &Known, fresh: &mut dyn FnMut() -> NodeId) {
         e.children_mut().into_iter().for_each(|c| in_expr(c, known, fresh));
         crate::library_calls::rewrite(e, known, fresh);
@@ -514,7 +523,7 @@ fn pick_variants(program: &mut Program) {
         f.params.iter_mut().filter_map(|p| p.default.as_mut()).for_each(|d| in_expr(d, known, fresh));
         in_block(&mut f.body, known, fresh);
     }
-    let known = Known::new(program);
+    let known = Known::new(program, main_name);
     let mut next_id = program.next_id;
     let mut fresh = || {
         next_id += 1;

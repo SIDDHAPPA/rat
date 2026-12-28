@@ -11,7 +11,7 @@ use crate::check::{holds_by_value, order_methods};
 use crate::constants::constant_of_fn;
 use crate::check::{CallKind, FuncSig, ParamMode, Typed, GLOBALS_ID, TOPLEVEL_ID};
 use crate::nest::is_shared;
-use crate::scope::{is_global, original_names};
+use crate::scope::original_names;
 use crate::diagnostics::SourceMap;
 use crate::types::{escape_rust_ident, escape_rust_type_name, unmangle_display, Type};
 use std::collections::{HashMap, HashSet};
@@ -77,6 +77,8 @@ pub struct Codegen<'a> {
     pub during: Writes,
     /// Working out a constant doesn't change which line the program is at.
     pub in_constant: bool,
+    /// Is this for `rat test`, where the file isn't the main program?
+    is_test: bool,
     /// Classes that enums hold in a `Box`, because objects of them contain that enum again.
     pub boxed_classes: HashSet<String>,
     pub raising: Raising,
@@ -209,6 +211,7 @@ pub fn generate_with_mode(
         set_by_functions: crate::check::changes::set_by_functions(program),
         during: Writes::default(),
         in_constant: false,
+        is_test: matches!(mode, CodegenMode::TestHarness(_)),
         boxed_classes: find_boxed_classes(typed),
         raising: find_raising(program, typed),
         returns_err: false,
@@ -363,9 +366,6 @@ pub fn generate_with_mode(
             _ => None,
         })
         .collect();
-    // Tests don't run the script, but functions need the variables with a plain first value.
-    let is_test = matches!(mode, CodegenMode::TestHarness(_));
-    let top_stmts = if is_test { initial_values(program, top_stmts) } else { top_stmts };
     let has_top_stmts = !top_stmts.is_empty();
     if has_top_stmts {
         cg.line("fn __rat_toplevel() {");
@@ -394,7 +394,9 @@ pub fn generate_with_mode(
     match mode {
         CodegenMode::TestHarness(tests) => {
             if has_top_stmts {
-                cg.line("__rat_toplevel();");
+                cg.line("if let Err(__rat_p) = std::panic::catch_unwind(|| __rat_toplevel()) {");
+                cg.line("    rat_report_uncaught(__rat_p);");
+                cg.line("}");
             }
             cg.line("let __rat_tests: Vec<(&'static str, fn())> = vec![");
             cg.indent += 1;
@@ -452,18 +454,6 @@ pub fn generate_with_mode(
     cg.line("}");
 
     cg.out
-}
-
-/// The statements that give variables which functions use a constant as their first value.
-fn initial_values<'p>(program: &Program, stmts: Vec<&'p Stmt>) -> Vec<&'p Stmt> {
-    let initial = crate::constants::find(program).initial;
-    let is_initial = |s: &&Stmt| match &s.kind {
-        StmtKind::Assign { target, .. } => {
-            matches!(&target.kind, ExprKind::Name(n) if is_global(n) && initial.contains(n))
-        }
-        _ => false,
-    };
-    stmts.into_iter().filter(is_initial).collect()
 }
 
 impl<'a> Codegen<'a> {

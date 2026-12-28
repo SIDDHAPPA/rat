@@ -286,3 +286,38 @@ fn collected_output_is_complete() {
     stdin.write_all(b"x\n").unwrap();
     assert!(child.wait().unwrap().success());
 }
+
+/// `rat test` runs the top level of the file first, but not what is only for the main program.
+#[test]
+fn top_level_code_runs_before_the_tests() {
+    let dir = TempDir::new("test_top_level");
+    let file = dir.write(
+        "test_top.rat",
+        r#"from datetime import date
+
+TODAY = date(2026, 12, 28)
+total = 0
+for i in range(5):
+    total += i
+
+
+def test_values():
+    assert TODAY.year == 2026 and total == 10
+
+
+if __name__ == "__main__":
+    print("main program")
+if __name__ == "__main__" and total == 10:
+    print("main program")
+print("name", __name__)
+"#,
+    );
+    let (ok, out, err) = rat(&["test", file.to_str().unwrap()]);
+    assert!(ok, "{}{}", out, err);
+    assert!(out.contains("name test_top\n") && out.contains("1 passed; 0 failed"), "{}", out);
+    assert!(!out.contains("main program"), "{}", out);
+
+    let file = dir.write("test_wrong.rat", "X = int(\"a\")\n\n\ndef test_x():\n    assert X == 1\n");
+    let (ok, out, err) = rat(&["test", file.to_str().unwrap()]);
+    assert!(!ok && err.contains("ValueError") && err.contains("test_wrong.rat:1"), "{}{}", out, err);
+}

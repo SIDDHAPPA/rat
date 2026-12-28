@@ -16,11 +16,13 @@ pub struct Known {
     /// The number of groups of each `NAME = re.compile("...")`.
     patterns: HashMap<String, usize>,
     has_asyncio: bool,
+    /// The `__name__` of the main file.
+    main_name: String,
 }
 
 impl Known {
-    pub fn new(program: &Program) -> Self {
-        let mut known = Self::default();
+    pub fn new(program: &Program, main_name: &str) -> Self {
+        let mut known = Self { main_name: main_name.to_string(), ..Self::default() };
         let mut times: HashMap<String, usize> = HashMap::new();
         for item in &program.items {
             match item {
@@ -127,7 +129,7 @@ pub fn rewrite(e: &mut Expr, known: &Known, fresh: &mut dyn FnMut() -> NodeId) {
     if let ExprKind::Name(n) = &e.kind {
         if let Some(module) = n.strip_suffix("__name__") {
             let module = module.strip_suffix("__").unwrap_or("__main__").replace("__", ".");
-            let module = if n == "__name__" { "__main__".to_string() } else { module };
+            let module = if n == "__name__" { known.main_name.clone() } else { module };
             e.kind = ExprKind::Str(module);
             return;
         }

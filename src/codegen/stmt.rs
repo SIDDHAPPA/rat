@@ -452,7 +452,9 @@ impl<'a> Codegen<'a> {
                     && else_body.is_none()
                     && is_name_main_guard(&branches[0].0)
                 {
-                    self.emit_block(&branches[0].1, ctx);
+                    if !self.is_test {
+                        self.emit_block(&branches[0].1, ctx);
+                    }
                     return;
                 }
                 for (i, (cond, body)) in branches.iter().enumerate() {
