@@ -1,0 +1,86 @@
+# Graph work as in a knowledge graph: distances, groups and PageRank. The same file runs in Python.
+# Usage: rat run graph.rat NODES
+import sys
+import time
+from collections import deque
+
+
+def make_graph(nodes: int, degree: int) -> list[list[int]]:
+    graph: list[list[int]] = [[] for _ in range(nodes)]
+    seed = 12345
+    for a in range(nodes):
+        for _ in range(degree):
+            seed = (seed * 1103515245 + 12345) % 2147483648
+            # Links stay inside groups of 1000 nodes, except for a few.
+            if seed % 100 < 98:
+                b = a // 1000 * 1000 + seed // 128 % 1000
+            else:
+                b = seed // 128 % nodes
+            if b < nodes:
+                graph[a].append(b)
+    return graph
+
+
+def distances(graph: list[list[int]], start: int) -> list[int]:
+    dist = [-1] * len(graph)
+    dist[start] = 0
+    queue = deque([start])
+    while queue:
+        a = queue.popleft()
+        for b in graph[a]:
+            if dist[b] < 0:
+                dist[b] = dist[a] + 1
+                queue.append(b)
+    return dist
+
+
+def groups(graph: list[list[int]]) -> int:
+    parent = list(range(len(graph)))
+
+    def root(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    count = len(graph)
+    for a in range(len(graph)):
+        for b in graph[a]:
+            ra, rb = root(a), root(b)
+            if ra != rb:
+                parent[ra] = rb
+                count -= 1
+    return count
+
+
+def page_rank(graph: list[list[int]], rounds: int) -> list[float]:
+    n = len(graph)
+    rank = [1.0 / n] * n
+    for _ in range(rounds):
+        new = [0.15 / n] * n
+        for a in range(n):
+            if graph[a]:
+                share = 0.85 * rank[a] / len(graph[a])
+                for b in graph[a]:
+                    new[b] += share
+        rank = new
+    return rank
+
+
+def main() -> None:
+    nodes = int(sys.argv[1])
+    begin = time.perf_counter()
+    graph = make_graph(nodes, 5)
+    print("links", sum(len(links) for links in graph))
+    for start in [0, nodes // 2, nodes - 1]:
+        dist = distances(graph, start)
+        print("from", start, "reached", sum(1 for d in dist if d >= 0), "farthest", max(dist), "sum", sum(dist))
+    print("groups", groups(graph))
+    rank = page_rank(graph, 10)
+    best = sorted(range(nodes), key=lambda i: (-rank[i], i))[:5]
+    print("top", [(i, round(rank[i] * nodes, 6)) for i in best])
+    print(time.perf_counter() - begin, file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()

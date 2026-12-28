@@ -1,0 +1,176 @@
+# The document engine: reads documents, checks and cleans them, drops copies, and cuts the rest into
+# chunks for embeddings. Usage: rat run engine.rat INPUT CHUNKS_OUT SUMMARY_OUT THREADS
+import json
+import sys
+import time
+from collections import deque
+
+LANGS = ["en", "de", "fr", "es"]
+BATCH = 2000
+CHUNK_WORDS = 40
+STEP = 32
+STOP = " .,;:!?"
+
+
+@dataclass
+
+
+class Doc:
+    """What the engine found out about one line of the input."""
+    problem: str
+    key: int
+    lang: str
+    words: int
+    tokens: int
+    keywords: list[str]
+    chunks: list[str]
+
+
+@dataclass
+
+
+class Batch:
+    docs: list[Doc]
+    times: list[int]
+
+
+def rejected(problem: str) -> Doc:
+    return Doc(problem, 0, "", 0, 0, [], [])
+
+
+def token_count(words: list[str]) -> int:
+    return sum((len(w) + 3) // 4 for w in words)
+
+
+def top_words(words: list[str]) -> list[str]:
+    counts: dict[str, int] = {}
+    for w in words:
+        w = w.strip(STOP)
+        if len(w) > 4:
+            counts[w] = counts.get(w, 0) + 1
+    ranked = sorted(counts.items(), key=lambda pair: (-pair[1], pair[0]))
+    return [w for w, _ in ranked[:3]]
+
+
+def process(line: str) -> Doc:
+    try:
+        doc: dict[str, int | float | str | list[str]] = json.loads(line)
+    except json.JSONDecodeError:
+        return rejected("bad json")
+    number, title, lang, text = doc.get("id"), doc.get("title"), doc.get("lang"), doc.get("text")
+    if not isinstance(number, int) or number < 1:
+        return rejected("bad id")
+    if not isinstance(title, str) or title.strip() == "":
+        return rejected("no title")
+    if not isinstance(lang, str) or lang not in LANGS:
+        return rejected("unknown language")
+    if not isinstance(text, str) or len(text) < 20:
+        return rejected("too short")
+    words = text.split()
+    lower = " ".join(words).lower()
+    chunks: list[str] = []
+    start = 0
+    while start == 0 or start + CHUNK_WORDS - STEP < len(words):
+        part = words[start:start + CHUNK_WORDS]
+        chunk: dict[str, int | str] = {
+            "doc": number,
+            "chunk": len(chunks),
+            "lang": lang,
+            "tokens": token_count(part),
+            "text": " ".join(part),
+        }
+        chunks.append(json.dumps(chunk))
+        start += STEP
+    return Doc("", hash(lower), lang, len(words), token_count(words), top_words(lower.split()), chunks)
+
+
+def process_batch(lines: list[str]) -> Batch:
+    docs: list[Doc] = []
+    times: list[int] = []
+    for line in lines:
+        start = time.perf_counter_ns()
+        docs.append(process(line))
+        times.append(time.perf_counter_ns() - start)
+    return Batch(docs, times)
+
+
+class Totals:
+    def __init__(self) -> None:
+        self.read = 0
+        self.kept = 0
+        self.copies = 0
+        self.words = 0
+        self.tokens = 0
+        self.chunks = 0
+        self.problems: dict[str, int] = {}
+        self.langs: dict[str, int] = {}
+        self.keywords: dict[str, int] = {}
+        self.seen: dict[int, bool] = {}
+        self.times: list[int] = []
+
+    def add(self, batch: Batch, out: File) -> None:
+        self.times.extend(batch.times)
+        for doc in batch.docs:
+            self.read += 1
+            if doc.problem:
+                self.problems[doc.problem] = self.problems.get(doc.problem, 0) + 1
+                continue
+            if doc.key in self.seen:
+                self.copies += 1
+                continue
+            self.seen[doc.key] = True
+            self.kept += 1
+            self.words += doc.words
+            self.tokens += doc.tokens
+            self.chunks += len(doc.chunks)
+            self.langs[doc.lang] = self.langs.get(doc.lang, 0) + 1
+            for w in doc.keywords:
+                self.keywords[w] = self.keywords.get(w, 0) + 1
+            for chunk in doc.chunks:
+                out.write(chunk)
+                out.write("\n")
+
+    def summary(self) -> str:
+        top = sorted(self.keywords.items(), key=lambda pair: (-pair[1], pair[0]))[:10]
+        parts: dict[str, int | dict[str, int]] = {
+            "read": self.read,
+            "kept": self.kept,
+            "copies": self.copies,
+            "words": self.words,
+            "tokens": self.tokens,
+            "chunks": self.chunks,
+            "problems": self.problems,
+            "languages": self.langs,
+            "keywords": dict(top),
+        }
+        return json.dumps(parts, indent=2, sort_keys=True)
+
+
+def main() -> None:
+    if len(sys.argv) != 5:
+        sys.exit("usage: engine INPUT CHUNKS_OUT SUMMARY_OUT THREADS")
+    threads = int(sys.argv[4])
+    begin = time.perf_counter()
+    totals = Totals()
+    with open(sys.argv[1]) as source, open(sys.argv[2], "w") as out:
+        running: deque[Task[Batch]] = deque()
+        lines: list[str] = []
+        for line in source:
+            lines.append(line)
+            if len(lines) == BATCH:
+                if threads == 1:
+                    totals.add(process_batch(lines), out)
+                else:
+                    running.append(spawn(process_batch, lines))
+                    if len(running) > threads:
+                        totals.add(running.popleft().join(), out)
+                lines = []
+        while running:
+            totals.add(running.popleft().join(), out)
+        totals.add(process_batch(lines), out)
+    with open(sys.argv[3], "w") as f:
+        f.write(totals.summary() + "\n")
+    took = time.perf_counter() - begin
+    times = sorted(totals.times)
+    p50, p95, p99 = [times[len(times) * p // 100] / 1000 for p in [50, 95, 99]]
+    print(json.dumps({"seconds": took, "p50_us": p50, "p95_us": p95, "p99_us": p99}))
