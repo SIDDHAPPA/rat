@@ -2,7 +2,7 @@
 
 The module [`requests`](../library/requests.md) asks other servers for data. If you know the Python package of that name, you know this one.
 
-> **Note:** this needs a version of Rat newer than 1.0.5. The first program that uses `requests` needs the internet when it is built, and takes a little longer.
+> **Note:** this needs Rat 1.0.6 or newer. The first program that uses `requests` needs the internet when it is built, and takes a little longer.
 
 ## Get a value
 
@@ -60,7 +60,7 @@ def save(url: str, path: str) -> None:
         f.write(r.content)
 ```
 
-To send a file, use `files=`: see [Uploads](../library/requests.md#uploads). Both need a version of Rat newer than 1.0.5.
+To send a file, use `files=`: see [Uploads](../library/requests.md#uploads). Both need Rat 1.0.6 or newer.
 
 ## Handle problems
 

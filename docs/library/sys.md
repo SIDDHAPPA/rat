@@ -50,7 +50,7 @@ written
 
 ### `stdout.buffer`
 
-Writes [`bytes`](bytes.md) as they are: `sys.stdout.buffer.write(data)`. It needs a version of Rat newer than 1.0.5.
+Writes [`bytes`](bytes.md) as they are: `sys.stdout.buffer.write(data)`. It needs Rat 1.0.6 or newer.
 
 ## Others
 

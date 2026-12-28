@@ -2,7 +2,7 @@
 
 Checksums with a secret key. Only somebody who knows the key can make the right one, so they show who sent a message. Many services sign their messages this way.
 
-> **Note:** this needs a version of Rat newer than 1.0.5. `rat --version` shows yours.
+> **Note:** this needs Rat 1.0.6 or newer. `rat --version` shows yours.
 
 ### `new(key: bytes, msg: bytes = None, digestmod: str) -> HMAC`
 

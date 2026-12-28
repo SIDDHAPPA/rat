@@ -2,7 +2,7 @@
 
 Reads the arguments of a command-line program, checks them, and writes the `--help` page. For more programs, see [Write a command-line program](../guides/command-line.md).
 
-> **Note:** this needs a version of Rat newer than 1.0.5. `rat --version` shows yours.
+> **Note:** this needs Rat 1.0.6 or newer. `rat --version` shows yours.
 
 ```python
 # file: greet.rat

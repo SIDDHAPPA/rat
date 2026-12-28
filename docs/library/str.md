@@ -325,7 +325,7 @@ ab... ...ab **ab** -007
 
 ### `encode(encoding: str = "utf-8", errors: str = "strict") -> bytes`
 
-Gives the text as [`bytes`](bytes.md), for a file, a checksum or a network. It needs a version of Rat newer than 1.0.5.
+Gives the text as [`bytes`](bytes.md), for a file, a checksum or a network. It needs Rat 1.0.6 or newer.
 
 ```python
 print("né".encode(), len("né"), len("né".encode()))

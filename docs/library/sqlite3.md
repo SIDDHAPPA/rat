@@ -2,7 +2,7 @@
 
 A database in one file, without a server. It finds, sorts and changes a few rows of many quickly, where a JSON file has to be read and written completely. For complete programs, see [Store data in a database](../guides/database.md).
 
-> **Note:** this needs a version of Rat newer than 1.0.5. `rat --version` shows yours.
+> **Note:** this needs Rat 1.0.6 or newer. `rat --version` shows yours.
 
 ```python
 import sqlite3

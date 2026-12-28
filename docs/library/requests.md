@@ -2,7 +2,7 @@
 
 Gets data from other servers, and sends data to them. It works like the Python package `requests`, but it comes with Rat. For complete programs, see [Get data from the internet](../guides/internet.md).
 
-> **Note:** this needs a version of Rat newer than 1.0.5. `rat --version` shows yours.
+> **Note:** this needs Rat 1.0.6 or newer. `rat --version` shows yours.
 
 ```python
 import requests

@@ -4,7 +4,7 @@
 
 [`argparse`](../library/argparse.md) reads the arguments, checks them, and writes a help page.
 
-> **Note:** this needs a version of Rat newer than 1.0.5. `rat --version` shows yours. With an older one, use [`sys.argv`](#without-argparse).
+> **Note:** this needs Rat 1.0.6 or newer. `rat --version` shows yours. With an older one, use [`sys.argv`](#without-argparse).
 
 ```python
 # file: repeat.rat
@@ -42,7 +42,7 @@ def branch() -> str | None:
 print(branch() or "not a git folder")
 ```
 
-This needs a version of Rat newer than 1.0.5, too.
+This needs Rat 1.0.6 or newer, too.
 
 ## Without argparse
 

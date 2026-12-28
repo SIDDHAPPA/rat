@@ -2,7 +2,7 @@
 
 A JSON file is written completely after each change, and can only be read as a whole. With a lot of data, or if several programs use it, take a database. [`sqlite3`](../library/sqlite3.md) keeps one in a single file.
 
-> **Note:** this needs a version of Rat newer than 1.0.5. `rat --version` shows yours.
+> **Note:** this needs Rat 1.0.6 or newer. `rat --version` shows yours.
 
 ## A small store
 

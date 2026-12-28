@@ -2,7 +2,7 @@
 
 Checksums: a short value that changes completely if the data changes a little. Use it to see if a file was changed or damaged.
 
-> **Note:** this needs a version of Rat newer than 1.0.5. `rat --version` shows yours.
+> **Note:** this needs Rat 1.0.6 or newer. `rat --version` shows yours.
 
 ```python
 import hashlib

@@ -80,7 +80,7 @@ Closes the file. With `with`, you don't need it.
 
 ## Files that aren't text
 
-> **Note:** this needs a version of Rat newer than 1.0.5. `rat --version` shows yours.
+> **Note:** this needs Rat 1.0.6 or newer. `rat --version` shows yours.
 
 With `"rb"`, `"wb"` or `"ab"`, `open` gives a file of [`bytes`](bytes.md), for pictures and other data. `read`, `readline`, `readlines`, `write` and loops work the same, with `bytes`. `"r+b"` reads and writes. `mode` has to be written as a text, as it decides the type.
 

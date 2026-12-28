@@ -69,7 +69,7 @@ def handle(request: Request) -> Response:
 serve(handle)
 ```
 
-The visitor chooses `filename`, so never use it as a path: it could be `../important.txt`. These methods and `data` need a version of Rat newer than 1.0.5.
+The visitor chooses `filename`, so never use it as a path: it could be `../important.txt`. These methods and `data` need Rat 1.0.6 or newer.
 
 A request can be made by hand to test a handler: `Request(method, path, query, headers, body)`.
 

@@ -43,7 +43,7 @@ The number of this process.
 
 ### `urandom(size: int) -> bytes`
 
-Gives so many random [`bytes`](bytes.md) that nobody can guess, for keys and passwords. It needs a version of Rat newer than 1.0.5.
+Gives so many random [`bytes`](bytes.md) that nobody can guess, for keys and passwords. It needs Rat 1.0.6 or newer.
 
 ### `cpu_count() -> int`
 

@@ -123,7 +123,7 @@ Writes a text, and replaces what was there.
 
 ### `Path.write_bytes(data: bytes) -> int`
 
-The same for data that isn't text, as [`bytes`](bytes.md). They need a version of Rat newer than 1.0.5.
+The same for data that isn't text, as [`bytes`](bytes.md). They need Rat 1.0.6 or newer.
 
 ### `Path.open(mode: str = "r") -> File`
 

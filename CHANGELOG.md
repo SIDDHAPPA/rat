@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.6
 
 - The new module [`requests`](https://ratlang.github.io/library/requests.html) gets data from the internet, also over HTTPS. It works like the Python package: `requests.get(url, params={"page": 2}, timeout=10).json()`. There is a [guide](https://ratlang.github.io/guides/internet.html).
 - The new type [`bytes`](https://ratlang.github.io/library/bytes.html) holds data that isn't text. Files can be opened with `"rb"` and `"wb"`.
@@ -11,6 +11,8 @@
 - The new module [`subprocess`](https://ratlang.github.io/library/subprocess.html) runs other programs.
 - `person.name or "nobody"` works if `name` is a property that can be None.
 - A loop can give its variable a value of fewer types than the variable has, such as an `int` for `int | str`.
+
+To install or update Rat, see the [install steps](https://ratlang.github.io/01-getting-started.html).
 
 ## 1.0.5
 

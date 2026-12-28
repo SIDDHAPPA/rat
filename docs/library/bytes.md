@@ -2,7 +2,7 @@
 
 `bytes` hold raw data, such as a picture, a checksum or what a network sends. They are a row of numbers from 0 to 255, and can't be changed. For text, use [`str`](str.md).
 
-> **Note:** this needs a version of Rat newer than 1.0.5. `rat --version` shows yours.
+> **Note:** this needs Rat 1.0.6 or newer. `rat --version` shows yours.
 
 ```python
 data = b"GET /\x00\xff"

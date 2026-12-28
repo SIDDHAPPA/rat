@@ -2,7 +2,7 @@
 
 Writes [`bytes`](bytes.md) with 64 letters, digits and signs, so that they fit into text such as JSON, an address or an e-mail. This doesn't hide anything: everybody can read it back.
 
-> **Note:** this needs a version of Rat newer than 1.0.5. `rat --version` shows yours.
+> **Note:** this needs Rat 1.0.6 or newer. `rat --version` shows yours.
 
 ```python
 import base64
