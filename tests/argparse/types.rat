@@ -25,7 +25,7 @@ parser.add_argument("--both", nargs="?", const=True, default=False)
 parser.add_argument("--tup", type=int, nargs=2, default=[1, 2])
 parser.add_argument("-V", action="version", version="m 1")
 args = parser.parse_args()
-print(args.jobs + args.cores, args.dir.name, args.dir2, args.cwd == os.getcwd(), args.env, args.env2 + 1)
+print(args.jobs + args.cores, args.dir.name, args.dir2.name, args.cwd == os.getcwd(), args.env, args.env2 + 1)
 print(args.mix, args.flag, args.none, args.lst, args.both, args.tup[0])
 if args.none is None:
     args.none = 9

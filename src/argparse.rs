@@ -1093,8 +1093,8 @@ impl Writer {
         let mut add = |text: String, span: Span| lines.push((text, span));
         add(format!("class {}:", NAMESPACE), span);
         add("    def __init__(self, run: int):".to_string(), span);
-        for n in 0..self.convert_types.len() {
-            match self.convert_types[n].as_ref().map(|t| t.join(" | ")) {
+        for (n, types) in self.convert_types.iter().enumerate() {
+            match types.as_ref().map(|t| t.join(" | ")) {
                 Some(t) => add(format!("        made_{}: list[{}] = []", n, t), span),
                 None => add(format!("        made_{} = []", n), span),
             }
