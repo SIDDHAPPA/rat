@@ -1029,7 +1029,9 @@ impl<'a> Checker<'a> {
                                     format!("`{}` has no field `{}`", cn, name),
                                     expr.span,
                                 );
-                                if let Some(s) = find_similar(name, cands) {
+                                if let Some(help) = crate::modules::requests_help(name).filter(|_| cn == super::calls::RESPONSE) {
+                                    d = d.with_help(help);
+                                } else if let Some(s) = find_similar(name, cands) {
                                     d = d.with_help(format!("did you mean `{}`?", s));
                                 }
                                 self.diags.push(d);

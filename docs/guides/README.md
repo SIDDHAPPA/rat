@@ -17,6 +17,7 @@ New to the language? The [tutorial](../01-getting-started.md) explains it from t
 | choose the right collection, or build a tree | [Choose a data structure](data-structures.md) |
 | check that my code works | [Test your code](testing.md) |
 | make a program faster | [Make it fast](speed.md) |
+| get data from the internet | [Get data from the internet](internet.md) |
 | show a page in the browser | [Build a web page](web.md) |
 | use all processor cores | [Run work in parallel](parallel.md) |
 

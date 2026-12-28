@@ -211,6 +211,11 @@ pub fn compile_project_to_binary(
                 }
             }
         }
+        if proj.rust_src.lines().any(|l| l == HTTP_CRATE) {
+            all_path_deps = false;
+            let path = plain_path(&fs::canonicalize(http_source()?).map_err(|e| e.to_string())?);
+            cargo_toml.push_str(&format!("rat_http = {{ path = {:?} }}\n", path));
+        }
         cargo_toml.push_str("\n[profile.release]\noverflow-checks = true\n");
 
         let manifest_path = cache_dir.join("Cargo.toml");
@@ -325,7 +330,7 @@ pub fn compile_rust_to_binary(rust_src: &str, out_path: Option<&Path>) -> Result
     // and move the finished program into place.
     let work_dir = new_work_dir(&cache_dir)
         .map_err(|e| format!("failed to create cache directory: {}", e))?;
-    let built = compile_in(&work_dir, rust_src, bin_name, &rs_path);
+    let built = http_library(rust_src).and_then(|lib| compile_in(&work_dir, rust_src, bin_name, &rs_path, lib.as_deref()));
     // Kept to look at when something goes wrong.
     let _ = fs::rename(work_dir.join("main.rs"), &rs_path);
     let result = built.and_then(|bin| match out_path {
@@ -374,17 +379,86 @@ fn install(bin: &Path, to: &Path) -> std::io::Result<()> {
     done
 }
 
+/// The line in a program that uses the module `requests`.
+const HTTP_CRATE: &str = "extern crate rat_http;";
+
+/// Writes the library of the module `requests` into the cache, and gives its folder.
+fn http_source() -> Result<PathBuf, String> {
+    let files = [
+        ("Cargo.toml", include_str!("http/manifest.toml")),
+        ("Cargo.lock", include_str!("http/lock.toml")),
+        ("lib.rs", include_str!("http/lib.rs")),
+    ];
+    let mut hasher = DefaultHasher::new();
+    files.hash(&mut hasher);
+    let dir = cache::entry("crates", &format!("{:016x}", hasher.finish()))?;
+    for (name, content) in files {
+        write_if_changed(&dir.join(name), content)
+            .map_err(|e| format!("failed to write `{}`: {}", dir.join(name).display(), e))?;
+    }
+    Ok(dir)
+}
+
+/// Builds that library if the program uses it, and gives the folder with the result. Cargo does
+/// nothing if it is already there, and builds it again for another Rust version.
+fn http_library(rust_src: &str) -> Result<Option<PathBuf>, String> {
+    if !rust_src.lines().any(|l| l == HTTP_CRATE) {
+        return Ok(None);
+    }
+    let dir = http_source()?;
+    let target = dir.join("target");
+    if !target.join("release").join("librat_http.rlib").exists() {
+        eprintln!("Preparing the module `requests`. This happens once, and needs the internet.");
+    }
+    let mut cmd = Command::new("cargo");
+    cmd.args(["build", "--release", "--quiet", "--locked", "--manifest-path"])
+        .arg(dir.join("Cargo.toml"))
+        .arg("--target-dir")
+        .arg(&target)
+        .env_remove("CARGO_BUILD_TARGET");
+    if cfg!(windows) {
+        cmd.env("RUSTFLAGS", WINDOWS_FLAGS.join(" "));
+    }
+    let output = match cmd.output() {
+        Ok(o) => o,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err("the module `requests` needs Cargo. Install it from https://rustup.rs".to_string());
+        }
+        Err(e) => return Err(format!("failed to invoke cargo: {}", e)),
+    };
+    if output.status.success() {
+        return Ok(Some(target.join("release")));
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let is_offline = ["failed to download", "failed to get", "no matching package"];
+    Err(if is_offline.iter().any(|t| stderr.contains(t)) {
+        let cause = stderr.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("");
+        format!("the module `requests` has to be downloaded once, and that failed. Is this computer online?\n  = Cargo says: {}", cause)
+    } else {
+        format!("can't build the module `requests`:\n{}", stderr)
+    })
+}
+
 /// Windows programs contain the C library, so that they also run where it isn't installed.
 const WINDOWS_FLAGS: &[&str] = if cfg!(windows) { &["-C", "target-feature=+crt-static"] } else { &[] };
 
 /// Compiles `rust_src` in the folder `dir`. Errors name `kept`, where the Rust file ends up.
-fn compile_in(dir: &Path, rust_src: &str, bin_name: &str, kept: &Path) -> Result<PathBuf, String> {
+/// `http` is where the library of `requests` is, if the program uses it.
+fn compile_in(dir: &Path, rust_src: &str, bin_name: &str, kept: &Path, http: Option<&Path>) -> Result<PathBuf, String> {
     let rs_path = dir.join("main.rs");
     let bin_path = dir.join(bin_name);
     fs::write(&rs_path, rust_src)
         .map_err(|e| format!("failed to write generated Rust file: {}", e))?;
 
-    let status = Command::new("rustc")
+    let mut cmd = Command::new("rustc");
+    if let Some(lib) = http {
+        let mut from = std::ffi::OsString::from("dependency=");
+        from.push(lib.join("deps"));
+        let mut library = std::ffi::OsString::from("rat_http=");
+        library.push(lib.join("librat_http.rlib"));
+        cmd.arg("-L").arg(from).arg("--extern").arg(library);
+    }
+    let status = cmd
         .args([
             "--edition",
             "2021",

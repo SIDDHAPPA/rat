@@ -1,0 +1,216 @@
+from json import JSONDecodeError
+
+extern def send(method: str, url: str, params: str, data: str, json: str, headers: dict[str, str], cookies: dict[str, str], login: str, waits: tuple[float, float], follow: bool) -> tuple[str, int, str, str, list[tuple[str, str]], str] = "rat_requests_send"
+extern def decode(raw: str, encoding: str) -> str = "rat_requests_decode"
+
+
+class RequestException(OSError):
+    pass
+
+
+class ConnectionError(RequestException):
+    pass
+
+
+class SSLError(ConnectionError):
+    pass
+
+
+class Timeout(RequestException):
+    pass
+
+
+class ConnectTimeout(Timeout):
+    pass
+
+
+class ReadTimeout(Timeout):
+    pass
+
+
+class ChunkedEncodingError(RequestException):
+    pass
+
+
+class TooManyRedirects(RequestException):
+    pass
+
+
+class MissingSchema(RequestException):
+    pass
+
+
+class InvalidSchema(RequestException):
+    pass
+
+
+class InvalidURL(RequestException):
+    pass
+
+
+class InvalidHeader(RequestException):
+    pass
+
+
+class Headers:
+    def __init__(self, pairs: list[tuple[str, str]]) -> None:
+        self.values_by_name: dict[str, str] = {}
+        for name, value in pairs:
+            name = name.lower()
+            if name in self.values_by_name:
+                self.values_by_name[name] += ", " + value
+            else:
+                self.values_by_name[name] = value
+
+    def __getitem__(self, name: str) -> str:
+        if name.lower() not in self.values_by_name:
+            raise KeyError(name.lower())
+        return self.values_by_name[name.lower()]
+
+    def __contains__(self, name: str) -> bool:
+        return name.lower() in self.values_by_name
+
+    def __len__(self) -> int:
+        return len(self.values_by_name)
+
+    def __repr__(self) -> str:
+        return repr(self.values_by_name)
+
+    def get(self, name: str) -> str | None:
+        return self.values_by_name.get(name.lower())
+
+    # What `get(name, default)` calls.
+    def get_or(self, name: str, default: str) -> str:
+        return self.values_by_name.get(name.lower(), default)
+
+    def keys(self) -> list[str]:
+        return list(self.values_by_name.keys())
+
+    def values(self) -> list[str]:
+        return list(self.values_by_name.values())
+
+    def items(self) -> list[tuple[str, str]]:
+        return list(self.values_by_name.items())
+
+
+def encoding_of(content_type: str) -> str | None:
+    kind, *options = content_type.split(";")
+    for option in options:
+        name, _, value = option.partition("=")
+        if name.strip().lower() == "charset":
+            return value.strip(" '\"")
+    if "text" in kind:
+        return "ISO-8859-1"
+    if "application/json" in kind:
+        return "utf-8"
+    return None
+
+
+class Response:
+    def __init__(self, status_code: int, reason: str, url: str, headers: Headers, raw_text: str) -> None:
+        self.status_code = status_code
+        self.reason = reason
+        self.url = url
+        self.headers = headers
+        self.raw_text = raw_text
+        self.encoding: str | None = encoding_of(headers["content-type"]) if "content-type" in headers else None
+
+    @property
+    def text(self) -> str:
+        encoding = self.encoding
+        return decode(self.raw_text, encoding if encoding is not None else "")
+
+    @property
+    def ok(self) -> bool:
+        return self.status_code < 400
+
+    def __bool__(self) -> bool:
+        return self.status_code < 400
+
+    def __repr__(self) -> str:
+        return f"<Response [{self.status_code}]>"
+
+    def raise_for_status(self) -> None:
+        if 400 <= self.status_code < 500:
+            raise HTTPError(f"{self.status_code} Client Error: {self.reason} for url: {self.url}", self)
+        if 500 <= self.status_code < 600:
+            raise HTTPError(f"{self.status_code} Server Error: {self.reason} for url: {self.url}", self)
+
+
+class HTTPError(RequestException):
+    def __init__(self, message: str, response: Response) -> None:
+        super().__init__(message)
+        self.response = response
+
+
+def wait_of(seconds: float | None) -> float:
+    if seconds is None:
+        return -1.0
+    if not seconds > 0:
+        raise ValueError(f"the timeout must be more than 0 seconds, not {seconds}")
+    return seconds
+
+
+# `params`, `data` and `json` are JSON here: Rat writes `requests.get(url, params={"page": 2})` as
+# `requests.get(url, params=json.dumps({"page": 2}))`, so that they can hold values of any type.
+# It does so in this file too, so the functions here call `ask`.
+def ask(method: str, url: str, params: str = "null", data: str = "null", json: str = "null", headers: dict[str, str] | None = None, cookies: dict[str, str] | None = None, auth: tuple[str, str] | None = None, timeout: float | None = None, allow_redirects: bool = True, connect_timeout: float | None = None) -> Response:
+    login = "" if auth is None else f"{auth[0]}:{auth[1]}"
+    read = wait_of(timeout)
+    waits = (read if connect_timeout is None else wait_of(connect_timeout), read)
+    sent = headers if headers is not None else {}
+    own = cookies if cookies is not None else {}
+    problem, status, reason, address, received, text = send(method.upper(), url, params, data, json, sent, own, login, waits, allow_redirects)
+    if problem == "SSLError":
+        raise SSLError(reason)
+    if problem == "ConnectTimeout":
+        raise ConnectTimeout(reason)
+    if problem == "ReadTimeout":
+        raise ReadTimeout(reason)
+    if problem == "ChunkedEncodingError":
+        raise ChunkedEncodingError(reason)
+    if problem == "TooManyRedirects":
+        raise TooManyRedirects(reason)
+    if problem == "MissingSchema":
+        raise MissingSchema(reason)
+    if problem == "InvalidSchema":
+        raise InvalidSchema(reason)
+    if problem == "InvalidURL":
+        raise InvalidURL(reason)
+    if problem == "InvalidHeader":
+        raise InvalidHeader(reason)
+    if problem != "":
+        raise ConnectionError(reason)
+    return Response(status, reason, address, Headers(received), text)
+
+
+def get(url: str, params: str = "null", data: str = "null", json: str = "null", headers: dict[str, str] | None = None, cookies: dict[str, str] | None = None, auth: tuple[str, str] | None = None, timeout: float | None = None, allow_redirects: bool = True, connect_timeout: float | None = None) -> Response:
+    return ask("GET", url, params, data, json, headers, cookies, auth, timeout, allow_redirects, connect_timeout)
+
+
+def options(url: str, params: str = "null", data: str = "null", json: str = "null", headers: dict[str, str] | None = None, cookies: dict[str, str] | None = None, auth: tuple[str, str] | None = None, timeout: float | None = None, allow_redirects: bool = True, connect_timeout: float | None = None) -> Response:
+    return ask("OPTIONS", url, params, data, json, headers, cookies, auth, timeout, allow_redirects, connect_timeout)
+
+
+def head(url: str, params: str = "null", data: str = "null", json: str = "null", headers: dict[str, str] | None = None, cookies: dict[str, str] | None = None, auth: tuple[str, str] | None = None, timeout: float | None = None, allow_redirects: bool = False, connect_timeout: float | None = None) -> Response:
+    return ask("HEAD", url, params, data, json, headers, cookies, auth, timeout, allow_redirects, connect_timeout)
+
+
+def delete(url: str, params: str = "null", data: str = "null", json: str = "null", headers: dict[str, str] | None = None, cookies: dict[str, str] | None = None, auth: tuple[str, str] | None = None, timeout: float | None = None, allow_redirects: bool = True, connect_timeout: float | None = None) -> Response:
+    return ask("DELETE", url, params, data, json, headers, cookies, auth, timeout, allow_redirects, connect_timeout)
+
+
+def post(url: str, data: str = "null", json: str = "null", params: str = "null", headers: dict[str, str] | None = None, cookies: dict[str, str] | None = None, auth: tuple[str, str] | None = None, timeout: float | None = None, allow_redirects: bool = True, connect_timeout: float | None = None) -> Response:
+    return ask("POST", url, params, data, json, headers, cookies, auth, timeout, allow_redirects, connect_timeout)
+
+
+def put(url: str, data: str = "null", json: str = "null", params: str = "null", headers: dict[str, str] | None = None, cookies: dict[str, str] | None = None, auth: tuple[str, str] | None = None, timeout: float | None = None, allow_redirects: bool = True, connect_timeout: float | None = None) -> Response:
+    return ask("PUT", url, params, data, json, headers, cookies, auth, timeout, allow_redirects, connect_timeout)
+
+
+def patch(url: str, data: str = "null", json: str = "null", params: str = "null", headers: dict[str, str] | None = None, cookies: dict[str, str] | None = None, auth: tuple[str, str] | None = None, timeout: float | None = None, allow_redirects: bool = True, connect_timeout: float | None = None) -> Response:
+    return ask("PATCH", url, params, data, json, headers, cookies, auth, timeout, allow_redirects, connect_timeout)
+
+
+def request(method: str, url: str, params: str = "null", data: str = "null", json: str = "null", headers: dict[str, str] | None = None, cookies: dict[str, str] | None = None, auth: tuple[str, str] | None = None, timeout: float | None = None, allow_redirects: bool = True, connect_timeout: float | None = None) -> Response:
+    return ask(method, url, params, data, json, headers, cookies, auth, timeout, allow_redirects, connect_timeout)

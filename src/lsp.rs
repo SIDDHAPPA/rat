@@ -1312,6 +1312,7 @@ const STD_NAMES: &[(&str, &str)] = &[
     ),
     ("textwrap", "dedent fill indent shorten wrap"),
     ("time", "monotonic monotonic_ns perf_counter perf_counter_ns sleep time time_ns"),
+    ("requests", "ChunkedEncodingError ConnectTimeout ConnectionError HTTPError InvalidHeader InvalidSchema InvalidURL JSONDecodeError MissingSchema ReadTimeout RequestException Response SSLError Timeout TooManyRedirects delete exceptions get head options patch post put request"),
     ("web", "Request Response escape redirect send_file serve"),
 ];
 

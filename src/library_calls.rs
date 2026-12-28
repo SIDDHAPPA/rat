@@ -170,6 +170,11 @@ pub fn rewrite(e: &mut Expr, known: &Known, fresh: &mut dyn FnMut() -> NodeId) {
         return;
     }
     let ExprKind::Name(name) = &mut callee.kind else { return };
+    if known.functions.contains("requests__wait_of") {
+        if let Some(function) = name.strip_prefix("requests__") {
+            requests_args(function, args, &mut new);
+        }
+    }
     match name.as_str() {
         "functools__partial" => {
             if let Some(lambda) = partial(known, args, &mut new) {
@@ -290,6 +295,34 @@ fn partial(known: &Known, args: &[CallArg], new: &mut dyn FnMut(ExprKind) -> Exp
     all.append(&mut named);
     let callee = Box::new(f.value.clone());
     Some(ExprKind::Lambda { params, body: Box::new(new(ExprKind::Call { callee, args: all })) })
+}
+
+/// Writes what `params`, `data` and `json` of a call of `requests` get as JSON, since they take
+/// values of any type. The first number in `timeout=(3, 10)` becomes `connect_timeout`.
+fn requests_args(function: &str, args: &mut Vec<CallArg>, new: &mut dyn FnMut(ExprKind) -> Expr) {
+    let names: &[&str] = match function {
+        "get" | "options" | "head" | "delete" => &["url", "params", "data", "json"],
+        "post" | "put" | "patch" => &["url", "data", "json", "params"],
+        "request" => &["method", "url", "params", "data", "json"],
+        _ => return,
+    };
+    let mut connect = None;
+    for (i, a) in args.iter_mut().enumerate() {
+        let name = a.name.as_deref().or(names.get(i).copied()).unwrap_or("");
+        if matches!(name, "params" | "data" | "json") {
+            let value = CallArg { name: None, value: a.value.clone(), span: a.span };
+            if let Some(all) = dumps_args(&[value], new) {
+                let callee = Box::new(new(ExprKind::Name(JSON_DUMPS.to_string())));
+                a.value = Expr { span: a.value.span, ..new(ExprKind::Call { callee, args: all }) };
+            }
+        } else if let ("timeout", ExprKind::Tuple(parts)) = (name, &a.value.kind) {
+            if let [first, second] = parts.as_slice() {
+                connect = Some(CallArg { name: Some("connect_timeout".to_string()), value: first.clone(), span: a.span });
+                a.value = second.clone();
+            }
+        }
+    }
+    args.extend(connect);
 }
 
 /// The value, `indent`, `sort_keys`, `ensure_ascii` and both separators.

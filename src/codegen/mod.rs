@@ -239,9 +239,10 @@ pub fn generate_with_mode(
     };
     for (module, code) in [
         ("datetime__", include_str!("../runtime/datetime.rs")),
-        ("json__", include_str!("../runtime/json.rs")),
+        ("json__ requests__", include_str!("../runtime/json.rs")),
         ("_os__ _ospath__ glob__ pathlib__", include_str!("../runtime/os.rs")),
         ("re__", include_str!("../runtime/re.rs")),
+        ("requests__", include_str!("../runtime/requests.rs")),
         ("statistics__", include_str!("../runtime/statistics.rs")),
         ("web__", include_str!("../runtime/web.rs")),
     ] {

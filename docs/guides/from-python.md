@@ -103,7 +103,8 @@ In Python, `b = a` gives a list a second name. In Rat, `b` is a copy. Where your
 |---|---|
 | `threading`, `multiprocessing` | [`spawn` and `Mutex`](../library/threads.md) |
 | `argparse` | [`sys.argv`](command-line.md) |
-| `requests`, `numpy` and other packages | not available; perhaps a [Rust crate](../13-tools-and-rust.md#using-rust-crates) |
+| `requests`, `urllib.request` | [`requests`](../library/requests.md) |
+| `numpy` and other packages | not available; perhaps a [Rust crate](../13-tools-and-rust.md#using-rust-crates) |
 | numbers beyond 64 bits | `float`, or `pow(a, b, mod)` |
 | several base classes | one base class, and [protocols](../09-types.md) |
 

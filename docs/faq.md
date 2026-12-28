@@ -8,7 +8,7 @@ No. It has Python's syntax, and many simple programs print the same in both. But
 
 ### Can I use numpy, requests or Django?
 
-No, Python packages don't work in Rat. You can use [Rust crates](13-tools-and-rust.md#using-rust-crates) with simple functions.
+Python packages don't work in Rat. For `requests`, Rat has [a module of its own](library/requests.md) that works the same way. You can also use [Rust crates](13-tools-and-rust.md#using-rust-crates) with simple functions.
 
 ### Do I need to know Rust?
 
@@ -20,7 +20,7 @@ In our ten benchmark programs, Rat was between 3 and 59 times as fast as Python.
 
 ### What can I build with it?
 
-Programs for the command line, for calculating, and for working with text and files. There is nothing yet for web pages, windows or databases.
+Programs for the command line, for calculating, for working with text and files, for [getting data from the internet](guides/internet.md), and small [web pages](guides/web.md). There is nothing yet for windows or databases.
 
 ## Install and run
 

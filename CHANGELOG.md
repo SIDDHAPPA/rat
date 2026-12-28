@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The new module [`requests`](https://ratlang.github.io/library/requests.html) gets data from the internet, also over HTTPS. It works like the Python package: `requests.get(url, params={"page": 2}, timeout=10).json()`. There is a [guide](https://ratlang.github.io/guides/internet.html).
+
 ## 1.0.5
 
 - The new module [`web`](https://ratlang.github.io/library/web.html) is a small web server: `serve(handle, port=8000)`. It has forms, files and redirects, and there is a [guide](https://ratlang.github.io/guides/web.html).

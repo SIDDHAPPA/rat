@@ -26,7 +26,7 @@ MENU = [
     ("How-to guides", "guides/README", [
         ("Start here", ["guides/README", "guides/from-python"]),
         ("Everyday tasks", ["guides/command-line", "guides/files", "guides/json", "guides/csv", "guides/text",
-                            "guides/dates", "guides/logging", "guides/web"]),
+                            "guides/dates", "guides/logging", "guides/internet", "guides/web"]),
         ("Better programs", ["guides/data-structures", "guides/testing", "guides/speed", "guides/parallel"]),
     ]),
     ("Library", "14-standard-library", [
@@ -40,7 +40,8 @@ MENU = [
         ("Functions and loops", ["library/itertools", "library/functools", "library/operator"]),
         ("Files and formats", ["library/pathlib", "library/os", "library/os-path", "library/glob", "library/json",
                                "library/csv"]),
-        ("Programs", ["library/sys", "library/time", "library/logging", "library/asyncio", "library/web"]),
+        ("Programs", ["library/sys", "library/time", "library/logging", "library/asyncio", "library/requests",
+                      "library/web"]),
     ]),
     ("Reference", "16-reference", [
         ("The language", ["16-reference", "15-differences-from-python", "compile-errors"]),

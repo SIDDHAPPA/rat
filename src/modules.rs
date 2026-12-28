@@ -247,6 +247,7 @@ fn bundled_module(name: &str) -> Option<&'static str> {
         "pathlib" => include_str!("std/pathlib.rat"),
         "random" => include_str!("std/random.rat"),
         "re" => include_str!("std/re.rat"),
+        "requests" => include_str!("std/requests.rat"),
         "statistics" => include_str!("std/statistics.rat"),
         "string" => include_str!("std/string.rat"),
         "textwrap" => include_str!("std/textwrap.rat"),
@@ -281,10 +282,10 @@ pub fn show_module_names(text: &str) -> String {
     out
 }
 
-const BUNDLED: [&str; 28] = [
+const BUNDLED: [&str; 29] = [
     "asyncio", "bisect", "collections", "copy", "csv", "dataclasses", "datetime", "enum", "functools", "glob", "heapq",
     "itertools", "json", "logging", "math", "operator", "os", "pathlib", "random", "re", "statistics", "string", "sys", "textwrap",
-    "time", "typing", "abc", "web",
+    "time", "typing", "abc", "web", "requests",
 ];
 
 /// Names that programs often use without their import, for messages. Words that a program may well
@@ -318,6 +319,19 @@ pub fn missing_import(name: &str, is_value: bool) -> Option<String> {
         (whole, from) => whole.or(from)?,
     };
     Some(format!("it has to be imported: write {} at the top of the file", import))
+}
+
+/// What to do about a part of Python's `requests` that Rat's module lacks.
+pub fn requests_help(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "Session" | "session" => "call `requests.get` and the others directly: they keep connections open by themselves",
+        "content" | "iter_content" | "raw" => "Rat has no type for bytes yet; `text` gives the answer as text",
+        "verify" | "cert" => "Rat always checks certificates, against a list that comes with the module",
+        "stream" | "iter_lines" => "the whole answer is read at once; use `text`",
+        "files" => "Rat can't upload files yet",
+        "proxies" => "set the environment variable HTTPS_PROXY or HTTP_PROXY",
+        _ => return None,
+    })
 }
 
 /// The bundled module with the functions of `math` that aren't built in.
@@ -404,6 +418,22 @@ fn split_std_imports(items: Vec<TopItem>) -> Vec<TopItem> {
                         out.push(TopItem::Import(ImportStmt::FromImport { module: module.to_string(), names, span }));
                     }
                 }
+            }
+            // Its exceptions are in `requests` too.
+            TopItem::Import(ImportStmt::Import { module, alias, span })
+                if module == "requests" || module == "requests.exceptions" && alias.is_none() =>
+            {
+                let local = alias.clone().unwrap_or_else(|| "requests".to_string());
+                let module = "requests".to_string();
+                for alias in [local.clone(), format!("{}.exceptions", local)] {
+                    out.push(TopItem::Import(ImportStmt::Import { module: module.clone(), alias: Some(alias), span }));
+                }
+            }
+            TopItem::Import(ImportStmt::Import { module, alias, span }) if module == "requests.exceptions" => {
+                out.push(TopItem::Import(ImportStmt::Import { module: "requests".to_string(), alias, span }));
+            }
+            TopItem::Import(ImportStmt::FromImport { module, names, span }) if module == "requests.exceptions" => {
+                out.push(TopItem::Import(ImportStmt::FromImport { module: "requests".to_string(), names, span }));
             }
             item => out.push(item),
         }
@@ -625,7 +655,8 @@ fn load_module(
                 imp_span,
             )
             .with_help(format!(
-                "Python's own packages don't work in Rat. It has these modules: {}",
+                "{}Python's own packages don't work in Rat. It has these modules: {}",
+                if module.starts_with("urllib") || module.starts_with("http") { "Rat has `requests` for this. " } else { "" },
                 BUNDLED.join(", ")
             )));
             return;

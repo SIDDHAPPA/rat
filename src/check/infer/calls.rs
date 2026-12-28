@@ -2,7 +2,11 @@
 
 use super::*;
 use crate::parser::{AT_LEAST, COLUMNS, EXCEPTION, EXACTLY, FOLD, FORMAT, JSON_DUMPS, JSON_LOADS, MERGE, NAMED_STAR, NO_NAMES, TYPE_NAME, UNPACK, YIELD};
-use crate::modules::{PROD, PROD_FLOAT};
+use crate::modules::{requests_help, PROD, PROD_FLOAT};
+
+/// The class of what the functions of `requests` return.
+pub(super) const RESPONSE: &str = "requests__Response";
+const HEADERS: &str = "requests__Headers";
 
 impl<'a> Checker<'a> {
     pub(super) fn check_call(
@@ -110,6 +114,9 @@ impl<'a> Checker<'a> {
             return ty;
         }
         if let Some(ty) = self.check_float_prod(call_id, callee, args, span) {
+            return ty;
+        }
+        if let Some(ty) = self.check_requests_method(call_id, callee, args, span) {
             return ty;
         }
         // Method call, math.fn call, or Enum.Variant(...) constructor call
@@ -770,6 +777,8 @@ impl<'a> Checker<'a> {
             d = d.with_help("it takes two or three lists, or one list and `repeat=2`");
         } else if name.starts_with("itertools__") && (name.contains("comb") || name.contains("perm")) {
             d = d.with_help("the number of items must be `2` or `3`, as it decides the type");
+        } else if let Some(help) = name.strip_prefix("requests__").and_then(requests_help) {
+            d = d.with_help(help);
         } else if let Some(import) = crate::modules::missing_import(name, false) {
             d = d.with_help(import);
         } else if let Some(s) = find_similar(name, cands) {
@@ -818,10 +827,12 @@ impl<'a> Checker<'a> {
                         map[pi] = Some(ai);
                     }
                 } else {
-                    self.diags.push(Diagnostic::new(
-                        format!("`{}` has no parameter named `{}`", fn_name, kw),
-                        arg.span,
-                    ));
+                    let mut d = Diagnostic::new(format!("`{}` has no parameter named `{}`", fn_name, kw), arg.span);
+                    let is_request = fn_name.starts_with("requests.") || fn_name.starts_with("requests__");
+                    if let Some(help) = requests_help(kw).filter(|_| is_request) {
+                        d = d.with_help(help);
+                    }
+                    self.diags.push(d);
                 }
             } else {
                 if saw_kw {
@@ -922,6 +933,42 @@ impl<'a> Checker<'a> {
         let args = args.collect();
         let call = self.new_expr(ExprKind::Call { callee, args }, span);
         Some(self.put_instead(call_id, call))
+    }
+
+    /// In the module `requests`, `response.json()` is `json.loads(response.text)`, and
+    /// `headers.get(name, default)` never gives None.
+    fn check_requests_method(&mut self, call_id: NodeId, callee: &Expr, args: &[CallArg], span: Span) -> Option<Type> {
+        let ExprKind::Attr { value, name } = &callee.kind else { return None };
+        let class = match (name.as_str(), args) {
+            ("json", []) => RESPONSE,
+            ("get", [first, second]) if first.name.is_none() && second.name.is_none() => HEADERS,
+            _ => return None,
+        };
+        if !self.typed.classes.contains_key(class) {
+            return None;
+        }
+        let wanted = self.wanted_result.clone();
+        let errors = self.diags.len();
+        let ty = self.check_expr(value, None, false);
+        let ty = self.store.deep_resolve(&ty);
+        self.diags.truncate(errors);
+        self.wanted_result = wanted.clone();
+        if !matches!(&ty, Type::Class(c) if c == class) {
+            return None;
+        }
+        let response = self.copy_expr(value);
+        if class == HEADERS {
+            let args = args.iter().map(|a| self.copy_expr(&a.value)).collect();
+            let call = self.method_call(response, "get_or", args, span);
+            return Some(self.put_instead(call_id, call));
+        }
+        let text = self.new_expr(ExprKind::Attr { value: Box::new(response), name: "text".to_string() }, span);
+        let loads = Box::new(self.new_expr(ExprKind::Name(JSON_LOADS.to_string()), span));
+        let args = vec![CallArg { name: None, value: text, span }];
+        let call = self.new_expr(ExprKind::Call { callee: loads, args }, span);
+        let ty = self.check_expr(&call, wanted.as_ref(), false);
+        self.typed.operator_calls.insert(call_id, call);
+        Some(self.store.deep_resolve(&ty))
     }
 
     pub(super) fn check_math_call(

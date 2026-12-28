@@ -91,4 +91,4 @@ print(escape("<script>"))
 
 ## Not included
 
-Encrypted connections (HTTPS), uploads of files that aren't text, WebSockets, and requests to other servers. If a page should be on the internet, put a server such as Caddy or nginx in front, which adds HTTPS.
+Encrypted connections (HTTPS), uploads of files that aren't text, and WebSockets. To send requests to other servers, use [`requests`](requests.md). If a page should be on the internet, put a server such as Caddy or nginx in front, which adds HTTPS.
