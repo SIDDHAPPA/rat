@@ -1,0 +1,61 @@
+import base64
+import hashlib
+import hmac
+import json
+import os
+from hashlib import sha256
+from pathlib import Path
+for name in ["md5", "sha1", "sha224", "sha256", "sha384", "sha512"]:
+    for n in [0, 1, 55, 56, 63, 64, 65, 111, 112, 127, 128, 129, 1000]:
+        print(name, n, hashlib.new(name, bytes(i % 251 for i in range(n))).hexdigest())
+    h = hashlib.new(name)
+    for i in range(300):
+        h.update(bytes([i % 256]) * i)
+    c = h.copy()
+    c.update(b"more")
+    print(h.name, h.digest_size, h.block_size, h.hexdigest(), c.hexdigest(), h.digest())
+print(hashlib.md5(b"a").hexdigest(), sha256(b"b").hexdigest(), hashlib.sha1("é".encode("utf-8")).digest())
+print(hashlib.pbkdf2_hmac("sha256", b"password", b"salt", 1000).hex(), hashlib.pbkdf2_hmac("sha512", b"pw", b"salt", 10, dklen=100).hex(), hashlib.pbkdf2_hmac("sha1", b"pw", b"salt", 3, 10))
+print(hmac.new(b"key", b"msg", hashlib.sha256).hexdigest(), hmac.new(b"k" * 200, b"msg", "sha512").hexdigest(), hmac.digest(b"key", b"msg", "md5"))
+m = hmac.new(b"key", digestmod="sha1")
+m.update(b"a")
+m2 = m.copy()
+m2.update(b"b")
+print(m.hexdigest(), m2.digest(), m.name, m.digest_size, m.block_size)
+print(hmac.compare_digest(b"a", b"a"), hmac.compare_digest("ab", "ac"), hmac.compare_digest(m.hexdigest(), "x"))
+for n in range(8):
+    d = bytes(range(250, 250 + min(n, 6))) + b"q" * max(0, n - 6)
+    en = base64.b64encode(d)
+    print(en, base64.b64decode(en), base64.urlsafe_b64encode(d), base64.b64decode(en.decode()), base64.urlsafe_b64decode(base64.urlsafe_b64encode(d)))
+print(base64.b64encode("Hello, wörld".encode()).decode(), base64.b64decode("SGVs\nbG8="), base64.b64encode(b"\xfb\xff", altchars=b"-_"), base64.standard_b64encode(b"x"))
+for bad in ["a", "ab", "abc", "ab=", "abcde", "YQ==YQ==", "YWI=", "=", "", "a===", "YQ=="]:
+    for strict in [False, True]:
+        try:
+            print(bad, base64.b64decode(bad, validate=strict))
+        except ValueError as e:
+            print(bad, strict, e)
+try:
+    print(base64.b64decode("a$b=", validate=True))
+except ValueError as e:
+    print(e)
+try:
+    print(hashlib.new("nope"))
+except ValueError as e:
+    print(e)
+p = Path("tmp_hashes.bin")
+print(p.write_bytes(b"\x00\x01"), p.read_bytes())
+with p.open("ab") as f:
+    f.write(b"\x02")
+with p.open(mode="rb") as f:
+    print(hashlib.file_digest(f, "sha256").hexdigest())
+with open(p, "rb") as f:
+    print(hashlib.file_digest(f, hashlib.md5).hexdigest())
+print(len(os.urandom(16)), os.urandom(16) != os.urandom(16), os.urandom(0))
+with open("tmp_hashes.json", "wb") as f:
+    f.write(json.dumps({"a": 1}).encode())
+with open("tmp_hashes.json", "rb") as f:
+    d1: dict[str, int] = json.load(f)
+d2: dict[str, int] = json.loads(b'{"b": 2}')
+print(d1, d2)
+os.remove("tmp_hashes.json")
+p.unlink()

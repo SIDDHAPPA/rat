@@ -13,6 +13,14 @@ pub enum Arg {
     IntOrNone,
     /// A `str`, or a tuple of them.
     Many,
+    Bytes,
+    BytesOrNone,
+    /// Some `bytes`, or the number of a single one.
+    BytesOrInt,
+    /// Some `bytes`, or a tuple of them.
+    ManyBytes,
+    /// Anything that gives `bytes` one by one.
+    BytesItems,
 }
 
 pub struct TextMethod {
@@ -22,7 +30,7 @@ pub struct TextMethod {
 }
 
 pub const TEXT_METHODS: &[&str] = &[
-    "capitalize", "casefold", "center", "expandtabs", "index", "isalnum", "isalpha", "isascii", "isdecimal",
+    "capitalize", "casefold", "center", "encode", "expandtabs", "index", "isalnum", "isalpha", "isascii", "isdecimal",
     "isidentifier", "islower", "isnumeric", "isspace", "istitle", "isupper", "ljust", "partition", "removeprefix",
     "removesuffix", "rfind", "rindex", "rjust", "rpartition", "rsplit", "splitlines", "swapcase", "zfill",
 ];
@@ -33,6 +41,7 @@ pub fn text_method(method: &str, args: &[CallArg]) -> Option<TextMethod> {
     use Arg::*;
     let is_tuple = args.first().is_some_and(|a| matches!(a.value.kind, ExprKind::Tuple(_)));
     let (params, ret): (&'static [_], fn() -> Type) = match method {
+        "encode" => (&[("encoding", Str, Some("\"utf-8\"")), ("errors", Str, Some("\"strict\""))], || Type::Bytes),
         "capitalize" | "casefold" | "swapcase" => (&[], || Type::Str),
         "isalnum" | "isalpha" | "isascii" | "isdecimal" | "isidentifier" | "islower" | "isnumeric" | "isspace"
         | "istitle" | "isupper" => (&[], || Type::Bool),

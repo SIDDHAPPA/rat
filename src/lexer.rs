@@ -30,6 +30,8 @@ pub enum TokenKind {
     MinInt,
     Float(f64),
     Str(String),
+    /// `b"..."`
+    Bytes(Vec<u8>),
     FString(Vec<FStringRawPart>),
 
     // Keywords
@@ -208,6 +210,8 @@ struct Lexer<'a> {
     bracket_depth: usize,
     indent_stack: Vec<usize>,
     pending: Vec<Token>,
+    /// Is this inside `b"..."`? There, `\u` is nothing special.
+    in_bytes: bool,
 }
 
 impl<'a> Lexer<'a> {
@@ -223,6 +227,7 @@ impl<'a> Lexer<'a> {
             bracket_depth: 0,
             indent_stack: vec![0],
             pending: Vec::new(),
+            in_bytes: false,
         }
     }
 
@@ -407,10 +412,20 @@ impl<'a> Lexer<'a> {
                     let tok = self.lex_fstring()?;
                     tokens.push(tok);
                 }
-                b'b' | b'B' if matches!(self.peek_at(1), Some(b'\'' | b'"')) => {
-                    let span = Span::new(self.pos, self.pos + 1, self.line, self.col);
-                    return Err(Diagnostic::new("Rat has no `bytes` type yet", span)
-                        .with_help("use a `str`, or a `list[int]` for the numbers"));
+                b'b' | b'B' | b'r' | b'R' if self.starts_bytes() => {
+                    let from = self.pos;
+                    self.in_bytes = true;
+                    let tok = self.lex_string();
+                    self.in_bytes = false;
+                    let tok = tok?;
+                    if !self.src[from..self.pos].is_ascii() {
+                        return Err(Diagnostic::new("`bytes` can only contain ASCII characters", tok.span)
+                            .with_help("write the text as a `str` and add `.encode()`"));
+                    }
+                    let TokenKind::Str(text) = tok.kind else { unreachable!() };
+                    // Every character stands for the byte with its number.
+                    let data = text.chars().map(|c| c as u32 as u8).collect();
+                    tokens.push(Token::new(TokenKind::Bytes(data), tok.span));
                 }
                 b'r' | b'R' | b'f' | b'F' if self.starts_raw_string() => {
                     let is_format = [self.peek(), self.peek_at(1)].iter().any(|c| matches!(c, Some(b'f' | b'F')));
@@ -634,6 +649,13 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    /// Is this `b"..."`, `rb"..."` or `br"..."`?
+    fn starts_bytes(&self) -> bool {
+        let at = |i: usize| self.peek_at(i).map_or(0, |c| c.to_ascii_lowercase());
+        let is_quote = |i: usize| matches!(at(i), b'\'' | b'"');
+        at(0) == b'b' && is_quote(1) || matches!((at(0), at(1)), (b'r', b'b') | (b'b', b'r')) && is_quote(2)
+    }
+
     /// Is this `r"..."`, `rf"..."` or `fr"..."`?
     fn starts_raw_string(&self) -> bool {
         let at = |i: usize| self.peek_at(i).map_or(0, |c| c.to_ascii_lowercase());
@@ -684,7 +706,7 @@ impl<'a> Lexer<'a> {
                 }
                 out.extend(char::from_u32(code));
             }
-            'x' | 'u' | 'U' => {
+            'x' | 'u' | 'U' if ch == 'x' || !self.in_bytes => {
                 let digits = match ch {
                     'x' => 2,
                     'u' => 4,

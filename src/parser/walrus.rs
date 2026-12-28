@@ -128,7 +128,7 @@ impl Parser {
     fn keep_value(&mut self, e: &mut Expr, later: &[String], out: &mut Vec<Stmt>) {
         let is_later = is_name(e, later);
         match &mut e.kind {
-            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Bool(_) | ExprKind::None => {}
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Bytes(_) | ExprKind::Bool(_) | ExprKind::None => {}
             ExprKind::Lambda { .. } => {}
             ExprKind::Name(_) if !is_later => {}
             // `x.f` in `x.f(n := 1)` is a method.

@@ -14,3 +14,4 @@ match v:
         s = 'it\'s' + r"\d+"
 x = "open
 y = LIMIT
+RAW: bytes = rb"raw\d" + b"\x00"

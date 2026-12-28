@@ -9,6 +9,7 @@ A `str` is Unicode text. It can't be changed: each method gives a new text. For 
 | **Change** | [`replace`](#replace) [`strip`](#strip) [`lstrip`](#lstrip) [`rstrip`](#rstrip) [`removeprefix`](#removeprefix) [`removesuffix`](#removesuffix) [`expandtabs`](#expandtabs) |
 | **Letters** | [`upper`](#upper) [`lower`](#lower) [`title`](#title) [`capitalize`](#capitalize) [`swapcase`](#swapcase) [`casefold`](#casefold) |
 | **Fill up** | [`ljust`](#ljust) [`rjust`](#rjust) [`center`](#center) [`zfill`](#zfill) |
+| **As bytes** | [`encode`](#encode) |
 | **Ask** | [`isdigit` and others](#asking-about-a-text) |
 
 ## Operators
@@ -318,6 +319,20 @@ print("ab".ljust(5, "."), "ab".rjust(5, "."), "ab".center(6, "*"), "-7".zfill(4)
 
 ```text
 ab... ...ab **ab** -007
+```
+
+## As bytes
+
+### `encode(encoding: str = "utf-8", errors: str = "strict") -> bytes`
+
+Gives the text as [`bytes`](bytes.md), for a file, a checksum or a network. It needs a version of Rat newer than 1.0.5.
+
+```python
+print("né".encode(), len("né"), len("né".encode()))
+```
+
+```text
+b'n\xc3\xa9' 2 3
 ```
 
 ## Asking about a text

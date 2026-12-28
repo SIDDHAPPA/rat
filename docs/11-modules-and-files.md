@@ -79,7 +79,7 @@ os.remove("list.txt")
 | `"w"` | write, replacing what was there |
 | `"a"` | add to the end |
 
-A `File` has `read()`, `readline()`, `readlines()`, `write(text)`, `writelines(texts)`, `flush()` and `close()`. After `with`, the file is closed for you. Files are text in UTF-8; `bytes` aren't supported yet.
+A `File` has `read()`, `readline()`, `readlines()`, `write(text)`, `writelines(texts)`, `flush()` and `close()`. After `with`, the file is closed for you. Files are text in UTF-8. For a picture or other data, add a `b` to the mode, such as `"rb"`: see [Files that aren't text](library/file.md#files-that-arent-text).
 
 ## Missing files
 

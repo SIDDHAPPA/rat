@@ -1,6 +1,7 @@
 mod builtin_calls;
 pub use builtin_calls::is_json;
 mod calls;
+mod database;
 mod decls;
 mod enums;
 mod exprs;
@@ -9,9 +10,11 @@ mod functions;
 mod helpers;
 mod methods;
 mod operators;
+mod processes;
 mod star;
 mod stmts;
 mod system;
+mod uploads;
 
 use crate::fields::{common_type, Value};
 use crate::ast::*;

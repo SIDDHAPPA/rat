@@ -662,14 +662,19 @@ impl Checker<'_> {
             let kind = ExprKind::IfElse { cond: Box::new(cond), then: Box::new(then), other: Box::new(other) };
             c.new_expr(kind, e.span)
         };
-        let new = if !has_call(left) {
+        // A second read of a property could be None again.
+        let mut is_property = false;
+        left.walk(&mut |e| is_property |= self.typed.property_reads.contains_key(&e.id));
+        let is_read_once = has_call(left) || is_property && matches!(ty, Type::Optional(_));
+        let new = if !is_read_once {
             either(self, left)
         } else if !has_call(right) {
-            // Runs the call once.
+            // Runs the call or the property once.
             let name = format!("{}{}", CHAIN_NAME, e.id.0);
             let value = self.new_expr(ExprKind::Name(name.clone()), left.span);
             let body = Box::new(either(self, &value));
-            let params = vec![Param { id: self.synthetic_id(), name, ann: None, default: None, span: left.span }];
+            let ann = crate::fields::to_ann(&ty, left.span);
+            let params = vec![Param { id: self.synthetic_id(), name, ann, default: None, span: left.span }];
             let callee = Box::new(self.new_expr(ExprKind::Lambda { params, body }, e.span));
             let value = self.copy_expr(left);
             let args = vec![CallArg { name: None, span: value.span, value }];
@@ -812,7 +817,7 @@ impl Checker<'_> {
         }
         let is_plain = matches!(first.value.kind, ExprKind::Name(_) | ExprKind::Attr { .. })
             && !has_call(&first.value)
-            && matches!(ty, Type::List(_) | Type::Set(_) | Type::Dict(..) | Type::Str);
+            && matches!(ty, Type::List(_) | Type::Set(_) | Type::Dict(..) | Type::Str | Type::Bytes);
         let value_name = format!("{}{}", CHAIN_NAME, id.0);
         let items = |c: &mut Self| match is_plain {
             true => c.copy_expr(&first.value),
@@ -852,7 +857,9 @@ impl Checker<'_> {
 
     /// `f.writelines(lines)` is `f.write("".join(lines))` without a result.
     pub(super) fn check_write_lines(&mut self, id: NodeId, file: &Expr, lines: &Expr, span: Span) -> Type {
-        let (empty, lines) = (self.new_expr(ExprKind::Str(String::new()), span), self.copy_expr(lines));
+        let is_binary = self.typed.node_types.get(&file.id).is_some_and(|t| self.store.deep_resolve(t) == Type::BinaryFile);
+        let empty = if is_binary { ExprKind::Bytes(Vec::new()) } else { ExprKind::Str(String::new()) };
+        let (empty, lines) = (self.new_expr(empty, span), self.copy_expr(lines));
         let text = self.method_call(empty, "join", vec![lines], span);
         let file = self.copy_expr(file);
         let new = self.method_call(file, "write", vec![text], span);
@@ -1105,7 +1112,7 @@ impl Checker<'_> {
         let is_dict = matches!(ty, Type::Dict(..)) || self.is_dict_like(&ty) && !self.has_special(&ty, name);
         let is_method = match &ty {
             Type::Class(c) | Type::GenericClass(c, _) => self.typed.has_method(c, name) || is_dict,
-            Type::Str | Type::List(_) | Type::Set(_) => true,
+            Type::Str | Type::Bytes | Type::List(_) | Type::Set(_) => true,
             _ => is_dict,
         };
         if !is_method {

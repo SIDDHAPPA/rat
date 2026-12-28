@@ -1,0 +1,10 @@
+80 
+80 --jobs|2|--cores|4|--dir|/a/b|--dir2|/c
+80 --mix|3|--flag|x|--none|4|--lst|a|b|--both
+80 --both|x|--tup|5|6
+80 --flag|
+80 --env2|z
+80 -V
+1 -h
+40 -h
+130 -h

@@ -119,6 +119,12 @@ The whole file as text.
 
 Writes a text, and replaces what was there.
 
+### `Path.read_bytes() -> bytes`
+
+### `Path.write_bytes(data: bytes) -> int`
+
+The same for data that isn't text, as [`bytes`](bytes.md). They need a version of Rat newer than 1.0.5.
+
 ### `Path.open(mode: str = "r") -> File`
 
 Opens the file, like [`open`](file.md).

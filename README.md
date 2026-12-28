@@ -343,7 +343,7 @@ Uncaught exceptions print `RatError: Kind: message` followed by `  --> file:line
 - **Classes inside functions:** classes, enums and exceptions can be declared in a function and used there. Their methods can't use the function's variables, its inner functions or its type parameters: pass values to `__init__`. The function can't name such a class in its own `->` type.
 - **Numbers:** an `int` has 64 bits. A result that doesn't fit raises `OverflowError`; it never wraps around.
 - **`is`:** works with `None`, enum members, `bool`s and nodes of linked lists and trees. Use `==` for other values.
-- **Not yet supported:** Python's own packages such as `numpy`, `bytes`, default values in a `lambda`, `lambda` or `def` parameters without a type that Rat can't find out, multiple inheritance, classes inside classes, `async` methods in protocols, generic protocols, and inheritance with generic classes.
+- **Not yet supported:** Python's own packages such as `numpy`, `bytearray`, `raise SystemExit` (use `sys.exit`), default values in a `lambda`, `lambda` or `def` parameters without a type that Rat can't find out, multiple inheritance, classes inside classes, `async` methods in protocols, generic protocols, and inheritance with generic classes.
 
 ### Standard library limits
 
@@ -353,10 +353,13 @@ Uncaught exceptions print `RatError: Kind: message` followed by `  --> file:line
 - **`datetime`:** has `date`, `datetime` and `timedelta`, without time zones.
 - **`itertools.combinations` and `permutations`:** the number of items must be written as `2` or `3`, as it decides the type. `product` takes two or three lists, or one with `repeat=2`.
 - **`pathlib`:** `path.parts` is a list, not a tuple.
+- **`argparse`:** the names of the arguments have to be written out, not made in a loop. There are no own `Action` classes and no `FileType`.
+- **`subprocess`:** `text=` has to be `True` or `False`, not a variable, and only a captured output can be read.
+- **`sqlite3`:** uses the SQLite library of the system. Write the type of the rows that you read: `rows: list[tuple[int, str]] = cur.fetchall()`.
 - **`functools.partial`:** works with a function made with `def`.
 - **`asyncio`:** has `run`, `gather` and `sleep`.
-- **Not included:** `argparse`, `contextlib`, `threading` (use `spawn` and `Mutex`), `hashlib`, `subprocess`, and `socket`. A small web server is in the module `web`, which Python doesn't have.
-- **`requests`:** works like the Python package, with encrypted connections. It has no sessions, uploads of files or downloads of data that isn't text. The first program that uses it needs the internet to be built.
+- **Not included:** `contextlib`, `threading` (use `spawn` and `Mutex`), `shlex`, `signal`, and `socket`. A small web server is in the module `web`, which Python doesn't have.
+- **`requests`:** works like the Python package, with encrypted connections. It has no sessions, and an answer or upload is in memory as a whole. The first program that uses it needs the internet to be built.
 
 ## Examples
 

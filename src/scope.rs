@@ -319,6 +319,7 @@ impl Renamer {
             ExprKind::Int(_)
             | ExprKind::Float(_)
             | ExprKind::Str(_)
+            | ExprKind::Bytes(_)
             | ExprKind::Bool(_)
             | ExprKind::None => {}
             ExprKind::FString(parts) => {

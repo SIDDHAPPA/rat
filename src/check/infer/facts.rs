@@ -3,7 +3,7 @@
 use super::*;
 
 /// The built-in types that `isinstance` and `case int():` know.
-pub(super) const BUILTIN_TYPES: &[&str] = &["int", "float", "bool", "str", "list", "dict", "set", "tuple"];
+pub(super) const BUILTIN_TYPES: &[&str] = &["int", "float", "bool", "str", "bytes", "list", "dict", "set", "tuple"];
 
 impl<'a> Checker<'a> {
     pub(super) fn check_condition_facts(&mut self, expr: &Expr) -> (Facts, Facts) {

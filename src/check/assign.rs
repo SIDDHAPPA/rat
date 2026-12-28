@@ -541,7 +541,7 @@ fn check_expr(
         }
         ExprKind::Int(_)
         | ExprKind::Float(_)
-        | ExprKind::Str(_)
+        | ExprKind::Str(_) | ExprKind::Bytes(_)
         | ExprKind::Bool(_)
         | ExprKind::None => {}
     }

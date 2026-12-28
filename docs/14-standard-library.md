@@ -12,6 +12,7 @@ Import a module before you use it: `import math`, or `from math import sqrt`.
 | [Numbers](library/numbers.md) | `int`, `float`, `bool` and their operators |
 | [`str`](library/str.md) | text and its methods |
 | [`list`](library/list.md) | items in order |
+| [`bytes`](library/bytes.md) | raw data, such as a picture |
 | [`tuple`](library/tuple.md) | a fixed number of values |
 | [`dict`](library/dict.md) | find a value by its key |
 | [`set`](library/set.md) | each value once |
@@ -64,12 +65,18 @@ Import a module before you use it: `import math`, or `from math import sqrt`.
 | [`glob`](library/glob.md) | find files by pattern |
 | [`json`](library/json.md) | read and write JSON |
 | [`csv`](library/csv.md) | read and write tables |
+| [`sqlite3`](library/sqlite3.md) | a database in one file |
+| [`base64`](library/base64.md) | write bytes as text |
+| [`hashlib`](library/hashlib.md) | checksums, such as SHA-256 |
+| [`hmac`](library/hmac.md) | checksums with a secret key |
 
 ## Programs
 
 | | |
 |---|---|
 | [`sys`](library/sys.md) | arguments, input and output, exit |
+| [`argparse`](library/argparse.md) | options and commands, with a help page |
+| [`subprocess`](library/subprocess.md) | run other programs |
 | [`time`](library/time.md) | measure and wait |
 | [`logging`](library/logging.md) | messages with levels |
 | [`asyncio`](library/asyncio.md) | `async` tasks, as in Python |
@@ -80,6 +87,6 @@ Import a module before you use it: `import math`, or `from math import sqrt`.
 
 ## Not included
 
-`argparse`, `contextlib`, `threading` (use [`spawn` and `Mutex`](library/threads.md)), `hashlib`, `subprocess`, and `socket`. For a web server, use [`web`](library/web.md) instead of Python's `http.server`, and [`requests`](library/requests.md) instead of `urllib.request`. Python packages such as `numpy` don't work in Rat. For Rust crates, see [Tools and Rust interop](13-tools-and-rust.md#using-rust-crates).
+`contextlib`, `threading` (use [`spawn` and `Mutex`](library/threads.md)), `shlex`, `signal`, and `socket`. For a web server, use [`web`](library/web.md) instead of Python's `http.server`, and [`requests`](library/requests.md) instead of `urllib.request`. Python packages such as `numpy` don't work in Rat. For Rust crates, see [Tools and Rust interop](13-tools-and-rust.md#using-rust-crates).
 
 Next: [Differences from Python](15-differences-from-python.md)

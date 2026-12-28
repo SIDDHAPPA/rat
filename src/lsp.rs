@@ -13,7 +13,7 @@ use std::path::Path;
 // ---------- Minimal zero-dependency JSON ----------
 
 #[derive(Clone, Debug, PartialEq)]
-enum Json {
+pub(crate) enum Json {
     Null,
     Bool(bool),
     Num(f64),
@@ -23,14 +23,14 @@ enum Json {
 }
 
 impl Json {
-    fn get(&self, key: &str) -> Option<&Json> {
+    pub(crate) fn get(&self, key: &str) -> Option<&Json> {
         match self {
             Json::Obj(entries) => entries.iter().find(|(k, _)| k == key).map(|(_, v)| v),
             _ => None,
         }
     }
 
-    fn as_str(&self) -> Option<&str> {
+    pub(crate) fn as_str(&self) -> Option<&str> {
         match self {
             Json::Str(s) => Some(s.as_str()),
             _ => None,
@@ -305,7 +305,7 @@ impl<'a> JsonParser<'a> {
     }
 }
 
-fn parse_json(input: &str) -> Result<Json, String> {
+pub(crate) fn parse_json(input: &str) -> Result<Json, String> {
     JsonParser::new(input).parse_value()
 }
 
@@ -667,7 +667,7 @@ fn find_expr_at(expr: &Expr, offset: usize) -> Option<&Expr> {
         }),
         ExprKind::Int(_)
         | ExprKind::Float(_)
-        | ExprKind::Str(_)
+        | ExprKind::Str(_) | ExprKind::Bytes(_)
         | ExprKind::Bool(_)
         | ExprKind::None
         | ExprKind::Name(_) => None,
@@ -1251,6 +1251,7 @@ fn completion_item(label: &str, kind: f64, detail: Option<&str>) -> Json {
 /// The names in the standard modules, as in docs/14-standard-library.md.
 const STD_NAMES: &[(&str, &str)] = &[
     ("asyncio", "gather run sleep"),
+    ("base64", "b64decode b64encode standard_b64decode standard_b64encode urlsafe_b64decode urlsafe_b64encode"),
     ("bisect", "bisect bisect_left bisect_right insort insort_left insort_right"),
     ("collections", "Counter OrderedDict defaultdict deque"),
     ("copy", "copy deepcopy"),
@@ -1259,6 +1260,8 @@ const STD_NAMES: &[(&str, &str)] = &[
     ("datetime", "date datetime timedelta"),
     ("functools", "cache lru_cache partial reduce wraps"),
     ("glob", "glob"),
+    ("hashlib", "file_digest md5 new pbkdf2_hmac sha1 sha224 sha256 sha384 sha512"),
+    ("hmac", "compare_digest digest new"),
     ("heapq", "heapify heappop heappush heappushpop heapreplace nlargest nsmallest"),
     (
         "itertools",
@@ -1285,7 +1288,7 @@ const STD_NAMES: &[(&str, &str)] = &[
     (
         "os",
         "chdir cpu_count environ getcwd getenv getpid linesep listdir makedirs mkdir name path \
-         read_text remove rename replace rmdir sep unlink walk write_text",
+         read_text remove rename replace rmdir sep unlink urandom walk write_text",
     ),
     (
         "os.path",
@@ -1312,6 +1315,9 @@ const STD_NAMES: &[(&str, &str)] = &[
     ),
     ("textwrap", "dedent fill indent shorten wrap"),
     ("time", "monotonic monotonic_ns perf_counter perf_counter_ns sleep time time_ns"),
+    ("sqlite3", "Connection Cursor DataError DatabaseError Error IntegrityError InterfaceError InternalError NotSupportedError OperationalError ProgrammingError Row Warning complete_statement connect sqlite_version"),
+    ("argparse", "ArgumentDefaultsHelpFormatter ArgumentParser ArgumentTypeError BooleanOptionalAction HelpFormatter Namespace ONE_OR_MORE OPTIONAL REMAINDER RawDescriptionHelpFormatter RawTextHelpFormatter SUPPRESS ZERO_OR_MORE"),
+    ("subprocess", "CalledProcessError CompletedProcess DEVNULL PIPE Popen STDOUT SubprocessError TimeoutExpired call check_call check_output getoutput getstatusoutput list2cmdline run"),
     ("requests", "ChunkedEncodingError ConnectTimeout ConnectionError HTTPError InvalidHeader InvalidSchema InvalidURL JSONDecodeError MissingSchema ReadTimeout RequestException Response SSLError Timeout TooManyRedirects delete exceptions get head options patch post put request"),
     ("web", "Request Response escape redirect send_file serve"),
 ];
@@ -1568,7 +1574,14 @@ fn handle_completion(doc: &DocState, uri: &str, line0: usize, col0: usize) -> Js
                                         }
                                     }
                                 }
-                                crate::types::Type::File => {
+                                crate::types::Type::Bytes => {
+                                    for m in crate::check::bytes_methods::BYTES_METHODS {
+                                        if m.starts_with(partial) {
+                                            items.push(completion_item(m, 2.0, Some("bytes")));
+                                        }
+                                    }
+                                }
+                                crate::types::Type::File | crate::types::Type::BinaryFile => {
                                     for m in crate::check::builtins::FILE_METHODS {
                                         if m.starts_with(partial) {
                                             items.push(completion_item(m, 2.0, Some("File")));
@@ -1712,7 +1725,7 @@ fn handle_inlay_hints(doc: &DocState) -> Json {
                                 value.kind,
                                 ExprKind::Int(_)
                                     | ExprKind::Float(_)
-                                    | ExprKind::Str(_)
+                                    | ExprKind::Str(_) | ExprKind::Bytes(_)
                                     | ExprKind::Bool(_)
                                     | ExprKind::None
                             )

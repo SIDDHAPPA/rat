@@ -1,2 +1,2 @@
-Rat has no `bytes` type yet
+`bytes` can only contain ASCII characters
 1:7

@@ -20,8 +20,8 @@ impl<'a> Checker<'a> {
         let pinned = match (op, other) {
             (_, Type::Int | Type::Float) => other.clone(),
             // Repetition: `"ab" * n`.
-            (BinOp::Mul, Type::Str | Type::List(_)) => Type::Int,
-            (BinOp::Add, Type::Str | Type::List(_)) => other.clone(),
+            (BinOp::Mul, Type::Str | Type::Bytes | Type::List(_)) => Type::Int,
+            (BinOp::Add, Type::Str | Type::Bytes | Type::List(_)) => other.clone(),
             (BinOp::Sub | BinOp::BitOr | BinOp::BitAnd | BinOp::BitXor, Type::Set(_)) => {
                 other.clone()
             }
@@ -141,6 +141,9 @@ impl<'a> Checker<'a> {
             }
             _ => None,
         };
+        let factory = matches!(&object_ty, Type::Class(c) if name == "row_factory" && c.starts_with("sqlite3__"));
+        let factory = factory.then(|| self.row_factory(value));
+        let value = factory.as_ref().unwrap_or(value);
         let value_ty = self.check_expr(value, want.as_ref(), false);
         let id = self.synthetic_id();
         self.check_operator_call(id, (object, &object_ty), &setter, Some((value, &value_ty)), stmt.span);
@@ -412,6 +415,7 @@ impl<'a> Checker<'a> {
                 | (Type::Int, Type::Float)
                 | (Type::Float, Type::Int) => Type::Float,
                 (Type::Str, Type::Str) => Type::Str,
+                (Type::Bytes, Type::Bytes) => Type::Bytes,
                 (Type::List(a), Type::List(b)) => {
                     if let Err((x, y)) = self.store.unify(a, b) {
                         self.diags.push(Diagnostic::new(
@@ -433,6 +437,8 @@ impl<'a> Checker<'a> {
                     if (rl == Type::Int && rr == Type::Str) || (rl == Type::Str && rr == Type::Int)
                     {
                         d = d.with_help("convert with str(...)");
+                    } else if matches!((&rl, &rr), (Type::Str, Type::Bytes) | (Type::Bytes, Type::Str)) {
+                        d = d.with_help("`text.encode()` makes `bytes` of a `str`, and `data.decode()` a `str` of `bytes`");
                     } else if matches!(rl, Type::Param(_)) || matches!(rr, Type::Param(_)) {
                         d = Diagnostic::new(
                             format!(
@@ -485,6 +491,7 @@ impl<'a> Checker<'a> {
                 | (Type::Int, Type::Float)
                 | (Type::Float, Type::Int) => Type::Float,
                 (Type::Str, Type::Int) | (Type::Int, Type::Str) => Type::Str,
+                (Type::Bytes, Type::Int) | (Type::Int, Type::Bytes) => Type::Bytes,
                 (Type::List(a), Type::Int) | (Type::Int, Type::List(a)) => {
                     Type::List(a.clone())
                 }

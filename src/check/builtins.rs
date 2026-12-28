@@ -5,6 +5,15 @@ pub const BUILTIN_NAMES: &[&str] = &[
     "len",
     "range",
     "str",
+    "bytes",
+    crate::check::bytes_methods::FROM_HEX,
+    crate::check::bytes_methods::FROM_BYTES,
+    crate::check::bytes_methods::SEND_DATA,
+    crate::check::bytes_methods::SEND_FILES,
+    crate::check::bytes_methods::SQL_PARAMS,
+    crate::check::bytes_methods::SQL_ROWS,
+    crate::check::bytes_methods::SQL_ONE,
+    crate::check::bytes_methods::SQL_AS,
     "int",
     "float",
     "bool",
@@ -117,7 +126,13 @@ pub const MATH_FUNCTIONS: &[&str] = &["sqrt", "floor", "ceil", "sin", "cos", "ta
 
 pub const MATH_CONSTANTS: &[&str] = &["pi", "e", "inf", "tau", "nan"];
 
-pub const FILE_METHODS: &[&str] = &["read", "readlines", "readline", "write", "writelines", "flush", "close"];
+pub const FILE_METHODS: &[&str] = &["read", "readlines", "readline", "write", "writelines", "flush", "fileno", "close"];
+
+/// Starts the name of a method of a binary file in `CallKind::FileMethod`.
+pub const BINARY: &str = "bin_";
+
+pub const BINARY_FILE_METHODS: &[&str] =
+    &["read", "readlines", "readline", "write", "writelines", "seek", "tell", "flush", "fileno", "close"];
 
 pub const OS_FUNCTIONS: &[&str] = &[
     "getenv",

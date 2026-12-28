@@ -1,0 +1,101 @@
+import sqlite3
+from typing import Callable
+
+conn = sqlite3.connect(":memory:")
+conn.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, a TEXT CHECK (a <> 'bad'), b INT NOT NULL DEFAULT 0)")
+
+def attempt(what: str, f: Callable[[], None]) -> None:
+    try:
+        f()
+        print(what, "fine")
+    except sqlite3.IntegrityError as e:
+        print(what, "IntegrityError", e)
+    except sqlite3.OperationalError as e:
+        print(what, "OperationalError", e)
+    except sqlite3.ProgrammingError as e:
+        print(what, "ProgrammingError", e)
+    except sqlite3.InterfaceError as e:
+        print(what, "InterfaceError", e)
+    except sqlite3.Error as e:
+        print(what, "Error", e)
+    except (ValueError, TypeError, IndexError) as e:
+        print(what, "other", e)
+
+def run(sql: str) -> Callable[[], None]:
+    def go() -> None:
+        print(conn.execute(sql).fetchall())
+    return go
+
+for sql in ["SELEC 1", "SELECT * FROM nope", "SELECT nope FROM t", "SELECT 1; SELECT 2", "SELECT 1;", "SELECT 1; -- x", "", "-- only", "/* c */ SELECT 5", "SELECT ?", "SELECT :a", "INSERT INTO t (a) VALUES ('bad')", "INSERT INTO t (b) VALUES (NULL)", "INSERT INTO t (id) VALUES ('x')", "CREATE TABLE t (x)", "DROP TABLE nope", "SELECT", "SELECT 9223372036854775807, -9223372036854775808, 1e400, 0.1, -0.0, x'', ''", "SELECT abs(-9223372036854775807 - 1)", "PRAGMA user_version", "PRAGMA table_info(t)", "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 5) SELECT x FROM c"]:
+    attempt(repr(sql), run(sql))
+
+def few() -> None:
+    conn.execute("SELECT ?, ?", (1,))
+def many() -> None:
+    conn.execute("SELECT ?", (1, 2))
+def missing() -> None:
+    conn.execute("SELECT :a, :b", {"a": 1})
+def extra() -> None:
+    print(conn.execute("SELECT :a, @b, $c", {"a": 1, "b": 2, "c": 3, "d": 4}).fetchall())
+def sequence() -> None:
+    conn.execute("SELECT :a", (1,))
+def numbered() -> None:
+    print(conn.execute("SELECT ?2, ?1", ("x", "y")).fetchall())
+def many_select() -> None:
+    conn.executemany("SELECT ?", [(1,)])
+def many_bad() -> None:
+    conn.executemany("INSERT INTO t (a) VALUES (?)", [("m1",), ("bad",), ("m3",)])
+def index() -> None:
+    row = conn.execute("SELECT 1, 2").fetchone()
+    if row is not None:
+        print(row[2])
+def none() -> None:
+    print(conn.execute("SELECT 1 WHERE 0").fetchone()[0])
+def level() -> None:
+    conn.isolation_level = "SOMETIMES"
+def script() -> None:
+    conn.executescript("INSERT INTO t (a) VALUES ('s1'); NOPE; INSERT INTO t (a) VALUES ('s2')")
+for what, f in [("few", few), ("many", many), ("missing", missing), ("extra", extra), ("sequence", sequence), ("numbered", numbered), ("many_select", many_select), ("many_bad", many_bad), ("index", index), ("level", level), ("script", script)]:
+    attempt(what, f)
+print(conn.in_transaction, conn.execute("SELECT a FROM t").fetchall())
+conn.rollback()
+print(conn.execute("SELECT a FROM t").fetchall())
+print(repr(conn.isolation_level))
+conn.isolation_level = None
+conn.execute("INSERT INTO t (a) VALUES ('auto')")
+print(conn.in_transaction, conn.isolation_level)
+conn.execute("BEGIN")
+conn.execute("INSERT INTO t (a) VALUES ('no')")
+print(conn.in_transaction)
+conn.execute("ROLLBACK")
+conn.isolation_level = "IMMEDIATE"
+print(conn.execute("SELECT a FROM t").fetchall())
+cur = conn.cursor()
+print(cur.rowcount, cur.arraysize, cur.fetchall(), cur.fetchone())
+cur.execute("SELECT a FROM t")
+print(cur.rowcount, cur.lastrowid)
+cur.arraysize = 5
+print(len(cur.fetchmany()))
+cur.execute("INSERT INTO t (a) VALUES ('k') RETURNING id, a")
+print(cur.fetchone(), cur.rowcount)
+print(next(cur.execute("SELECT 5")))
+cur.close()
+def closed_cursor() -> None:
+    cur.execute("SELECT 1")
+def closed() -> None:
+    conn.execute("SELECT 1")
+def closed_commit() -> None:
+    conn.commit()
+attempt("closed cursor", closed_cursor)
+copy = sqlite3.connect(":memory:")
+conn.commit()
+conn.backup(copy)
+print(copy.execute("SELECT count(*) FROM t").fetchone())
+conn.close()
+conn.close()
+attempt("closed", closed)
+attempt("closed commit", closed_commit)
+def open_bad() -> None:
+    sqlite3.connect("/nope/x.db")
+attempt("open", open_bad)
+print(sqlite3.complete_statement("SELECT 1;"), sqlite3.complete_statement("SELECT 1"), sqlite3.paramstyle)

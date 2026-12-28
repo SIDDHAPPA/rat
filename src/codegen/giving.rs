@@ -418,7 +418,7 @@ fn find_caught(cg: &Codegen, program: &Program) -> HashSet<String> {
 fn waits(cg: &Codegen, s: &Stmt) -> bool {
     match &s.kind {
         StmtKind::Try { .. } => true,
-        StmtKind::With { ctx_expr, .. } => !matches!(cg.node_type(ctx_expr), Type::File | Type::Mutex(_)),
+        StmtKind::With { ctx_expr, .. } => !matches!(cg.node_type(ctx_expr), Type::File | Type::BinaryFile | Type::Mutex(_)),
         _ => false,
     }
 }
@@ -505,7 +505,7 @@ impl<'a> Finder<'_, 'a> {
     fn is_quiet(&self, e: &Expr) -> bool {
         fn is_plain(ty: &Type) -> bool {
             match ty {
-                Type::Int | Type::Float | Type::Bool | Type::Str | Type::None => true,
+                Type::Int | Type::Float | Type::Bool | Type::Str | Type::Bytes | Type::None => true,
                 Type::List(t) | Type::Set(t) | Type::Optional(t) => is_plain(t),
                 Type::Dict(k, v) => is_plain(k) && is_plain(v),
                 Type::Tuple(ts) | Type::Union(ts) => ts.iter().all(is_plain),
@@ -652,7 +652,7 @@ impl<'a> Finder<'_, 'a> {
     /// Is it certain that working out `e` raises no exception?
     fn is_safe(&self, e: &Expr) -> bool {
         match &e.kind {
-            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Bool(_) | ExprKind::None => true,
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Bytes(_) | ExprKind::Bool(_) | ExprKind::None => true,
             ExprKind::List(items) => items.is_empty(),
             ExprKind::Dict(items) => items.is_empty(),
             ExprKind::Call { args, .. } => {
@@ -713,7 +713,7 @@ impl<'a> Finder<'_, 'a> {
                         "append" | "reverse" | "clear" => true,
                         // A key can fail, and so can comparing objects.
                         "sort" => {
-                            matches!(*item, Type::Int | Type::Float | Type::Bool | Type::Str)
+                            matches!(*item, Type::Int | Type::Float | Type::Bool | Type::Str | Type::Bytes)
                                 && args.iter().all(|a| a.name.as_deref() == Some("reverse"))
                         }
                         _ => false,
@@ -768,7 +768,8 @@ impl<'a> Finder<'_, 'a> {
             | Type::List(_)
             | Type::Dict(_, _)
             | Type::Set(_)
-            | Type::Str => true,
+            | Type::Str
+            | Type::Bytes => true,
             Type::Class(c) | Type::GenericClass(c, _) => {
                 typed.classes.contains_key(&c) && !typed.dyn_classes.contains(&c)
             }

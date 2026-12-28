@@ -306,7 +306,7 @@ impl LostChanges<'_, '_> {
         } else {
             (
                 format!("changing the property `{}` here won't change the object (a property gives a copy)", name),
-                "change the field itself, or do it in a method of the class".to_string(),
+                "change the field itself, do it in a method of the class, or store the value in a variable first".to_string(),
             )
         };
         self.diags.push(Diagnostic::new(message, span).with_help(help));
@@ -839,7 +839,7 @@ fn call_graph(program: &Program, typed: &Typed) -> HashMap<String, HashSet<Strin
         let is_object = |e: &Expr| {
             !matches!(
                 typed.node_types.get(&e.id),
-                Some(Type::Int | Type::Float | Type::Bool | Type::Str | Type::None)
+                Some(Type::Int | Type::Float | Type::Bool | Type::Str | Type::Bytes | Type::None)
             )
         };
         if matches!(e.kind, ExprKind::FString(_))

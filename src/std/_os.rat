@@ -10,6 +10,7 @@ extern def env() -> dict[str, str] = "rat_os_env"
 extern def count_cpus() -> int = "rat_os_cpu_count"
 extern def entries(path: str) -> tuple[list[str], list[str]] = "rat_os_entries"
 extern def delete(path: str) -> None = "rat_os_unlink"
+extern def urandom(size: int) -> bytes = "rat_os_random"
 
 
 def unlink(path: str) -> None:

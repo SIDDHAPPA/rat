@@ -698,7 +698,7 @@ impl<'a> Codegen<'a> {
     fn changes_in_loop(&self, iter: &Expr, body: &[Stmt]) -> Writes {
         let mut out = Writes::default();
         // The others are read before the loop starts.
-        let is_done = matches!(self.node_type(iter), Type::Range | Type::List(_) | Type::Set(_) | Type::Dict(..) | Type::File);
+        let is_done = matches!(self.node_type(iter), Type::Range | Type::List(_) | Type::Set(_) | Type::Dict(..) | Type::File | Type::BinaryFile | Type::Bytes);
         if self.typed.shared.is_empty() || is_done {
             return out;
         }
@@ -1108,7 +1108,7 @@ impl<'a> Codegen<'a> {
             .get(&ctx_expr.id)
             .cloned()
             .unwrap_or(Type::Unknown);
-        let is_file = matches!(ct, Type::File);
+        let is_file = matches!(ct, Type::File | Type::BinaryFile);
         let is_mutex = matches!(ct, Type::Mutex(_));
         let is_object = !is_file && !is_mutex;
         let mut place = None;
@@ -1398,6 +1398,7 @@ impl<'a> Codegen<'a> {
             PatternKind::Bool(b) => format!("(*({}) == {})", val_ref, b),
             PatternKind::Int(v) => format!("(*({}) == {}i64)", val_ref, v),
             PatternKind::Float(v) => format!("(*({}) == {:?}f64)", val_ref, v),
+            PatternKind::Bytes(b) => format!("(({})[..] == b\"{}\"[..])", val_ref, b.escape_ascii()),
             PatternKind::Str(s) => format!("(({}).as_str() == {:?})", val_ref, s),
             PatternKind::Or(alts) => {
                 let parts: Vec<String> = alts

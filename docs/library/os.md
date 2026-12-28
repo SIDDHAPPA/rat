@@ -41,6 +41,10 @@ not set True
 
 The number of this process.
 
+### `urandom(size: int) -> bytes`
+
+Gives so many random [`bytes`](bytes.md) that nobody can guess, for keys and passwords. It needs a version of Rat newer than 1.0.5.
+
 ### `cpu_count() -> int`
 
 The number of processor cores.

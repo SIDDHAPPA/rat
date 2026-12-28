@@ -1,6 +1,7 @@
 //! Checking calls of functions, constructors and methods.
 
 use super::*;
+use crate::check::bytes_methods::{bytes_function, is_binary_mode, TO_BYTES};
 use crate::parser::{AT_LEAST, COLUMNS, EXCEPTION, EXACTLY, FOLD, FORMAT, JSON_DUMPS, JSON_LOADS, MERGE, NAMED_STAR, NO_NAMES, TYPE_NAME, UNPACK, YIELD};
 use crate::modules::{requests_help, PROD, PROD_FLOAT};
 
@@ -56,7 +57,7 @@ impl<'a> Checker<'a> {
                 let reads_items = match self.typed.call_info.get(&call_id).map(|c| &c.kind) {
                     Some(CallKind::Builtin(f)) => matches!(
                         f.as_str(),
-                        "sum" | "min" | "max" | "sorted" | "list" | "set" | "dict" | "hashdict"
+                        "sum" | "min" | "max" | "sorted" | "list" | "set" | "dict" | "hashdict" | "bytes"
                             | "any" | "all" | "next" | "iter"
                     ),
                     Some(CallKind::BuiltinMethod { method }) => {
@@ -117,6 +118,12 @@ impl<'a> Checker<'a> {
             return ty;
         }
         if let Some(ty) = self.check_requests_method(call_id, callee, args, span) {
+            return ty;
+        }
+        if let Some(ty) = self.check_process_call(call_id, callee, args, span) {
+            return ty;
+        }
+        if let Some(ty) = self.check_database_method(call_id, callee, args, span) {
             return ty;
         }
         // Method call, math.fn call, or Enum.Variant(...) constructor call
@@ -211,6 +218,16 @@ impl<'a> Checker<'a> {
                     let rc = self.store.deep_resolve(&ct);
                     return self.check_callable_value_call(call_id, callee, rc, args, span);
                 }
+                Type::Class(cn) if cn == "pathlib__Path" && name == "open" && args.iter().any(|a| is_binary_mode(&a.value)) => {
+                    // `open(str(path), "rb")`, which gives another type than for text.
+                    let path = self.copy_expr(value);
+                    let path = self.hidden_call("str", vec![path]);
+                    let mut new = self.hidden_call("open", vec![path]);
+                    if let ExprKind::Call { args: all, .. } = &mut new.kind {
+                        all.extend(args.iter().map(|a| CallArg { value: self.copy_expr(&a.value), ..a.clone() }));
+                    }
+                    return self.put_instead(call_id, new);
+                }
                 Type::Class(cn) => {
                     return self.check_class_method_call(call_id, &cn, None, name, args, span);
                 }
@@ -240,11 +257,17 @@ impl<'a> Checker<'a> {
                     ));
                     return Type::Unknown;
                 }
-                Type::List(_) | Type::Set(_) | Type::Str | Type::Dict(_, _) => {
+                Type::List(_) | Type::Set(_) | Type::Str | Type::Bytes | Type::Dict(_, _) => {
                     if let Some(ty) = self.check_with_items(call_id, (value, &rr), name, args, span) {
                         return ty;
                     }
                     return self.check_builtin_method_call(call_id, &rr, name, args, span);
+                }
+                Type::BinaryFile => {
+                    if let ("writelines", [lines]) = (name.as_str(), args) {
+                        return self.check_write_lines(call_id, value, &lines.value, span);
+                    }
+                    return self.check_binary_file_call(call_id, name, args, span);
                 }
                 Type::File => {
                     if let ("writelines", [lines]) = (name.as_str(), args) {
@@ -307,6 +330,11 @@ impl<'a> Checker<'a> {
                         callee.span,
                     ));
                     return Type::Unknown;
+                }
+                Type::Int if name == TO_BYTES => {
+                    let (_, spec) = bytes_function(TO_BYTES).unwrap();
+                    let kind = CallKind::BuiltinMethod { method: name.clone() };
+                    return self.check_table_call(call_id, name, kind, &spec, args, span);
                 }
                 Type::Float | Type::Int => {
                     let ret = match (&rr, name.as_str()) {
@@ -777,6 +805,8 @@ impl<'a> Checker<'a> {
             d = d.with_help("it takes two or three lists, or one list and `repeat=2`");
         } else if name.starts_with("itertools__") && (name.contains("comb") || name.contains("perm")) {
             d = d.with_help("the number of items must be `2` or `3`, as it decides the type");
+        } else if name == "bytearray" || name == "memoryview" {
+            d = d.with_help("use `bytes`, where `data += more` is fast, or a `list[int]` to change single bytes");
         } else if let Some(help) = name.strip_prefix("requests__").and_then(requests_help) {
             d = d.with_help(help);
         } else if let Some(import) = crate::modules::missing_import(name, false) {

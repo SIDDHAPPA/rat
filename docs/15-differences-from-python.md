@@ -164,7 +164,8 @@ The memory of nodes that point at each other in a circle is only freed when the 
 
 ## Not supported yet
 
-- Python packages, `bytes`
+- Python packages, `bytearray`
+- `raise SystemExit(...)` and `except SystemExit`: use `sys.exit(...)`
 - several base classes, classes inside classes
 - default values in a `lambda`
 - `x = yield`, and `yield` in an `async def`

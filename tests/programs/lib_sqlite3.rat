@@ -1,0 +1,78 @@
+import os
+import sqlite3
+
+conn = sqlite3.connect("tmp_sqlite.db")
+cur = conn.cursor()
+cur.execute("CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, age INTEGER, score REAL, photo BLOB)")
+cur.execute("INSERT INTO users (name, age, score) VALUES (?, ?, ?)", ("Ann", 30, 1.5))
+print(cur.lastrowid, cur.rowcount, conn.in_transaction)
+name = "Bob"
+age: int | None = None
+cur.execute("INSERT INTO users (name, age, score, photo) VALUES (:name, :age, :score, :photo)", {"name": name, "age": age, "score": 2, "photo": b"\x00\xff"})
+print(cur.lastrowid, cur.rowcount)
+people = [("Cat", 41), ("Dan", 9)]
+cur.executemany("INSERT INTO users (name, age) VALUES (?, ?)", people)
+print(cur.rowcount, conn.total_changes)
+conn.commit()
+print(conn.in_transaction)
+for row in cur.execute("SELECT * FROM users ORDER BY id"):
+    print(row, row[0], row[1], len(row), row[-1])
+for id, who, years in conn.execute("SELECT id, name, age FROM users WHERE age > ?", (10,)):
+    print(id, who, years)
+rows: list[tuple[int, str, int | None]] = conn.execute("SELECT id, name, age FROM users").fetchall()
+print(rows)
+for id, who, years in rows:
+    print(id + 1, who.upper(), years is None)
+print(conn.execute("SELECT id FROM users").fetchall())
+print(conn.execute("SELECT count(*) FROM users").fetchone()[0])
+count: int = conn.execute("SELECT count(*) FROM users").fetchone()[0]
+print(count + 1)
+one = cur.execute("SELECT name, age FROM users WHERE id = ?", [1]).fetchone()
+print(one)
+if one is not None:
+    a, b = one
+    print(a, b)
+found: tuple[str, float | None] | None = conn.execute("SELECT name, score FROM users WHERE id = 1").fetchone()
+if found is not None:
+    print(found[0] + "!", found)
+print(conn.execute("SELECT * FROM users WHERE id = 99").fetchone())
+print([d[0] for d in cur.description], cur.description[0])
+cur.execute("SELECT id FROM users ORDER BY id")
+print(cur.fetchmany(2), cur.fetchone(), cur.fetchall(), cur.fetchall(), cur.fetchone())
+conn.row_factory = sqlite3.Row
+r = conn.execute("SELECT id, name AS who FROM users").fetchone()
+if r is not None:
+    print(r["id"], r["WHO"], r[1], r.keys(), dict(r), list(r))
+    label: str = r["who"]
+    print(label.lower())
+print([dict(r) for r in conn.execute("SELECT id, age FROM users")])
+conn.row_factory = None
+cur.execute("UPDATE users SET age = age + 1 WHERE age IS NOT NULL")
+print(cur.rowcount)
+conn.rollback()
+print(conn.execute("SELECT sum(age), avg(age), max(name), total(score) FROM users").fetchone())
+try:
+    with conn:
+        conn.execute("INSERT INTO users (name) VALUES (?)", ("Eve",))
+        conn.execute("INSERT INTO users (name) VALUES (?)", ("Ann",))
+except sqlite3.IntegrityError as e:
+    print("integrity:", e)
+print(conn.execute("SELECT count(*) FROM users").fetchall())
+with conn:
+    conn.execute("INSERT INTO users (name) VALUES (?)", ("Eve",))
+print(conn.execute("SELECT count(*) FROM users").fetchall(), conn.in_transaction)
+conn.executescript("CREATE TABLE t (a); INSERT INTO t VALUES (1); INSERT INTO t VALUES ('x'); -- end")
+print(conn.execute("SELECT a, typeof(a) FROM t").fetchall())
+cur.executemany("INSERT INTO t VALUES (?)", [(True,), (None,), (2.5,), (b"z",), ("é",)])
+print(cur.execute("SELECT * FROM t").fetchall())
+print(conn.execute("DELETE FROM t WHERE a = 1 RETURNING a").fetchall())
+cur.executemany("INSERT INTO t VALUES (?)", ((i,) for i in range(3)))
+cur.executemany("INSERT INTO t VALUES (:v)", [{"v": 7}, {"v": 8}])
+print(cur.rowcount)
+conn.commit()
+cur.close()
+conn.close()
+again = sqlite3.connect("tmp_sqlite.db")
+print(list(again.execute("SELECT * FROM t")))
+again.close()
+os.remove("tmp_sqlite.db")

@@ -1,0 +1,159 @@
+extern def new_parser(prog: str | None, usage: str | None, description: str | None, epilog: str | None, style: str, add_help: bool, allow_abbrev: bool) -> int = "rat_args_parser"
+extern def add(place: tuple[int, int, int], site: int, names: list[str], spec: list[str], required: bool, choices: list[str] | None, metavar: list[str] | None, help: str | None, shown: str | None, text: str | None, constant: str | None, version: str | None) -> None = "rat_args_add"
+extern def new_group(parser: int, title: str | None, description: str | None) -> int = "rat_args_group"
+extern def new_either(parser: int, group: int, required: bool) -> int = "rat_args_either"
+extern def new_commands(parser: int, site: int, dest: str | None, required: bool, help: str | None, metavar: str | None, title: str | None, description: str | None, prog: str | None) -> int = "rat_args_commands"
+extern def command_prog(parser: int, commands: int, name: str) -> str = "rat_args_command_prog"
+extern def new_command(parser: int, commands: int, name: str, new: int, aliases: list[str], help: str | None) -> None = "rat_args_command"
+extern def add_parents(parser: int, parents: list[int]) -> None = "rat_args_parents"
+extern def set_default(parser: int, site: int, name: str, shown: str | None, text: str | None) -> None = "rat_args_default"
+extern def start(parser: int, args: list[str] | None, allow_extras: bool) -> int = "rat_args_run"
+extern def next_text(run: int) -> tuple[int, str, bool] = "rat_args_next"
+extern def fail(run: int, message: str) -> None = "rat_args_fail"
+extern def finish(run: int) -> str | None = "rat_args_finish"
+extern def done(run: int) -> None = "rat_args_done"
+extern def extras(run: int) -> list[str] = "rat_args_extras"
+extern def names(run: int) -> list[str] = "rat_args_names"
+extern def is_given(run: int, name: str, site: int) -> bool = "rat_args_is_given"
+extern def is_default(run: int, name: str, site: int) -> bool = "rat_args_is_default"
+extern def is_const(run: int, name: str) -> bool = "rat_args_is_const"
+extern def flag(run: int, name: str) -> bool = "rat_args_flag"
+extern def sites(run: int, name: str) -> list[int] = "rat_args_sites"
+extern def text(run: int, name: str) -> str = "rat_args_text"
+extern def texts(run: int, name: str) -> list[str] = "rat_args_texts"
+extern def text_rows(run: int, name: str) -> list[list[str]] = "rat_args_text_rows"
+extern def made(run: int, name: str) -> int = "rat_args_made"
+extern def mades(run: int, name: str) -> list[int] = "rat_args_mades"
+extern def made_rows(run: int, name: str) -> list[list[int]] = "rat_args_made_rows"
+extern def help_text(parser: int) -> str = "rat_args_help"
+extern def usage_text(parser: int) -> str = "rat_args_usage"
+extern def print_error(text: str) -> None = "rat_args_print_error"
+extern def stop(parser: int, message: str) -> None = "rat_args_stop"
+extern def leave(status: int, message: str | None) -> None = "rat_args_exit"
+extern def program(parser: int) -> str = "rat_args_prog"
+
+SUPPRESS = "==SUPPRESS=="
+OPTIONAL = "?"
+ZERO_OR_MORE = "*"
+ONE_OR_MORE = "+"
+REMAINDER = "..."
+BooleanOptionalAction = "boolean"
+HelpFormatter = "HelpFormatter"
+RawDescriptionHelpFormatter = "RawDescriptionHelpFormatter"
+RawTextHelpFormatter = "RawTextHelpFormatter"
+ArgumentDefaultsHelpFormatter = "ArgumentDefaultsHelpFormatter"
+
+
+class ArgumentTypeError(Exception):
+    pass
+
+
+def known[T](value: T | None) -> T:
+    if value is None:
+        raise AttributeError("this argument is None")
+    return value
+
+
+# The compiler writes this class and this function anew for the arguments of the program.
+class Namespace:
+    def __init__(self, rat_run: int):
+        self.rat_names = names(rat_run)
+        self.rat_extras = extras(rat_run)
+
+
+def build(parser: int, args: list[str] | None, allow_extras: bool) -> Namespace:
+    run = start(parser, args, allow_extras)
+    return Namespace(run)
+
+
+class _MutuallyExclusiveGroup:
+    def __init__(self, rat_place: tuple[int, int, int]):
+        self.rat_place = rat_place
+
+    def add_argument(self, site: int, names: list[str], spec: list[str], required: bool, choices: list[str] | None, metavar: list[str] | None, help: str | None, shown: str | None, text: str | None, constant: str | None, version: str | None) -> None:
+        add(self.rat_place, site, names, spec, required, choices, metavar, help, shown, text, constant, version)
+
+
+class _ArgumentGroup:
+    def __init__(self, rat_place: tuple[int, int, int]):
+        self.rat_place = rat_place
+
+    def add_argument(self, site: int, names: list[str], spec: list[str], required: bool, choices: list[str] | None, metavar: list[str] | None, help: str | None, shown: str | None, text: str | None, constant: str | None, version: str | None) -> None:
+        add(self.rat_place, site, names, spec, required, choices, metavar, help, shown, text, constant, version)
+
+    def add_mutually_exclusive_group(self, required: bool = False) -> _MutuallyExclusiveGroup:
+        parser, group, _ = self.rat_place
+        return _MutuallyExclusiveGroup((parser, group, new_either(parser, group, required)))
+
+    def set_default(self, site: int, name: str, shown: str | None, text: str | None) -> None:
+        set_default(self.rat_place[0], site, name, shown, text)
+
+
+class ArgumentParser:
+    def __init__(self, prog: str | None = None, usage: str | None = None, description: str | None = None, epilog: str | None = None, parents: list[ArgumentParser] = [], formatter_class: str = "", add_help: bool = True, allow_abbrev: bool = True):
+        self.rat_id = new_parser(prog, usage, description, epilog, formatter_class, add_help, allow_abbrev)
+        if parents:
+            add_parents(self.rat_id, [p.rat_id for p in parents])
+
+    def add_argument(self, site: int, names: list[str], spec: list[str], required: bool, choices: list[str] | None, metavar: list[str] | None, help: str | None, shown: str | None, text: str | None, constant: str | None, version: str | None) -> None:
+        add((self.rat_id, -1, -1), site, names, spec, required, choices, metavar, help, shown, text, constant, version)
+
+    @property
+    def prog(self) -> str:
+        return program(self.rat_id)
+
+    def add_argument_group(self, title: str | None = None, description: str | None = None) -> _ArgumentGroup:
+        return _ArgumentGroup((self.rat_id, new_group(self.rat_id, title, description), -1))
+
+    def add_mutually_exclusive_group(self, required: bool = False) -> _MutuallyExclusiveGroup:
+        return _MutuallyExclusiveGroup((self.rat_id, -1, new_either(self.rat_id, -1, required)))
+
+    def add_subparsers(self, site: int, dest: str | None = None, required: bool = False, help: str | None = None, metavar: str | None = None, title: str | None = None, description: str | None = None, prog: str | None = None) -> _SubParsersAction:
+        return _SubParsersAction(self.rat_id, new_commands(self.rat_id, site, dest, required, help, metavar, title, description, prog))
+
+    def set_default(self, site: int, name: str, shown: str | None, text: str | None) -> None:
+        set_default(self.rat_id, site, name, shown, text)
+
+    def parse_args(self, args: list[str] | None = None) -> Namespace:
+        return build(self.rat_id, args, False)
+
+    def parse_known_args(self, args: list[str] | None = None) -> tuple[Namespace, list[str]]:
+        found = build(self.rat_id, args, True)
+        left = found.rat_extras.copy()
+        return (found, left)
+
+    def format_help(self) -> str:
+        return help_text(self.rat_id)
+
+    def format_usage(self) -> str:
+        return usage_text(self.rat_id)
+
+    def print_help(self) -> None:
+        print(help_text(self.rat_id), end="")
+
+    def print_usage(self) -> None:
+        print(usage_text(self.rat_id), end="")
+
+    def print_help_error(self) -> None:
+        print_error(help_text(self.rat_id))
+
+    def print_usage_error(self) -> None:
+        print_error(usage_text(self.rat_id))
+
+    def error(self, message: str) -> None:
+        stop(self.rat_id, message)
+
+    def exit(self, status: int = 0, message: str | None = None) -> None:
+        leave(status, message)
+
+
+class _SubParsersAction:
+    def __init__(self, rat_id: int, rat_index: int):
+        self.rat_id = rat_id
+        self.rat_index = rat_index
+
+    def add_parser(self, name: str, help: str | None = None, aliases: list[str] = [], prog: str | None = None, usage: str | None = None, description: str | None = None, epilog: str | None = None, parents: list[ArgumentParser] = [], formatter_class: str = "", add_help: bool = True, allow_abbrev: bool = True) -> ArgumentParser:
+        shown = prog if prog is not None else command_prog(self.rat_id, self.rat_index, name)
+        new = ArgumentParser(shown, usage, description, epilog, parents, formatter_class, add_help, allow_abbrev)
+        new_command(self.rat_id, self.rat_index, name, new.rat_id, aliases, help)
+        return new

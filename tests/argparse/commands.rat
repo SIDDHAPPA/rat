@@ -1,0 +1,56 @@
+import argparse
+import sys
+
+
+def show(args: argparse.Namespace) -> None:
+    print("show", args.name, args.all)
+
+
+def setkey(args: argparse.Namespace) -> None:
+    print("set", args.key, args.value, args.number)
+
+
+def add_common(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--dry-run", action="store_true", help="only say what would happen")
+    p.add_argument("--number", type=int)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="l", description="A test", formatter_class=argparse.RawTextHelpFormatter, allow_abbrev=False)
+    parser.add_argument("-q", "--quiet", help="less text\nin two lines", action="store_true")
+    commands = parser.add_subparsers(title="commands", description="all commands", dest="cmd", metavar="COMMAND")
+    p_show = commands.add_parser("show", help="shows things\n  nicely")
+    p_show.add_argument("name", nargs="?")
+    p_show.add_argument("--all", "-a", action="store_true")
+    p_show.set_defaults(func=show)
+    p_set = commands.add_parser("set", help="sets a key")
+    p_set.add_argument("key")
+    p_set.add_argument("value", nargs=argparse.REMAINDER)
+    p_set.set_defaults(func=setkey, number=4)
+    for p in (p_show, p_set):
+        add_common(p)
+    nested = commands.add_parser("remote", description="The remote things")
+    deeper = nested.add_subparsers(dest="what", required=True)
+    deeper.add_parser("add").add_argument("url")
+    deeper.add_parser("list")
+    args = parser.parse_args(argv)
+    print(args.quiet, args.cmd)
+    if args.cmd is None:
+        parser.print_help()
+        return 1
+    if args.cmd == "remote":
+        match args.what:
+            case "add":
+                print("adding", args.url)
+            case _:
+                print("other", args.what)
+        return 0
+    if not hasattr(args, "func"):
+        return 2
+    args.func(args)
+    print(args.dry_run)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

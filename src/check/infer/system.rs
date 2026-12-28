@@ -1,6 +1,7 @@
 //! Checking files and the `os` and `sys` modules.
 
 use super::*;
+use crate::check::text_methods::{Arg, TextMethod};
 
 impl<'a> Checker<'a> {
     pub(super) fn check_file_method_call(
@@ -49,6 +50,12 @@ impl<'a> Checker<'a> {
                 }
                 Type::None
             }
+            "fileno" => {
+                if !args.is_empty() {
+                    self.diags.push(Diagnostic::new("`fileno` takes no arguments", span));
+                }
+                Type::Int
+            }
             other => {
                 self.diags.push(
                     Diagnostic::new(format!("`File` has no method `{}`", other), span)
@@ -65,6 +72,30 @@ impl<'a> Checker<'a> {
             },
         );
         ret
+    }
+
+    /// Checks a method of a file that was opened with a mode such as `"rb"`.
+    pub(super) fn check_binary_file_call(&mut self, call_id: NodeId, method: &str, args: &[CallArg], span: Span) -> Type {
+        let (params, ret): (&'static [_], fn() -> Type) = match method {
+            "read" => (&[("", Arg::IntOrNone, Some("None"))], || Type::Bytes),
+            "readline" => (&[], || Type::Bytes),
+            "readlines" => (&[], || Type::List(Box::new(Type::Bytes))),
+            "write" => (&[("", Arg::Bytes, None)], || Type::Int),
+            "tell" | "fileno" => (&[], || Type::Int),
+            "seek" => (&[("", Arg::Int, None), ("", Arg::Int, Some("0"))], || Type::Int),
+            "close" | "flush" => (&[], || Type::None),
+            _ => {
+                args.iter().for_each(|a| {
+                    self.check_expr(&a.value, None, false);
+                });
+                let message = format!("a binary file has no method `{}`", method);
+                self.diags.push(Diagnostic::new(message, span).with_help(format!("supported methods: {}", BINARY_FILE_METHODS.join(", "))));
+                return Type::Unknown;
+            }
+        };
+        let spec = TextMethod { params, ret };
+        let kind = CallKind::FileMethod(format!("{}{}", BINARY, method));
+        self.check_table_call(call_id, method, kind, &spec, args, span)
     }
 
     /// Type-check positional arguments of a module function against `params`.

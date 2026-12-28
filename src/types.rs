@@ -6,6 +6,7 @@ pub enum Type {
     Float,
     Bool,
     Str,
+    Bytes,
     None,
     List(Box<Type>),
     Set(Box<Type>),
@@ -24,6 +25,8 @@ pub enum Type {
     Gen(Box<Type>),
     Mutex(Box<Type>),
     File,
+    /// A file opened with a mode such as `"rb"`.
+    BinaryFile,
     Fn(Vec<Type>, Box<Type>),
     Param(String),
     Exception,
@@ -87,6 +90,7 @@ impl Type {
             Type::Float => "float",
             Type::Bool => "bool",
             Type::Str => "str",
+            Type::Bytes => "bytes",
             Type::List(_) => "list",
             Type::Set(_) => "set",
             Type::Dict(_, _) => "dict",
@@ -201,7 +205,7 @@ impl Type {
     /// `is_hashable`: is this type parameter, class or enum one?
     pub fn is_valid_dict_key(&self, is_hashable: &dyn Fn(&Type) -> bool) -> bool {
         match self {
-            Type::Int | Type::Str | Type::Bool => true,
+            Type::Int | Type::Str | Type::Bytes | Type::Bool => true,
             Type::Param(_) | Type::Class(_) | Type::Enum(..) => is_hashable(self),
             Type::Tuple(ts) => !ts.is_empty() && ts.iter().all(|t| t.is_valid_dict_key(is_hashable)),
             _ => false,
@@ -261,6 +265,7 @@ impl Type {
             Type::Float => "float".into(),
             Type::Bool => "bool".into(),
             Type::Str => "str".into(),
+            Type::Bytes => "bytes".into(),
             Type::None => "None".into(),
             Type::List(t) => format!("list[{}]", t.display()),
             Type::Set(t) => format!("set[{}]", t.display()),
@@ -285,6 +290,7 @@ impl Type {
             Type::Gen(inner) => format!("Iterator[{}]", inner.display()),
             Type::Mutex(inner) => format!("Mutex[{}]", inner.display()),
             Type::File => "File".into(),
+            Type::BinaryFile => "BinaryIO".into(),
             Type::Fn(ps, r) => {
                 let inner: Vec<String> = ps.iter().map(|t| t.display()).collect();
                 format!("Callable[[{}], {}]", inner.join(", "), r.display())
@@ -317,6 +323,7 @@ impl Type {
             Type::Float => "f64".into(),
             Type::Bool => "bool".into(),
             Type::Str => "String".into(),
+            Type::Bytes => "RatBytes".into(),
             Type::None => "()".into(),
             Type::List(t) => format!("Vec<{}>", t.to_rust_with(dyn_classes, shared)),
             Type::Set(t) => format!("std::collections::BTreeSet<{}>", t.to_rust_with(dyn_classes, shared)),
@@ -379,7 +386,7 @@ impl Type {
             Type::Task(inner) => format!("RatTask<{}>", inner.to_rust_with(dyn_classes, shared)),
             Type::Gen(inner) => format!("RatGen<{}>", inner.to_rust_with(dyn_classes, shared)),
             Type::Mutex(inner) => format!("RatMutex<{}>", inner.to_rust_with(dyn_classes, shared)),
-            Type::File => "RatFile".into(),
+            Type::File | Type::BinaryFile => "RatFile".into(),
             Type::Fn(ps, r) => {
                 let args_ty = if ps.is_empty() {
                     "()".to_string()
@@ -424,7 +431,8 @@ impl Type {
                 Some((**t).clone())
             }
             Type::Str | Type::File => Some(Type::Str),
-            Type::Range => Some(Type::Int),
+            Type::Range | Type::Bytes => Some(Type::Int),
+            Type::BinaryFile => Some(Type::Bytes),
             Type::Dict(k, _) => Some((**k).clone()),
             Type::Enumerate(t) => Some(Type::Tuple(vec![Type::Int, (**t).clone()])),
             Type::Zip(a, b) => Some(Type::Tuple(vec![(**a).clone(), (**b).clone()])),

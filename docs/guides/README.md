@@ -7,10 +7,11 @@ New to the language? The [tutorial](../01-getting-started.md) explains it from t
 | I want to... | Guide |
 |---|---|
 | move a Python program to Rat | [Move from Python](from-python.md) |
-| take arguments, read input, and end with a status | [Write a command-line program](command-line.md) |
+| take arguments and options, read input, and run other programs | [Write a command-line program](command-line.md) |
 | read, write and find files | [Read and write files](files.md) |
 | read settings or data from JSON | [Work with JSON](json.md) |
-| read a table from Excel or a database | [Work with CSV tables](csv.md) |
+| read a table from Excel | [Work with CSV tables](csv.md) |
+| keep a lot of data, and search it | [Store data in a database](database.md) |
 | clean, search and change text | [Work with text](text.md) |
 | calculate with dates | [Work with dates](dates.md) |
 | see what my program is doing | [Log and find mistakes](logging.md) |

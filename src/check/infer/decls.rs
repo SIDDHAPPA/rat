@@ -1091,7 +1091,9 @@ impl<'a> Checker<'a> {
                 "float" => Type::Float,
                 "bool" => Type::Bool,
                 "str" => Type::Str,
+                "bytes" => Type::Bytes,
                 "File" | "TextIO" => Type::File,
+                "BinaryIO" => Type::BinaryFile,
                 "None" => Type::None,
                 "list" | "List" => {
                     self.diags.push(Diagnostic::new(

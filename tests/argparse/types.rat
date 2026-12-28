@@ -1,0 +1,36 @@
+import argparse
+import os
+import time
+from pathlib import Path
+
+def guess():
+    return 5
+
+def cores() -> int:
+    return 3
+
+parser = argparse.ArgumentParser(prog="m")
+parser.add_argument("--jobs", type=int, default=guess())
+parser.add_argument("--cores", type=int, default=cores())
+parser.add_argument("--dir", type=Path, default=Path.home() / "x")
+parser.add_argument("--dir2", type=Path, default="/tmp")
+parser.add_argument("--cwd", default=os.getcwd())
+parser.add_argument("--env", default=os.getenv("NOPE_X"))
+parser.add_argument("--env2", type=int, default=os.getenv("NOPE_X", "12"))
+parser.add_argument("--mix", default=0)
+parser.add_argument("--flag", type=bool, default=False)
+parser.add_argument("--none", type=int, default=None)
+parser.add_argument("--lst", nargs="+", default=[])
+parser.add_argument("--both", nargs="?", const=True, default=False)
+parser.add_argument("--tup", type=int, nargs=2, default=[1, 2])
+parser.add_argument("-V", action="version", version="m 1")
+args = parser.parse_args()
+print(args.jobs + args.cores, args.dir.name, args.dir2, args.cwd == os.getcwd(), args.env, args.env2 + 1)
+print(args.mix, args.flag, args.none, args.lst, args.both, args.tup[0])
+if args.none is None:
+    args.none = 9
+print(args.none + 1)
+for item in args.lst:
+    print(item)
+args.lst.append("z")
+print(args.lst, len(args.lst))

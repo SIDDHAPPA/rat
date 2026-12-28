@@ -1,0 +1,4 @@
+import argparse
+parser = argparse.ArgumentParser()
+parser.add_argument("--sum", action="store_const", const=sum, default=max)
+print(parser.parse_args())

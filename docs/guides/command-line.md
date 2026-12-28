@@ -1,11 +1,55 @@
 # Write a command-line program
 
-## Take arguments
+## Take arguments and options
+
+[`argparse`](../library/argparse.md) reads the arguments, checks them, and writes a help page.
+
+> **Note:** this needs a version of Rat newer than 1.0.5. `rat --version` shows yours. With an older one, use [`sys.argv`](#without-argparse).
+
+```python
+# file: repeat.rat
+import argparse
+
+parser = argparse.ArgumentParser(description="Prints a text several times.")
+parser.add_argument("text", help="what to print")
+parser.add_argument("-t", "--times", type=int, default=1, help="how often (default: %(default)s)")
+parser.add_argument("--loud", action="store_true", help="in capitals")
+args = parser.parse_args()
+for _ in range(args.times):
+    print(args.text.upper() if args.loud else args.text)
+```
+
+```bash
+rat run repeat.rat hello --times 2 --loud
+rat run repeat.rat --help
+```
+
+Rat knows the types: `args.times` is an `int`, and a typo such as `args.tmies` is found before the program runs. For commands such as `todo add`, see [Commands](../library/argparse.md#commands).
+
+## Run other programs
+
+[`subprocess`](../library/subprocess.md) runs a command and gives its output:
+
+```python
+import subprocess
+
+
+def branch() -> str | None:
+    r = subprocess.run(["git", "branch", "--show-current"], capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+print(branch() or "not a git folder")
+```
+
+This needs a version of Rat newer than 1.0.5, too.
+
+## Without argparse
 
 `sys.argv` has the arguments as texts. Position `0` is the program itself.
 
 ```python
-# file: repeat.rat
+# file: repeat2.rat
 import sys
 
 
@@ -24,47 +68,10 @@ def main():
 ```
 
 ```bash
-rat run repeat.rat hello 2
+rat run repeat2.rat hello 2
 ```
 
 Messages about mistakes go to `sys.stderr`, so they don't end up in a file when somebody writes `> out.txt`. The status `2` tells other programs that the arguments were wrong; `0` means that all went well.
-
-## Take options
-
-A small function is enough for options such as `--loud` and `--times=3`:
-
-```python
-class Options:
-    loud: bool = False
-    times: int = 1
-    names: list[str] = []
-
-
-def parse(args: list[str]) -> Options:
-    options = Options()
-    for arg in args:
-        if arg == "--loud":
-            options.loud = True
-        elif arg.startswith("--times="):
-            options.times = int(arg.removeprefix("--times="))
-        elif arg.startswith("-"):
-            raise ValueError(f"unknown option {arg}")
-        else:
-            options.names.append(arg)
-    return options
-
-
-o = parse(["--loud", "ann", "--times=2", "bob"])
-for name in o.names:
-    print(" ".join([name.upper() if o.loud else name] * o.times))
-```
-
-```text
-ANN ANN
-BOB BOB
-```
-
-In a real program, call it with `sys.argv[1:]`.
 
 ## Ask a question
 
@@ -106,5 +113,5 @@ cat names.txt | rat run longest.rat
 
 ```bash
 rat build repeat.rat -o repeat
-./repeat hello 2
+./repeat hello --times 2
 ```

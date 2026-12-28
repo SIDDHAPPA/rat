@@ -16,6 +16,7 @@ pub(super) fn is_condition_type(ty: &Type) -> bool {
             | Type::Int
             | Type::Float
             | Type::Str
+            | Type::Bytes
             | Type::List(_)
             | Type::Set(_)
             | Type::Dict(_, _)
@@ -219,7 +220,7 @@ pub(super) fn collect_free_vars_expr(e: &Expr, out: &mut HashSet<String>) {
         }
         ExprKind::Int(_)
         | ExprKind::Float(_)
-        | ExprKind::Str(_)
+        | ExprKind::Str(_) | ExprKind::Bytes(_)
         | ExprKind::Bool(_)
         | ExprKind::None => {}
     }
@@ -265,7 +266,12 @@ impl Checker<'_> {
     pub(super) fn none_help(&self, e: &Expr) -> Option<String> {
         let path = field_path(e)?;
         let mut property = None;
-        e.walk(&mut |e| property = property.take().or(self.typed.property_reads.get(&e.id)));
+        // A check says enough about the arguments of the program.
+        let is_argument = |e: &Expr| {
+            let ExprKind::Attr { value, .. } = &e.kind else { return false };
+            matches!(self.typed.node_types.get(&value.id), Some(Type::Class(c)) if c == crate::argparse::NAMESPACE)
+        };
+        e.walk(&mut |e| property = property.take().or(self.typed.property_reads.get(&e.id).filter(|_| !is_argument(e))));
         Some(match property {
             Some(name) => format!(
                 "a property can give something else each time, so store it first: `{0} = {1}`, then check `if {0} is not None:`",
@@ -276,6 +282,9 @@ impl Checker<'_> {
     }
 
     pub(super) fn optional_operand_help(&self, left: &Expr, lt: &Type, right: &Expr, rt: &Type) -> Option<String> {
+        if let Some(t) = [lt, rt].into_iter().find(|t| super::database::is_database_value(t)) {
+            return union_help(left, t);
+        }
         for (e, t) in [(left, lt), (right, rt)] {
             if let (Type::Optional(_), Some(help)) = (t, self.none_help(e)) {
                 return Some(help);
@@ -294,7 +303,7 @@ pub(super) fn holds_union(ty: &Type) -> bool {
 
 /// The type to write for something that is an `a` or a `b`, where these are simple types.
 pub(super) fn mixed_type(a: &Type, b: &Type) -> Option<String> {
-    let is_simple = |t: &Type| matches!(t, Type::Int | Type::Float | Type::Bool | Type::Str);
+    let is_simple = |t: &Type| matches!(t, Type::Int | Type::Float | Type::Bool | Type::Str | Type::Bytes);
     (is_simple(a) && is_simple(b) && a != b).then(|| Type::union(vec![a.clone(), b.clone()]).display())
 }
 
@@ -305,6 +314,9 @@ pub(super) fn union_help(expr: &Expr, ty: &Type) -> Option<String> {
         t => t.builtin_name().map(|n| n.to_string()),
     })?;
     let name = field_path(expr).unwrap_or_else(|| "x".to_string());
+    if super::database::is_database_value(ty) {
+        return Some("a value of a database can have any type: write it, as in `n: int = row[0]`, or for all rows: `rows: list[tuple[int, str]] = cursor.fetchall()`".to_string());
+    }
     if ty.members().is_some_and(|ts| ts.iter().all(|t| t.is_numeric())) {
         return Some(format!("write `float({})` first", name));
     }

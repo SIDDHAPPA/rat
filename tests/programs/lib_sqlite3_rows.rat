@@ -1,0 +1,66 @@
+import json
+import sqlite3
+from dataclasses import dataclass
+
+@dataclass
+class Task:
+    id: int
+    title: str
+    done: bool
+    cost: float | None
+
+class Store:
+    def __init__(self, path: str) -> None:
+        self.db = sqlite3.connect(path)
+        self.db.row_factory = sqlite3.Row
+        self.db.execute("CREATE TABLE tasks (id INTEGER PRIMARY KEY, title TEXT, done INTEGER, cost REAL)")
+
+    def add(self, title: str, cost: float | None = None) -> int:
+        with self.db:
+            cur = self.db.execute("INSERT INTO tasks (title, done, cost) VALUES (?, ?, ?)", (title, False, cost))
+        return cur.lastrowid
+
+    def all(self) -> list[Task]:
+        return [Task(r["id"], r["title"], bool(r["done"]), r["cost"]) for r in self.db.execute("SELECT * FROM tasks ORDER BY id")]
+
+    def pairs(self) -> list[tuple[int, str]]:
+        return self.db.execute("SELECT id, title FROM tasks").fetchall()
+
+    def find(self, id: int) -> tuple[str, float | None] | None:
+        return self.db.execute("SELECT title, cost FROM tasks WHERE id = ?", (id,)).fetchone()
+
+    def finish(self, id: int) -> bool:
+        with self.db:
+            return self.db.execute("UPDATE tasks SET done = 1 WHERE id = ?", (id,)).rowcount > 0
+
+s = Store(":memory:")
+print(s.add("one"), s.add("two", 2.5), s.add("it's; DROP TABLE tasks"))
+print(s.all())
+print(s.finish(2), s.finish(9))
+print([t.title for t in s.all() if t.done])
+print([(a, b) for a, b in s.pairs()] == [(1, "one"), (2, "two"), (3, "it's; DROP TABLE tasks")])
+found = s.find(2)
+if found is not None:
+    title, cost = found
+    print(title.upper(), cost)
+print(s.find(77) is None)
+row = s.db.execute("SELECT id, title, cost FROM tasks WHERE id = 1").fetchone()
+if row is not None:
+    print(row["cost"] is None, row["title"] == "one", row["id"] == "one", row["cost"] == 1, row["cost"] == "x", row["id"] != 1)
+    if row["id"] == 1:
+        print("yes")
+    value = row["title"]
+    if isinstance(value, str):
+        print(value.upper())
+print(json.dumps([{"id": t.id, "title": t.title} for t in s.all()]))
+a = s.db.cursor()
+b = s.db.cursor()
+a.execute("SELECT id FROM tasks")
+b.execute("SELECT title FROM tasks")
+other = a
+print(a.fetchone()[0], b.fetchone()[0], other.fetchone()[0], a.fetchone()[0], a.fetchone())
+total = 0
+for (n,) in s.db.execute("SELECT id FROM tasks").fetchall():
+    k: int = n
+    total += k
+print(total)

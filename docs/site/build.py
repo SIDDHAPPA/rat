@@ -25,13 +25,13 @@ MENU = [
     ]),
     ("How-to guides", "guides/README", [
         ("Start here", ["guides/README", "guides/from-python"]),
-        ("Everyday tasks", ["guides/command-line", "guides/files", "guides/json", "guides/csv", "guides/text",
+        ("Everyday tasks", ["guides/command-line", "guides/files", "guides/json", "guides/csv", "guides/database", "guides/text",
                             "guides/dates", "guides/logging", "guides/internet", "guides/web"]),
         ("Better programs", ["guides/data-structures", "guides/testing", "guides/speed", "guides/parallel"]),
     ]),
     ("Library", "14-standard-library", [
         ("Overview", ["14-standard-library"]),
-        ("Built in, no import", ["library/functions", "library/numbers", "library/str", "library/list", "library/tuple",
+        ("Built in, no import", ["library/functions", "library/numbers", "library/str", "library/bytes", "library/list", "library/tuple",
                                  "library/dict", "library/set", "library/file", "library/threads", "library/exceptions"]),
         ("Numbers", ["library/math", "library/random", "library/statistics"]),
         ("Text", ["library/re", "library/string", "library/textwrap"]),
@@ -39,8 +39,8 @@ MENU = [
                   "library/datetime"]),
         ("Functions and loops", ["library/itertools", "library/functools", "library/operator"]),
         ("Files and formats", ["library/pathlib", "library/os", "library/os-path", "library/glob", "library/json",
-                               "library/csv"]),
-        ("Programs", ["library/sys", "library/time", "library/logging", "library/asyncio", "library/requests",
+                               "library/csv", "library/sqlite3", "library/base64", "library/hashlib", "library/hmac"]),
+        ("Programs", ["library/sys", "library/argparse", "library/subprocess", "library/time", "library/logging", "library/asyncio", "library/requests",
                       "library/web"]),
     ]),
     ("Reference", "16-reference", [
@@ -57,9 +57,9 @@ MENU_NAMES = {"14-standard-library": "All modules", "guides/README": "All guides
 KEYWORDS = set("""and as assert async await break class continue def del elif else except extern finally for from global if
 import in is lambda nonlocal not or pass raise return try use while with yield match case type""".split())
 CONSTANTS = {"True", "False", "None", "self"}
-TYPES = set("""int float str bool list dict set tuple Callable Iterator Iterable Optional Union Protocol Enum Mutex Task
+TYPES = set("""int float str bytes bool list dict set tuple Callable Iterator Iterable Optional Union Protocol Enum Mutex Task
 File Exception""".split())
-RAT_TOKEN = re.compile(r'''(?P<c>\#[^\n]*)|(?P<s>[rfRF]{0,2}(?:"""[\s\S]*?"""|\'\'\'[\s\S]*?\'\'\'|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'))
+RAT_TOKEN = re.compile(r'''(?P<c>\#[^\n]*)|(?P<s>[rfbRFB]{0,2}(?:"""[\s\S]*?"""|\'\'\'[\s\S]*?\'\'\'|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'))
 |(?P<d>^[ ]*@[\w.]+)|(?P<n>\b(?:0[xob][\da-fA-F_]+|\d[\d_]*(?:\.\d+)?(?:e[+-]?\d+)?)\b)|(?P<w>[^\W\d]\w*)|(?P<x>[\s\S])''', re.X | re.M)
 RUST_KEYWORDS = set("fn let mut pub use struct enum impl for while loop if else match return as in const static ref move where".split())
 

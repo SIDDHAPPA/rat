@@ -1,4 +1,5 @@
 extern def std_file(which: int) -> File = "rat_sys_file"
+extern def std_buffer(which: int) -> BinaryIO = "rat_sys_file"
 extern def platform_name() -> str = "rat_sys_platform"
 
 maxsize = 9223372036854775807

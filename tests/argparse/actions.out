@@ -1,0 +1,576 @@
+$ 80 -h
+usage: h [-h] [--host HOST] [--timeout TIMEOUT] [--retry [RETRY]] (-a | -b |
+         --letter LETTER) [--cache | --no-cache] [--quick] [-I INCLUDE]
+         [--pair PAIR PAIR] [-O {0,1,2,3}] [--maybe MAYBE]
+         [--with-dash WITH_DASH] [--extend EXTEND [EXTEND ...]] [--one]
+         [--two]
+         first first [rest ...]
+
+positional arguments:
+  first                 two texts
+  rest                  numbers (default: None)
+
+options:
+  -h, --help            show this help message and exit
+  -a                    letter A (default: None)
+  -b                    letter B (default: None)
+  --letter LETTER
+  --cache, --no-cache   use the cache (default: True)
+  --quick
+  -I, --include INCLUDE
+                        a folder with a very long help text that has to go
+                        over two lines at least (default: ['base'])
+  --pair PAIR PAIR
+  -O {0,1,2,3}
+  --maybe MAYBE         maybe
+  --with-dash WITH_DASH
+                        100% sure (default: None)
+  --extend EXTEND [EXTEND ...]
+  --one
+  --two
+
+network:
+  Everything about the network, which needs a rather long description to be
+  wrapped here.
+
+  --host HOST           the host (default: localhost)
+  --timeout TIMEOUT     seconds (default: 2.5)
+  --retry [RETRY]       tries (default: 1)
+= 0
+$ 80 a|b|-a
+Namespace(first=['a', 'b'], rest=[], host='localhost', timeout=2.5, retry=1, letter='A', cache=True, slow=True, include=['base'], pair=None, O=0, secret=None, with_dash=None, extend=None, both=None) []
+False None none
+['a', 'b'] 0 2 A
+= 0
+$ 80 a|b|1|2.5|-b
+Namespace(first=['a', 'b'], rest=[1.0, 2.5], host='localhost', timeout=2.5, retry=1, letter='B', cache=True, slow=True, include=['base'], pair=None, O=0, secret=None, with_dash=None, extend=None, both=None) []
+False None none
+['a', 'b'] 2 2 B
+= 0
+$ 80 a|b|1|x|-b
+usage: h [-h] [--host HOST] [--timeout TIMEOUT] [--retry [RETRY]] (-a | -b |
+         --letter LETTER) [--cache | --no-cache] [--quick] [-I INCLUDE]
+         [--pair PAIR PAIR] [-O {0,1,2,3}] [--maybe MAYBE]
+         [--with-dash WITH_DASH] [--extend EXTEND [EXTEND ...]] [--one]
+         [--two]
+         first first [rest ...]
+h: error: argument rest: invalid float value: 'x'
+= 2
+$ 80 a|b
+usage: h [-h] [--host HOST] [--timeout TIMEOUT] [--retry [RETRY]] (-a | -b |
+         --letter LETTER) [--cache | --no-cache] [--quick] [-I INCLUDE]
+         [--pair PAIR PAIR] [-O {0,1,2,3}] [--maybe MAYBE]
+         [--with-dash WITH_DASH] [--extend EXTEND [EXTEND ...]] [--one]
+         [--two]
+         first first [rest ...]
+h: error: one of the arguments -a -b --letter is required
+= 2
+$ 80 a|-a
+usage: h [-h] [--host HOST] [--timeout TIMEOUT] [--retry [RETRY]] (-a | -b |
+         --letter LETTER) [--cache | --no-cache] [--quick] [-I INCLUDE]
+         [--pair PAIR PAIR] [-O {0,1,2,3}] [--maybe MAYBE]
+         [--with-dash WITH_DASH] [--extend EXTEND [EXTEND ...]] [--one]
+         [--two]
+         first first [rest ...]
+h: error: the following arguments are required: first
+= 2
+$ 80 a|b|-a|-b
+usage: h [-h] [--host HOST] [--timeout TIMEOUT] [--retry [RETRY]] (-a | -b |
+         --letter LETTER) [--cache | --no-cache] [--quick] [-I INCLUDE]
+         [--pair PAIR PAIR] [-O {0,1,2,3}] [--maybe MAYBE]
+         [--with-dash WITH_DASH] [--extend EXTEND [EXTEND ...]] [--one]
+         [--two]
+         first first [rest ...]
+h: error: argument -b: not allowed with argument -a
+= 2
+$ 80 a|b|-a|--letter|c
+usage: h [-h] [--host HOST] [--timeout TIMEOUT] [--retry [RETRY]] (-a | -b |
+         --letter LETTER) [--cache | --no-cache] [--quick] [-I INCLUDE]
+         [--pair PAIR PAIR] [-O {0,1,2,3}] [--maybe MAYBE]
+         [--with-dash WITH_DASH] [--extend EXTEND [EXTEND ...]] [--one]
+         [--two]
+         first first [rest ...]
+h: error: argument --letter: not allowed with argument -a
+= 2
+$ 80 a|b|--letter|c|--retry
+Namespace(first=['a', 'b'], rest=[], host='localhost', timeout=2.5, retry=5, letter='c', cache=True, slow=True, include=['base'], pair=None, O=0, secret=None, with_dash=None, extend=None, both=None) []
+False None none
+['a', 'b'] 0 6 c
+= 0
+$ 80 a|b|--letter|c|--retry|3
+Namespace(first=['a', 'b'], rest=[], host='localhost', timeout=2.5, retry=3, letter='c', cache=True, slow=True, include=['base'], pair=None, O=0, secret=None, with_dash=None, extend=None, both=None) []
+False None none
+['a', 'b'] 0 4 c
+= 0
+$ 80 a|b|--letter|c|--retry|--|3
+Namespace(first=['a', 'b'], rest=[3.0], host='localhost', timeout=2.5, retry=5, letter='c', cache=True, slow=True, include=['base'], pair=None, O=0, secret=None, with_dash=None, extend=None, both=None) []
+False None none
+['a', 'b'] 1 6 c
+= 0
+$ 80 a|b|--letter|c|--retry|x
+usage: h [-h] [--host HOST] [--timeout TIMEOUT] [--retry [RETRY]] (-a | -b |
+         --letter LETTER) [--cache | --no-cache] [--quick] [-I INCLUDE]
+         [--pair PAIR PAIR] [-O {0,1,2,3}] [--maybe MAYBE]
+         [--with-dash WITH_DASH] [--extend EXTEND [EXTEND ...]] [--one]
+         [--two]
+         first first [rest ...]
+h: error: argument --retry: invalid int value: 'x'
+= 2
+$ 80 a|b|-a|--no-cache|--quick
+Namespace(first=['a', 'b'], rest=[], host='localhost', timeout=2.5, retry=1, letter='A', cache=False, slow=False, include=['base'], pair=None, O=0, secret=None, with_dash=None, extend=None, both=None) []
+False None none
+['a', 'b'] 0 2 A
+= 0
+$ 80 a|b|-a|--cache|--no-c
+Namespace(first=['a', 'b'], rest=[], host='localhost', timeout=2.5, retry=1, letter='A', cache=False, slow=True, include=['base'], pair=None, O=0, secret=None, with_dash=None, extend=None, both=None) []
+False None none
+['a', 'b'] 0 2 A
+= 0
+$ 80 a|b|-a|-I|x|-Iy|--include=z
+Namespace(first=['a', 'b'], rest=[], host='localhost', timeout=2.5, retry=1, letter='A', cache=True, slow=True, include=['base', 'x', 'y', 'z'], pair=None, O=0, secret=None, with_dash=None, extend=None, both=None) []
+False None none
+['a', 'b'] 0 2 A
+= 0
+$ 80 a|b|-a|--pair|1|2|--pair|3|4
+Namespace(first=['a', 'b'], rest=[], host='localhost', timeout=2.5, retry=1, letter='A', cache=True, slow=True, include=['base'], pair=[[1, 2], [3, 4]], O=0, secret=None, with_dash=None, extend=None, both=None) []
+False None none
+['a', 'b'] 0 2 A
+= 0
+$ 80 a|b|-a|--pair|1
+usage: h [-h] [--host HOST] [--timeout TIMEOUT] [--retry [RETRY]] (-a | -b |
+         --letter LETTER) [--cache | --no-cache] [--quick] [-I INCLUDE]
+         [--pair PAIR PAIR] [-O {0,1,2,3}] [--maybe MAYBE]
+         [--with-dash WITH_DASH] [--extend EXTEND [EXTEND ...]] [--one]
+         [--two]
+         first first [rest ...]
+h: error: argument --pair: expected 2 arguments
+= 2
+$ 80 a|b|-a|--pair|1|x
+usage: h [-h] [--host HOST] [--timeout TIMEOUT] [--retry [RETRY]] (-a | -b |
+         --letter LETTER) [--cache | --no-cache] [--quick] [-I INCLUDE]
+         [--pair PAIR PAIR] [-O {0,1,2,3}] [--maybe MAYBE]
+         [--with-dash WITH_DASH] [--extend EXTEND [EXTEND ...]] [--one]
+         [--two]
+         first first [rest ...]
+h: error: argument --pair: invalid int value: 'x'
+= 2
+$ 80 a|b|-a|-O3
+Namespace(first=['a', 'b'], rest=[], host='localhost', timeout=2.5, retry=1, letter='A', cache=True, slow=True, include=['base'], pair=None, O=3, secret=None, with_dash=None, extend=None, both=None) []
+False None none
+['a', 'b'] 0 2 A
+= 0
+$ 80 a|b|-a|-O|4
+usage: h [-h] [--host HOST] [--timeout TIMEOUT] [--retry [RETRY]] (-a | -b |
+         --letter LETTER) [--cache | --no-cache] [--quick] [-I INCLUDE]
+         [--pair PAIR PAIR] [-O {0,1,2,3}] [--maybe MAYBE]
+         [--with-dash WITH_DASH] [--extend EXTEND [EXTEND ...]] [--one]
+         [--two]
+         first first [rest ...]
+h: error: argument -O: invalid choice: '4' (choose from '0', '1', '2', '3')
+= 2
+$ 80 a|b|-a|-O=2
+Namespace(first=['a', 'b'], rest=[], host='localhost', timeout=2.5, retry=1, letter='A', cache=True, slow=True, include=['base'], pair=None, O=2, secret=None, with_dash=None, extend=None, both=None) []
+False None none
+['a', 'b'] 0 2 A
+= 0
+$ 80 a|b|-a|--secret|s|--maybe|m
+Namespace(first=['a', 'b'], rest=[], host='localhost', timeout=2.5, retry=1, letter='A', cache=True, slow=True, include=['base'], pair=None, O=0, secret='s', with_dash=None, extend=None, both=None, maybe='m') []
+True None m
+['a', 'b'] 0 2 A
+= 0
+$ 80 a|b|-a|--unknown|u|--other=3|4
+usage: h [-h] [--host HOST] [--timeout TIMEOUT] [--retry [RETRY]] (-a | -b |
+         --letter LETTER) [--cache | --no-cache] [--quick] [-I INCLUDE]
+         [--pair PAIR PAIR] [-O {0,1,2,3}] [--maybe MAYBE]
+         [--with-dash WITH_DASH] [--extend EXTEND [EXTEND ...]] [--one]
+         [--two]
+         first first [rest ...]
+h: error: argument rest: invalid float value: 'u'
+= 2
+$ 80 a|b|-a|--with-dash|q|--with|q2
+Namespace(first=['a', 'b'], rest=[], host='localhost', timeout=2.5, retry=1, letter='A', cache=True, slow=True, include=['base'], pair=None, O=0, secret=None, with_dash='q2', extend=None, both=None) []
+False q2 none
+['a', 'b'] 0 2 A
+= 0
+$ 80 a|b|-a|--extend|1|2|--extend|3
+Namespace(first=['a', 'b'], rest=[], host='localhost', timeout=2.5, retry=1, letter='A', cache=True, slow=True, include=['base'], pair=None, O=0, secret=None, with_dash=None, extend=[1, 2, 3], both=None) []
+False None none
+['a', 'b'] 0 2 A
+= 0
+$ 80 a|b|-a|--extend
+usage: h [-h] [--host HOST] [--timeout TIMEOUT] [--retry [RETRY]] (-a | -b |
+         --letter LETTER) [--cache | --no-cache] [--quick] [-I INCLUDE]
+         [--pair PAIR PAIR] [-O {0,1,2,3}] [--maybe MAYBE]
+         [--with-dash WITH_DASH] [--extend EXTEND [EXTEND ...]] [--one]
+         [--two]
+         first first [rest ...]
+h: error: argument --extend: expected at least one argument
+= 2
+$ 80 a|b|-a|--one|--two|--one
+Namespace(first=['a', 'b'], rest=[], host='localhost', timeout=2.5, retry=1, letter='A', cache=True, slow=True, include=['base'], pair=None, O=0, secret=None, with_dash=None, extend=None, both=[1, 2, 1]) []
+False None none
+['a', 'b'] 0 2 A
+4
+= 0
+$ 80 a|b|-a|--o
+Namespace(first=['a', 'b'], rest=[], host='localhost', timeout=2.5, retry=1, letter='A', cache=True, slow=True, include=['base'], pair=None, O=0, secret=None, with_dash=None, extend=None, both=[1]) []
+False None none
+['a', 'b'] 0 2 A
+1
+= 0
+$ 80 a|b|-a|--timeout|1e3|--host=
+Namespace(first=['a', 'b'], rest=[], host='', timeout=1000.0, retry=1, letter='A', cache=True, slow=True, include=['base'], pair=None, O=0, secret=None, with_dash=None, extend=None, both=None) []
+False None none
+['a', 'b'] 0 2 A
+= 0
+$ 80 a|b|-a|--timeout|nan
+Namespace(first=['a', 'b'], rest=[], host='localhost', timeout=nan, retry=1, letter='A', cache=True, slow=True, include=['base'], pair=None, O=0, secret=None, with_dash=None, extend=None, both=None) []
+False None none
+['a', 'b'] 0 2 A
+= 0
+$ 80 a|b|-a|--timeout|1_0|--retry|1_0
+Namespace(first=['a', 'b'], rest=[], host='localhost', timeout=10.0, retry=10, letter='A', cache=True, slow=True, include=['base'], pair=None, O=0, secret=None, with_dash=None, extend=None, both=None) []
+False None none
+['a', 'b'] 0 11 A
+= 0
+$ 80 a|b|-a|--timeout| 3 
+Namespace(first=['a', 'b'], rest=[], host='localhost', timeout=3.0, retry=1, letter='A', cache=True, slow=True, include=['base'], pair=None, O=0, secret=None, with_dash=None, extend=None, both=None) []
+False None none
+['a', 'b'] 0 2 A
+= 0
+$ 80 a|-a|b
+usage: h [-h] [--host HOST] [--timeout TIMEOUT] [--retry [RETRY]] (-a | -b |
+         --letter LETTER) [--cache | --no-cache] [--quick] [-I INCLUDE]
+         [--pair PAIR PAIR] [-O {0,1,2,3}] [--maybe MAYBE]
+         [--with-dash WITH_DASH] [--extend EXTEND [EXTEND ...]] [--one]
+         [--two]
+         first first [rest ...]
+h: error: the following arguments are required: first
+= 2
+$ 80 a|-a|b|3
+Namespace(first=['b', '3'], rest=[], host='localhost', timeout=2.5, retry=1, letter='A', cache=True, slow=True, include=['base'], pair=None, O=0, secret=None, with_dash=None, extend=None, both=None) ['a']
+False None none
+['b', '3'] 0 2 A
+= 0
+$ 80 -a|a|b|3|--host|x|4
+Namespace(first=['a', 'b'], rest=[3.0], host='x', timeout=2.5, retry=1, letter='A', cache=True, slow=True, include=['base'], pair=None, O=0, secret=None, with_dash=None, extend=None, both=None) ['4']
+False None none
+['a', 'b'] 1 2 A
+= 0
+$ 80 a|b|-a|-x|-y
+Namespace(first=['a', 'b'], rest=[], host='localhost', timeout=2.5, retry=1, letter='A', cache=True, slow=True, include=['base'], pair=None, O=0, secret=None, with_dash=None, extend=None, both=None) ['-x', '-y']
+False None none
+['a', 'b'] 0 2 A
+= 0
+$ 80 a|b|-a|-Ix=1|-O=
+usage: h [-h] [--host HOST] [--timeout TIMEOUT] [--retry [RETRY]] (-a | -b |
+         --letter LETTER) [--cache | --no-cache] [--quick] [-I INCLUDE]
+         [--pair PAIR PAIR] [-O {0,1,2,3}] [--maybe MAYBE]
+         [--with-dash WITH_DASH] [--extend EXTEND [EXTEND ...]] [--one]
+         [--two]
+         first first [rest ...]
+h: error: argument -O: invalid int value: ''
+= 2
+$ 80 a|b|-ab
+usage: h [-h] [--host HOST] [--timeout TIMEOUT] [--retry [RETRY]] (-a | -b |
+         --letter LETTER) [--cache | --no-cache] [--quick] [-I INCLUDE]
+         [--pair PAIR PAIR] [-O {0,1,2,3}] [--maybe MAYBE]
+         [--with-dash WITH_DASH] [--extend EXTEND [EXTEND ...]] [--one]
+         [--two]
+         first first [rest ...]
+h: error: argument -b: not allowed with argument -a
+= 2
+$ 80 a|b|-aO2
+Namespace(first=['a', 'b'], rest=[], host='localhost', timeout=2.5, retry=1, letter='A', cache=True, slow=True, include=['base'], pair=None, O=2, secret=None, with_dash=None, extend=None, both=None) []
+False None none
+['a', 'b'] 0 2 A
+= 0
+$ 80 a|b|-aO
+usage: h [-h] [--host HOST] [--timeout TIMEOUT] [--retry [RETRY]] (-a | -b |
+         --letter LETTER) [--cache | --no-cache] [--quick] [-I INCLUDE]
+         [--pair PAIR PAIR] [-O {0,1,2,3}] [--maybe MAYBE]
+         [--with-dash WITH_DASH] [--extend EXTEND [EXTEND ...]] [--one]
+         [--two]
+         first first [rest ...]
+h: error: argument -O: expected one argument
+= 2
+$ 80 a|b|--|-1|-2
+usage: h [-h] [--host HOST] [--timeout TIMEOUT] [--retry [RETRY]] (-a | -b |
+         --letter LETTER) [--cache | --no-cache] [--quick] [-I INCLUDE]
+         [--pair PAIR PAIR] [-O {0,1,2,3}] [--maybe MAYBE]
+         [--with-dash WITH_DASH] [--extend EXTEND [EXTEND ...]] [--one]
+         [--two]
+         first first [rest ...]
+h: error: one of the arguments -a -b --letter is required
+= 2
+$ 80 a|b|-a|-1|-2
+Namespace(first=['a', 'b'], rest=[-1.0, -2.0], host='localhost', timeout=2.5, retry=1, letter='A', cache=True, slow=True, include=['base'], pair=None, O=0, secret=None, with_dash=None, extend=None, both=None) []
+False None none
+['a', 'b'] 2 2 A
+= 0
+$ 80 a|b|-a|-1.5|-.5
+Namespace(first=['a', 'b'], rest=[-1.5, -0.5], host='localhost', timeout=2.5, retry=1, letter='A', cache=True, slow=True, include=['base'], pair=None, O=0, secret=None, with_dash=None, extend=None, both=None) []
+False None none
+['a', 'b'] 2 2 A
+= 0
+$ 80 a|b|-a|--retry=
+usage: h [-h] [--host HOST] [--timeout TIMEOUT] [--retry [RETRY]] (-a | -b |
+         --letter LETTER) [--cache | --no-cache] [--quick] [-I INCLUDE]
+         [--pair PAIR PAIR] [-O {0,1,2,3}] [--maybe MAYBE]
+         [--with-dash WITH_DASH] [--extend EXTEND [EXTEND ...]] [--one]
+         [--two]
+         first first [rest ...]
+h: error: argument --retry: invalid int value: ''
+= 2
+$ 80 a|b|-a|--letter
+usage: h [-h] [--host HOST] [--timeout TIMEOUT] [--retry [RETRY]] (-a | -b |
+         --letter LETTER) [--cache | --no-cache] [--quick] [-I INCLUDE]
+         [--pair PAIR PAIR] [-O {0,1,2,3}] [--maybe MAYBE]
+         [--with-dash WITH_DASH] [--extend EXTEND [EXTEND ...]] [--one]
+         [--two]
+         first first [rest ...]
+h: error: argument --letter: expected one argument
+= 2
+$ 1 -h
+usage: h
+       [-h]
+       [--host HOST]
+       [--timeout TIMEOUT]
+       [--retry [RETRY]]
+       (-a |
+       -b |
+       --letter LETTER)
+       [--cache | --no-cache]
+       [--quick]
+       [-I INCLUDE]
+       [--pair PAIR PAIR]
+       [-O {0,1,2,3}]
+       [--maybe MAYBE]
+       [--with-dash WITH_DASH]
+       [--extend EXTEND [EXTEND ...]]
+       [--one]
+       [--two]
+       first first
+       [rest ...]
+
+positional arguments:
+  first
+    two texts
+  rest
+    numbers
+    (default:
+    None)
+
+options:
+  -h, --help
+    show this
+    help
+    message and
+    exit
+  -a
+    letter A
+    (default:
+    None)
+  -b
+    letter B
+    (default:
+    None)
+  --letter LETTER
+  --cache, --no-cache
+    use the
+    cache
+    (default:
+    True)
+  --quick
+  -I, --include INCLUDE
+    a folder
+    with a very
+    long help
+    text that
+    has to go
+    over two
+    lines at
+    least
+    (default:
+    ['base'])
+  --pair PAIR PAIR
+  -O {0,1,2,3}
+  --maybe MAYBE
+    maybe
+  --with-dash WITH_DASH
+    100% sure
+    (default:
+    None)
+  --extend EXTEND [EXTEND ...]
+  --one
+  --two
+
+network:
+  Everythin
+  g about
+  the
+  network,
+  which
+  needs a
+  rather
+  long desc
+  ription
+  to be
+  wrapped
+  here.
+
+  --host HOST
+    the host
+    (default:
+    localhost)
+  --timeout TIMEOUT
+    seconds
+    (default:
+    2.5)
+  --retry [RETRY]
+    tries
+    (default:
+    1)
+= 0
+$ 40 -h
+usage: h [-h] [--host HOST]
+         [--timeout TIMEOUT]
+         [--retry [RETRY]] (-a | -b |
+         --letter LETTER)
+         [--cache | --no-cache]
+         [--quick] [-I INCLUDE]
+         [--pair PAIR PAIR]
+         [-O {0,1,2,3}]
+         [--maybe MAYBE]
+         [--with-dash WITH_DASH]
+         [--extend EXTEND [EXTEND ...]]
+         [--one] [--two]
+         first first [rest ...]
+
+positional arguments:
+  first           two texts
+  rest            numbers (default:
+                  None)
+
+options:
+  -h, --help      show this help
+                  message and exit
+  -a              letter A (default:
+                  None)
+  -b              letter B (default:
+                  None)
+  --letter LETTER
+  --cache, --no-cache
+                  use the cache
+                  (default: True)
+  --quick
+  -I, --include INCLUDE
+                  a folder with a very
+                  long help text that
+                  has to go over two
+                  lines at least
+                  (default: ['base'])
+  --pair PAIR PAIR
+  -O {0,1,2,3}
+  --maybe MAYBE   maybe
+  --with-dash WITH_DASH
+                  100% sure (default:
+                  None)
+  --extend EXTEND [EXTEND ...]
+  --one
+  --two
+
+network:
+  Everything about the network,
+  which needs a rather long
+  description to be wrapped here.
+
+  --host HOST     the host (default:
+                  localhost)
+  --timeout TIMEOUT
+                  seconds (default:
+                  2.5)
+  --retry [RETRY]
+                  tries (default: 1)
+= 0
+$ 130 -h
+usage: h [-h] [--host HOST] [--timeout TIMEOUT] [--retry [RETRY]] (-a | -b | --letter LETTER) [--cache | --no-cache] [--quick]
+         [-I INCLUDE] [--pair PAIR PAIR] [-O {0,1,2,3}] [--maybe MAYBE] [--with-dash WITH_DASH] [--extend EXTEND [EXTEND ...]]
+         [--one] [--two]
+         first first [rest ...]
+
+positional arguments:
+  first                 two texts
+  rest                  numbers (default: None)
+
+options:
+  -h, --help            show this help message and exit
+  -a                    letter A (default: None)
+  -b                    letter B (default: None)
+  --letter LETTER
+  --cache, --no-cache   use the cache (default: True)
+  --quick
+  -I, --include INCLUDE
+                        a folder with a very long help text that has to go over two lines at least (default: ['base'])
+  --pair PAIR PAIR
+  -O {0,1,2,3}
+  --maybe MAYBE         maybe
+  --with-dash WITH_DASH
+                        100% sure (default: None)
+  --extend EXTEND [EXTEND ...]
+  --one
+  --two
+
+network:
+  Everything about the network, which needs a rather long description to be wrapped here.
+
+  --host HOST           the host (default: localhost)
+  --timeout TIMEOUT     seconds (default: 2.5)
+  --retry [RETRY]       tries (default: 1)
+= 0
+$ 1 
+usage: h
+       [-h]
+       [--host HOST]
+       [--timeout TIMEOUT]
+       [--retry [RETRY]]
+       (-a |
+       -b |
+       --letter LETTER)
+       [--cache | --no-cache]
+       [--quick]
+       [-I INCLUDE]
+       [--pair PAIR PAIR]
+       [-O {0,1,2,3}]
+       [--maybe MAYBE]
+       [--with-dash WITH_DASH]
+       [--extend EXTEND [EXTEND ...]]
+       [--one]
+       [--two]
+       first first
+       [rest ...]
+h: error: the following arguments are required: first
+= 2
+$ 40 
+usage: h [-h] [--host HOST]
+         [--timeout TIMEOUT]
+         [--retry [RETRY]] (-a | -b |
+         --letter LETTER)
+         [--cache | --no-cache]
+         [--quick] [-I INCLUDE]
+         [--pair PAIR PAIR]
+         [-O {0,1,2,3}]
+         [--maybe MAYBE]
+         [--with-dash WITH_DASH]
+         [--extend EXTEND [EXTEND ...]]
+         [--one] [--two]
+         first first [rest ...]
+h: error: the following arguments are required: first
+= 2
+$ 130 
+usage: h [-h] [--host HOST] [--timeout TIMEOUT] [--retry [RETRY]] (-a | -b | --letter LETTER) [--cache | --no-cache] [--quick]
+         [-I INCLUDE] [--pair PAIR PAIR] [-O {0,1,2,3}] [--maybe MAYBE] [--with-dash WITH_DASH] [--extend EXTEND [EXTEND ...]]
+         [--one] [--two]
+         first first [rest ...]
+h: error: the following arguments are required: first
+= 2

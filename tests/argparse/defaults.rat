@@ -1,0 +1,78 @@
+import argparse
+import json
+import os
+import sys
+from dataclasses import dataclass
+
+LEVELS = {"low": 1, "high": 2}
+DEFAULT_PORT = 8000
+LONG = """Some text
+  that keeps its lines
+
+and an empty one for %(prog)s."""
+
+
+class Style(argparse.ArgumentDefaultsHelpFormatter, argparse.RawDescriptionHelpFormatter):
+    pass
+
+
+@dataclass
+class Point:
+    x: int
+    y: int
+
+
+def point(text: str) -> Point:
+    a, b = text.split(",")
+    return Point(int(a), int(b))
+
+
+def positive(value: str) -> int:
+    number = int(value)
+    if number <= 0:
+        raise ValueError("no")
+    return number
+
+
+class App:
+    def __init__(self) -> None:
+        self.parser = argparse.ArgumentParser(prog="app", description=LONG, formatter_class=Style, epilog="  end\n  of it")
+        self._add()
+
+    def _add(self) -> None:
+        self.parser.add_argument("--port", "-p", type=int, default=DEFAULT_PORT, help="port")
+        self.parser.add_argument("--level", choices=LEVELS, default="low")
+        self.parser.add_argument("--names", choices=sorted(LEVELS.keys()), nargs="+", help="levels")
+        self.parser.add_argument("--where", type=point, default=Point(1, 2), help="a point")
+        self.parser.add_argument("--points", type=point, nargs="*", help="points")
+        self.parser.add_argument("--n", type=positive, default="7", help="above 0")
+        self.parser.add_argument("--words", type=lambda s: s.split("+"), default=["a", "b"], help="words")
+        self.parser.add_argument("--home", default=os.environ.get("RAT_TEST_HOME", "none"), help="home")
+        self.parser.add_argument("--key", default=os.environ.get("RAT_TEST_KEY"), help="key")
+        self.parser.add_argument("--ratio", type=float, default=0.25)
+        self.parser.add_argument("--from", dest="from_", help="start")
+        self.parser.add_argument("--in", help="input")
+        self.parser.add_argument("--even", type=int, choices=[n for n in range(10) if n % 2 == 0], help="even")
+
+    def run(self, words: list[str]) -> int:
+        args = self.parser.parse_args(words)
+        if args.port < 10:
+            self.parser.error(f"port {args.port} is too small")
+        print(args.port, args.level, LEVELS[args.level], args.names, args.where, args.points)
+        print(args.where.x + args.where.y, args.n * 2, args.words, args.home, args.key, args.ratio)
+        if args.points is not None and len(args.points) > 0:
+            print("first", args.points[0].x)
+        if args.from_:
+            print(args.from_.title())
+        value = getattr(args, "in")
+        print(value, args.even)
+        settings = vars(args)["port"]
+        print(json.dumps({"port": settings, "level": args.level}))
+        args.port += 1
+        args.home = "x" + args.home
+        print(args.port, args.home)
+        return 0 if args.level == "low" else 3
+
+
+if __name__ == "__main__":
+    sys.exit(App().run(sys.argv[1:]))

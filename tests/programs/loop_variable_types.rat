@@ -1,0 +1,15 @@
+# A loop that gives its variable a value of fewer types than the variable can have.
+value: int | str = "start"
+for value in [1, 2]:
+    print(value)
+print(value)
+last: int | None = None
+for last in range(3):
+    pass
+print(last)
+name: str | None = None
+size: int | float = 0.5
+for name, size in [("a", 1), ("b", 2)]:
+    print(name, size)
+if name is not None:
+    print(name.upper(), size)

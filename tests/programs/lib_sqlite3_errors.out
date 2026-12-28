@@ -1,0 +1,61 @@
+'SELEC 1' OperationalError near "SELEC": syntax error
+'SELECT * FROM nope' OperationalError no such table: nope
+'SELECT nope FROM t' OperationalError no such column: nope
+'SELECT 1; SELECT 2' ProgrammingError You can only execute one statement at a time.
+[(1,)]
+'SELECT 1;' fine
+[(1,)]
+'SELECT 1; -- x' fine
+[]
+'' fine
+[]
+'-- only' fine
+[(5,)]
+'/* c */ SELECT 5' fine
+'SELECT ?' ProgrammingError Incorrect number of bindings supplied. The current statement uses 1, and there are 0 supplied.
+'SELECT :a' ProgrammingError Incorrect number of bindings supplied. The current statement uses 1, and there are 0 supplied.
+"INSERT INTO t (a) VALUES ('bad')" IntegrityError CHECK constraint failed: a <> 'bad'
+'INSERT INTO t (b) VALUES (NULL)' IntegrityError NOT NULL constraint failed: t.b
+"INSERT INTO t (id) VALUES ('x')" IntegrityError datatype mismatch
+'CREATE TABLE t (x)' OperationalError table t already exists
+'DROP TABLE nope' OperationalError no such table: nope
+'SELECT' OperationalError incomplete input
+[(9223372036854775807, -9223372036854775808, inf, 0.1, -0.0, b'', '')]
+"SELECT 9223372036854775807, -9223372036854775808, 1e400, 0.1, -0.0, x'', ''" fine
+'SELECT abs(-9223372036854775807 - 1)' OperationalError integer overflow
+[(0,)]
+'PRAGMA user_version' fine
+[(0, 'id', 'INTEGER', 0, None, 1), (1, 'a', 'TEXT', 0, None, 0), (2, 'b', 'INT', 1, '0', 0)]
+'PRAGMA table_info(t)' fine
+[(1,), (2,), (3,), (4,), (5,)]
+'WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 5) SELECT x FROM c' fine
+few ProgrammingError Incorrect number of bindings supplied. The current statement uses 2, and there are 1 supplied.
+many ProgrammingError Incorrect number of bindings supplied. The current statement uses 1, and there are 2 supplied.
+missing ProgrammingError You did not supply a value for binding parameter :b.
+[(1, 2, 3)]
+extra fine
+sequence ProgrammingError Binding 1 (':a') is a named parameter, but you supplied a sequence which requires nameless (qmark) placeholders.
+[('y', 'x')]
+numbered fine
+many_select ProgrammingError executemany() can only execute DML statements.
+many_bad IntegrityError CHECK constraint failed: a <> 'bad'
+index other tuple index out of range
+level other isolation_level string must be '', 'DEFERRED', 'IMMEDIATE', or 'EXCLUSIVE'
+script OperationalError near "NOPE": syntax error
+False [('m1',), ('s1',)]
+[('m1',), ('s1',)]
+''
+False None
+True
+[('m1',), ('s1',), ('auto',)]
+-1 1 [] None
+-1 4
+3
+(4, 'k') 1
+(5,)
+closed cursor ProgrammingError Cannot operate on a closed cursor.
+(4,)
+closed ProgrammingError Cannot operate on a closed database.
+closed commit ProgrammingError Cannot operate on a closed database.
+open OperationalError unable to open database file
+True False qmark

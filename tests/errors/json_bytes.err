@@ -1,0 +1,2 @@
+`json.dumps` can't write `bytes`
+2:18

@@ -51,6 +51,8 @@ fn run_all_programs() {
         .filter_map(|e| e.ok())
         .map(|e| e.path())
         .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("rat"))
+        // These use programs such as `cat`, which Windows doesn't have.
+        .filter(|p| !cfg!(windows) || !p.to_string_lossy().ends_with("_unix.rat"))
         .collect();
     paths.sort();
     assert!(!paths.is_empty(), "no .rat test programs found");

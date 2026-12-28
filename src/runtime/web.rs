@@ -10,7 +10,7 @@ struct RatWebRequest {
     path: String,
     query: Vec<(String, String)>,
     headers: Vec<(String, String)>,
-    body: String,
+    body: Vec<u8>,
     answer: std::sync::mpsc::Sender<RatWebAnswer>,
 }
 
@@ -82,7 +82,7 @@ fn rat_web_listen(host: String, port: i64) -> i64 {
     port
 }
 
-type RatWebParts = (String, String, RatDict<String, String>, RatDict<String, String>, String);
+type RatWebParts = (String, String, RatDict<String, String>, RatDict<String, String>, RatBytes);
 
 /// Waits for the next request.
 fn rat_web_next(port: i64) -> RatWebParts {
@@ -93,11 +93,11 @@ fn rat_web_next(port: i64) -> RatWebParts {
         rat_raise("OSError", "the web server has stopped".to_string());
     };
     *rat_lock(&server.current) = Some(r.answer);
-    (r.method, r.path, r.query.into_iter().collect(), r.headers.into_iter().collect(), r.body)
+    (r.method, r.path, r.query.into_iter().collect(), r.headers.into_iter().collect(), rat_bytes(r.body))
 }
 
 /// Answers the request that `rat_web_next` gave.
-fn rat_web_reply(port: i64, status: i64, kind: String, more: RatDict<String, String>, body: String, file: String) {
+fn rat_web_reply(port: i64, status: i64, kind: String, more: RatDict<String, String>, body: RatBytes, file: String) {
     if !(200..=599).contains(&status) {
         rat_raise("ValueError", format!("a status must be from 200 to 599, not {}", status));
     }
@@ -113,7 +113,7 @@ fn rat_web_reply(port: i64, status: i64, kind: String, more: RatDict<String, Str
         headers.push_str(&format!("{}: {}\r\n", name, value));
     }
     let body = match file.as_str() {
-        "" => body.into_bytes(),
+        "" => body.to_vec(),
         path => rat_ok(std::fs::read(path).map_err(|e| rat_io_err(e, path))),
     };
     if let Some(answer) = rat_lock(&rat_web_server(port).current).take() {
@@ -291,9 +291,6 @@ fn rat_web_read(
     if !matches!(reader.take(length as u64).read_to_end(&mut body), Ok(n) if n == length) {
         return Ok(None);
     }
-    let Ok(body) = String::from_utf8(body) else {
-        return Err((415, "the body isn't UTF-8 text"));
-    };
     let connection = header("connection").to_lowercase();
     let keep = if version == "HTTP/1.0" { connection.contains("keep-alive") } else { !connection.contains("close") };
     let target = target.split('#').next().unwrap_or(target);
@@ -339,6 +336,54 @@ fn rat_web_pairs(text: &str) -> Vec<(String, String)> {
 
 fn rat_web_form(text: String) -> RatDict<String, String> {
     rat_web_pairs(&text).into_iter().collect()
+}
+
+/// The parts of a form with files: the field, the name of the file, its type and the content.
+fn rat_web_parts(kind: String, data: RatBytes) -> Vec<(String, Option<String>, String, RatBytes)> {
+    // The value of `name="..."` in a header.
+    let option = |header: &str, name: &str| {
+        let mut rest = header;
+        while let Some((_, after)) = rest.split_once(';') {
+            // A `;` may be in quotes.
+            let (key, value) = after.split_once('=')?;
+            let value = value.trim_start();
+            let (value, next) = match value.strip_prefix('"') {
+                Some(v) => v.split_once('"')?,
+                None => value.split_at(value.find(';').unwrap_or(value.len())),
+            };
+            if key.trim().eq_ignore_ascii_case(name) {
+                return Some(value.trim().to_string());
+            }
+            rest = next;
+        }
+        None
+    };
+    let plain = |text: String| text.replace("%0A", "\n").replace("%0D", "\r").replace("%22", "\"");
+    let mut out = Vec::new();
+    let is_form = kind.trim_start().to_lowercase().starts_with("multipart/form-data");
+    let Some(mark) = option(&kind, "boundary").filter(|m| is_form && !m.is_empty()) else { return out };
+    let mark = format!("\r\n--{}", mark).into_bytes();
+    // The first mark has no line before it.
+    let mut at = if data.starts_with(&mark[2..]) { mark.len() - 2 } else {
+        match rat_bytes_seek(&data, &mark, 0) {
+            Some(i) => i + mark.len(),
+            None => return out,
+        }
+    };
+    while !data[at..].starts_with(b"--") {
+        let (Some(start), Some(end)) = (rat_bytes_seek(&data, b"\r\n", at), rat_bytes_seek(&data, &mark, at)) else { break };
+        let part = data.get(start + 2..end).unwrap_or_default();
+        at = end + mark.len();
+        let Some(split) = rat_bytes_seek(part, b"\r\n\r\n", 0) else { continue };
+        let head = String::from_utf8_lossy(&part[..split]).into_owned();
+        let header = |name: &str| head.split("\r\n").filter_map(|l| l.split_once(':')).find(|h| h.0.trim().eq_ignore_ascii_case(name)).map(|h| h.1.trim().to_string());
+        let place = header("content-disposition").unwrap_or_default();
+        let Some(field) = option(&place, "name") else { continue };
+        let name = option(&place, "filename").map(plain);
+        let kind = header("content-type").unwrap_or_else(|| if name.is_some() { "application/octet-stream" } else { "text/plain" }.to_string());
+        out.push((plain(field), name, kind, rat_bytes(part[split + 4..].to_vec())));
+    }
+    out
 }
 
 /// The file `path` in `folder`, or an empty text if there is none or it is outside of the folder.

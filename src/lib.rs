@@ -22,6 +22,8 @@ pub mod modules;
 pub mod names;
 pub mod nest;
 pub mod parser;
+pub mod argparse;
+pub mod processes;
 pub mod scope;
 pub mod types;
 

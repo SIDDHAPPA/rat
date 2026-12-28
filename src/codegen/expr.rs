@@ -3,12 +3,15 @@ use crate::ast::*;
 use crate::check::builtins::is_mutating_builtin_method;
 use crate::check::calls::changed_places;
 use crate::check::shared::Writes;
+use crate::check::builtins::BINARY;
+use crate::check::bytes_methods::{bytes_function, bytes_method, is_binary_mode, FROM_BYTES, FROM_HEX, TO_BYTES};
 use crate::check::text_methods::{text_method, Arg};
 use crate::check::{AttrKind, CallKind, FormatPart, ParamMode};
 use crate::codegen::giving::{is_super_init_key, version_suffix};
 use crate::codegen::raising::RETURNS_ERR;
 use crate::codegen::{Codegen, FnCtx, SHARED_OBJECT};
 use crate::constants::constant_read;
+use crate::check::bytes_methods::{SQL_AS, SQL_ONE, SQL_PARAMS, SQL_ROWS};
 use crate::parser::{AT_LEAST, COLUMNS, EXACTLY, EXCEPTION, FOLD, FORMAT, JSON_DUMPS, JSON_LOADS, MERGE, NO_NAMES, SET_SLICE, TYPE_NAME, UNPACK};
 use crate::nest::is_shared;
 use crate::parser::YIELD;
@@ -189,6 +192,7 @@ impl<'a> Codegen<'a> {
                         };
                         format!("(*{})", self.emit_checked(expr.id, "rat_dict_ref", &args))
                     }
+                    Type::Bytes => format!("rat_bytes_at({}, {})", self.emit_ref(value, ctx), idx),
                     Type::Str => {
                         let base = self.emit_ref(value, ctx);
                         self.emit_checked(expr.id, "rat_str_at", &format!("{}, {}", base, idx))
@@ -249,6 +253,7 @@ impl<'a> Codegen<'a> {
         }
         let item = match self.node_type(value) {
             Type::Dict(_, _) => self.emit_checked(expr.id, "rat_dict_ref", &format!("{}, &({})", base, at)),
+            Type::Bytes => return format!("{{ {}rat_bytes_at({}, {}) }}", lets, base, at),
             Type::Str => return format!("{{ {}{} }}", lets, self.emit_checked(expr.id, "rat_str_at", &format!("{}, {}", base, at))),
             _ => self.emit_checked(expr.id, "rat_at", &format!("{}, {}", base, at)),
         };
@@ -330,6 +335,8 @@ impl<'a> Codegen<'a> {
         } else if let (ExprKind::Str(s), Type::Str) = (&expr.kind, self.node_type(expr)) {
             // Made once, not each time the program gets here.
             format!("(rat_text!({:?}))", s)
+        } else if let ExprKind::Bytes(b) = &expr.kind {
+            format!("({})", bytes_literal(b))
         } else {
             let v = self.emit_expr_val(expr, ctx);
             format!("&({})", v)
@@ -533,7 +540,7 @@ impl<'a> Codegen<'a> {
             Type::Bool => format!("(*{})", r),
             Type::Int => format!("(*{} != 0)", r),
             Type::Float => format!("(*{} != 0.0)", r),
-            Type::Str | Type::List(_) | Type::Set(_) | Type::Dict(_, _) => {
+            Type::Str | Type::Bytes | Type::List(_) | Type::Set(_) | Type::Dict(_, _) => {
                 format!("(!{}.is_empty())", r)
             }
             Type::Optional(t) => match Self::truthy_ref(t, "__rat_x") {
@@ -593,7 +600,7 @@ impl<'a> Codegen<'a> {
             Type::Bool => self.emit_expr_val(expr, ctx),
             Type::Int => format!("(({}) != 0)", self.emit_expr_val(expr, ctx)),
             Type::Float => format!("(({}) != 0.0)", self.emit_expr_val(expr, ctx)),
-            Type::Str | Type::List(_) | Type::Set(_) | Type::Dict(_, _) => {
+            Type::Str | Type::Bytes | Type::List(_) | Type::Set(_) | Type::Dict(_, _) => {
                 let r = self.emit_ref(expr, ctx);
                 format!("(!({}).is_empty())", r)
             }
@@ -649,7 +656,7 @@ impl<'a> Codegen<'a> {
                 Some(CallKind::Builtin(f)) if f == "enumerate" || f == "zip")
                 && args.iter().any(|a| self.is_lazy(&a.value))
         };
-        matches!(self.node_type(expr), Type::Gen(_) | Type::File) || matches!(&expr.kind, ExprKind::Call { args, .. } if is_call(args))
+        matches!(self.node_type(expr), Type::Gen(_) | Type::File | Type::BinaryFile) || matches!(&expr.kind, ExprKind::Call { args, .. } if is_call(args))
     }
 
     /// `enumerate(text)`
@@ -713,6 +720,8 @@ impl<'a> Codegen<'a> {
                 let r = self.emit_ref(expr, ctx);
                 format!("rat_chars({})", r)
             }
+            Type::Bytes => format!("rat_bytes_items({})", self.emit_ref(expr, ctx)),
+            Type::BinaryFile => format!("rat_bin_lines({})", self.emit_ref(expr, ctx)),
             Type::Dict(_, _) => {
                 let r = self.emit_ref(expr, ctx);
                 format!("({}).keys().cloned().collect::<Vec<_>>()", r)
@@ -860,6 +869,7 @@ impl<'a> Codegen<'a> {
             ExprKind::Bool(b) => (if *b { "true" } else { "false" }).to_string(),
             ExprKind::None => "()".to_string(),
             ExprKind::Str(s) => format!("String::from({:?})", s),
+            ExprKind::Bytes(b) => format!("({}).clone()", bytes_literal(b)),
             ExprKind::Name(n) => {
                 match self.typed.attr_info.get(&expr.id) {
                     Some(AttrKind::MathConst(mc)) => return math_const_rust(mc).to_string(),
@@ -1046,7 +1056,9 @@ impl<'a> Codegen<'a> {
                 let s = opt_expr_rust(self, start.as_deref(), ctx);
                 let e = opt_expr_rust(self, stop.as_deref(), ctx);
                 let st = opt_expr_rust(self, step.as_deref(), ctx);
-                if vt == Type::Str {
+                if vt == Type::Bytes {
+                    format!("rat_bytes_slice({}, {}, {}, {})", base, s, e, st)
+                } else if vt == Type::Str {
                     self.emit_checked(expr.id, "rat_slice_str", &format!("{}, {}, {}, {}", base, s, e, st))
                 } else {
                     self.emit_checked(expr.id, "rat_slice_list", &format!("{}, {}, {}, {}", base, s, e, st))
@@ -1529,6 +1541,18 @@ impl<'a> Codegen<'a> {
             }
             return format!("{{ let mut __rat_l = {}; __rat_l.extend({}); __rat_l }}", l, r);
         }
+        if op == BinOp::Add && lt == Type::Bytes {
+            // The left side is worked out first, also if the right side changes it.
+            let l = self.emit_expr_val(left, ctx);
+            return format!("rat_bytes_add(&{}, {})", l, self.emit_ref(right, ctx));
+        }
+        if op == BinOp::Mul && (lt == Type::Bytes || rt == Type::Bytes) {
+            let (l, r) = (self.emit_expr_val(left, ctx), self.emit_expr_val(right, ctx));
+            return match lt {
+                Type::Bytes => format!("rat_bytes_repeat(&{}, {})", l, r),
+                _ => format!("{{ let __rat_n = {}; rat_bytes_repeat(&{}, __rat_n) }}", l, r),
+            };
+        }
         if op == BinOp::Mul && lt == Type::Str && rt == Type::Int {
             let l = self.emit_ref(left, ctx);
             let r = self.emit_expr_val(right, ctx);
@@ -1905,6 +1929,10 @@ impl<'a> Codegen<'a> {
                     }
                 }
                 let (mut l, r) = (self.operand_ref(a, ctx), self.operand_ref(b, ctx));
+                if b.ty == Type::Bytes {
+                    let part = if a.ty == Type::Int { format!("[rat_byte(*{})]", l) } else { format!("({}).clone()", l) };
+                    return format!("({}{{ let __rat_b = {}; rat_bytes_has({}, &__rat_b) }})", neg, part, r);
+                }
                 if matches!((&a.source, &b.source), (OperandSource::Expr(e), OperandSource::Expr(o))
                     if !self.is_repeatable(e) && !matches!(o.kind, ExprKind::Str(_)))
                 {
@@ -2479,6 +2507,17 @@ impl<'a> Codegen<'a> {
                 let ExprKind::Attr { value: recv, .. } = &callee.kind else {
                     return "()".to_string();
                 };
+                if let Some(name) = method.strip_prefix(BINARY) {
+                    let params: &'static [_] = match name {
+                        "read" => &[("", Arg::IntOrNone, Some("None"))],
+                        "write" => &[("", Arg::Bytes, None)],
+                        "seek" => &[("", Arg::Int, None), ("", Arg::Int, Some("0"))],
+                        _ => &[],
+                    };
+                    let is_same = matches!(name, "close" | "flush" | "fileno");
+                    let function = if is_same { format!("rat_file_{}", name) } else { format!("rat_bin_{}", name) };
+                    return self.emit_table_call(call_id, &function, Some(recv), params, args, ctx);
+                }
                 let r = self.emit_ref(recv, ctx);
                 match method.as_str() {
                     "read" => format!("rat_file_read({})", r),
@@ -2487,6 +2526,7 @@ impl<'a> Codegen<'a> {
                     "write" => format!("rat_file_write({}, {})", r, self.emit_ref(&args[0].value, ctx)),
                     "close" => format!("rat_file_close({})", r),
                     "flush" => format!("rat_file_flush({})", r),
+                    "fileno" => format!("rat_file_fileno({})", r),
                     _ => "()".to_string(),
                 }
             }
@@ -2832,6 +2872,55 @@ impl<'a> Codegen<'a> {
         Some(sig.params.iter().map(|p| p.ty.clone()).collect())
     }
 
+    /// Calls the function `function` of the runtime with `recv` and with `args`, as `params`
+    /// describe them.
+    fn emit_table_call(
+        &mut self,
+        call_id: NodeId,
+        function: &str,
+        recv: Option<&Expr>,
+        params: &[(&str, Arg, Option<&str>)],
+        args: &[CallArg],
+        ctx: &FnCtx,
+    ) -> String {
+        let map = self.typed.call_info.get(&call_id).map(|i| i.arg_map.clone()).unwrap_or_default();
+        let mut parts = Vec::new();
+        if let Some(recv) = recv {
+            parts.push(match self.node_type(recv).is_copy() {
+                true => self.emit_expr_val(recv, ctx),
+                false => self.emit_ref(recv, ctx),
+            });
+        }
+        for (i, (_, arg, default)) in params.iter().enumerate() {
+            let given = map.get(i).copied().flatten().and_then(|i| args.get(i)).map(|a| &a.value);
+            let is_none = given.is_some_and(|v| matches!(v.kind, ExprKind::None));
+            let text = match (given, arg) {
+                (None, _) => default.unwrap_or_default().to_string(),
+                (_, Arg::StrOrNone | Arg::IntOrNone | Arg::BytesOrNone) if is_none => "None".to_string(),
+                (Some(v), Arg::Str) => format!("({}).as_str()", self.emit_ref(v, ctx)),
+                (Some(v), Arg::StrOrNone) => format!("Some(({}).as_str())", self.emit_ref(v, ctx)),
+                (Some(v), Arg::IntOrNone) => format!("Some({})", self.emit_expr_val(v, ctx)),
+                (Some(v), Arg::Bytes) => self.emit_ref(v, ctx),
+                (Some(v), Arg::BytesOrNone) => format!("Some(&({})[..])", self.emit_ref(v, ctx)),
+                (Some(v), Arg::BytesOrInt) if self.node_type(v) == Type::Int => format!("&[rat_byte({})]", self.emit_expr_val(v, ctx)),
+                (Some(v), Arg::BytesOrInt) => self.emit_ref(v, ctx),
+                (Some(v), Arg::BytesItems) => format!("({}).collect::<Vec<RatBytes>>()", self.emit_items(v, ctx)),
+                (Some(v), Arg::Int | Arg::Bool) => self.emit_expr_val(v, ctx),
+                (Some(v), Arg::Many | Arg::ManyBytes) => {
+                    let items = match &v.kind {
+                        ExprKind::Tuple(items) => items.iter().collect(),
+                        _ => vec![v],
+                    };
+                    let items: Vec<String> =
+                        items.into_iter().map(|v| format!("({}){}", self.emit_ref(v, ctx), if *arg == Arg::Many { ".as_str()" } else { "[..].as_ref()" })).collect();
+                    format!("&[{}]", items.join(", "))
+                }
+            };
+            parts.push(text);
+        }
+        format!("{}({})", function, parts.join(", "))
+    }
+
     /// Where the sort or reversal `call_id` has to note the old order, if anywhere.
     fn noted_order(&self, call_id: NodeId) -> Option<String> {
         let (call, order) = self.noted_order.as_ref()?;
@@ -2843,7 +2932,7 @@ impl<'a> Codegen<'a> {
     fn may_order_oddly(&self, list: &Type, args: &[CallArg]) -> bool {
         fn is_odd(ty: &Type) -> bool {
             match ty {
-                Type::Int | Type::Float | Type::Bool | Type::Str | Type::None => false,
+                Type::Int | Type::Float | Type::Bool | Type::Str | Type::Bytes | Type::None => false,
                 Type::List(t) | Type::Optional(t) => is_odd(t),
                 Type::Tuple(items) => items.iter().any(is_odd),
                 _ => true,
@@ -3303,6 +3392,7 @@ impl<'a> Codegen<'a> {
             Type::Float => "float",
             Type::Bool => "bool",
             Type::Str => "str",
+            Type::Bytes => "bytes",
             Type::None => "NoneType",
             Type::List(_) => "list",
             Type::Set(_) => "set",
@@ -3521,38 +3611,21 @@ impl<'a> Codegen<'a> {
                 }
                 _ => "()".to_string(),
             },
+            Type::Bytes => {
+                let spec = bytes_method(method).unwrap();
+                self.emit_table_call(call_id, &format!("rat_bytes_{}", method), Some(recv), spec.params, args, ctx)
+            }
+            Type::Int if method == TO_BYTES => {
+                let (function, spec) = bytes_function(TO_BYTES).unwrap();
+                self.emit_table_call(call_id, function, Some(recv), spec.params, args, ctx)
+            }
             Type::Int | Type::Float => {
                 let kind = if rt == Type::Int { "int" } else { "float" };
                 format!("rat_{}_{}({})", kind, method, self.emit_expr_val(recv, ctx))
             }
             Type::Str if text_method(method, args).is_some() => {
-                let map = self.typed.call_info.get(&call_id).map(|i| i.arg_map.clone()).unwrap_or_default();
                 let params = text_method(method, args).map(|m| m.params).unwrap_or_default();
-                let mut out = format!("rat_text_{}({}", method, self.emit_ref(recv, ctx));
-                for (i, (_, arg, default)) in params.iter().enumerate() {
-                    let given = map.get(i).copied().flatten().and_then(|i| args.get(i)).map(|a| &a.value);
-                    let is_none = given.is_some_and(|v| matches!(v.kind, ExprKind::None));
-                    let text = match (given, arg) {
-                        (None, _) => default.unwrap_or_default().to_string(),
-                        (_, Arg::StrOrNone | Arg::IntOrNone) if is_none => "None".to_string(),
-                        (Some(v), Arg::Str) => format!("({}).as_str()", self.emit_ref(v, ctx)),
-                        (Some(v), Arg::StrOrNone) => format!("Some(({}).as_str())", self.emit_ref(v, ctx)),
-                        (Some(v), Arg::IntOrNone) => format!("Some({})", self.emit_expr_val(v, ctx)),
-                        (Some(v), Arg::Int | Arg::Bool) => self.emit_expr_val(v, ctx),
-                        (Some(v), Arg::Many) => {
-                            let items = match &v.kind {
-                                ExprKind::Tuple(items) => items.iter().collect(),
-                                _ => vec![v],
-                            };
-                            let items: Vec<String> =
-                                items.into_iter().map(|v| format!("({}).as_str()", self.emit_ref(v, ctx))).collect();
-                            format!("&[{}]", items.join(", "))
-                        }
-                    };
-                    out.push_str(", ");
-                    out.push_str(&text);
-                }
-                out + ")"
+                self.emit_table_call(call_id, &format!("rat_text_{}", method), Some(recv), params, args, ctx)
             }
             Type::Str => match method {
                 "upper" => format!("({}).to_uppercase()", self.emit_ref(recv, ctx)),
@@ -3828,7 +3901,8 @@ impl<'a> Codegen<'a> {
                     parts.join(", ")
                 )
             }
-            Type::File => format!("({}).into_iter()", self.emit_for_iter(expr, ctx)),
+            Type::Bytes => format!("rat_bytes_items({})", self.emit_ref(expr, ctx)),
+            Type::File | Type::BinaryFile => format!("({}).into_iter()", self.emit_for_iter(expr, ctx)),
             _ => format!("({}).into_iter()", self.emit_expr_val(expr, ctx)),
         }
     }
@@ -3978,6 +4052,16 @@ impl<'a> Codegen<'a> {
                     let r = self.emit_ref(&args[0].value, ctx);
                     format!("({}).rat_str()", r)
                 }
+            }
+            "bytes" => match args.first().map(|a| (&a.value, self.node_type(&a.value))) {
+                None => "rat_bytes(Vec::new())".to_string(),
+                Some((v, Type::Bytes)) => self.emit_expr_val(v, ctx),
+                Some((v, Type::Int)) => format!("rat_bytes_zeros({})", self.emit_expr_val(v, ctx)),
+                Some((v, _)) => format!("rat_bytes_of({})", self.emit_items(v, ctx)),
+            },
+            FROM_HEX | FROM_BYTES => {
+                let (function, spec) = bytes_function(name).unwrap();
+                self.emit_table_call(call_id, function, None, spec.params, args, ctx)
             }
             "int" | "float" if self.node_type(&args[0].value).members().is_some() => {
                 let ty = self.node_type(&args[0].value);
@@ -4286,6 +4370,53 @@ impl<'a> Codegen<'a> {
                 }
                 format!("rat_json_dumps({})", parts.join(", "))
             }
+            SQL_PARAMS => {
+                let ty = self.node_type(&args[0].value);
+                let given = self.emit_expr_val(&args[0].value, ctx);
+                let names = args.get(1).map_or("vec![]".to_string(), |a| self.emit_expr_val(&a.value, ctx));
+                match &ty {
+                    Type::Tuple(ts) if ts.is_empty() => format!("({}, vec![])", names),
+                    Type::Tuple(ts) => {
+                        let values: Vec<String> = ts.iter().enumerate().map(|(i, t)| sql_value(t, &format!("t.{}", i))).collect();
+                        format!("{{ let t = {}; ({}, vec![{}]) }}", given, names, values.join(", "))
+                    }
+                    Type::List(t) => format!("(vec![], {}.into_iter().map(|x| {}).collect::<Vec<_>>())", given, sql_value(t, "x")),
+                    Type::Dict(_, t) => {
+                        format!("{}.iter().map(|(k, x)| (k.clone(), {})).unzip::<_, _, Vec<_>, Vec<_>>()", given, sql_value(t, "x.clone()"))
+                    }
+                    _ => format!("(vec![], {}.values)", given),
+                }
+            }
+            SQL_ROWS | SQL_ONE => {
+                let handle = self.emit_expr_val(&args[0].value, ctx);
+                let ty = self.typed.node_types.get(&call_id).cloned().unwrap_or(Type::Unknown);
+                let row = match &ty {
+                    Type::List(t) | Type::Optional(t) => (**t).clone(),
+                    t => t.clone(),
+                };
+                let Type::Tuple(ts) = row else { return "unreachable!()".to_string() };
+                let cells: String = ts.iter().enumerate().map(|(i, t)| format!("{}?, ", sql_cell(t, i))).collect();
+                let read = format!("|r: &RatSqlRow| {{ r.count({})?; Ok(({})) }}", ts.len(), cells);
+                match args.get(1) {
+                    Some(count) => format!("rat_sql_rows(&{}, {}, {})", handle, self.emit_expr_val(&count.value, ctx), read),
+                    None => format!("rat_sql_one(&{}, {})", handle, read),
+                }
+            }
+            SQL_AS => {
+                let value = self.emit_expr_val(&args[0].value, ctx);
+                let ty = self.typed.node_types.get(&call_id).cloned().unwrap_or(Type::Unknown);
+                let read = match ty.not_none() {
+                    Type::Int => "rat_sql_as_int".to_string(),
+                    Type::Float => "rat_sql_as_float".to_string(),
+                    Type::Str => "rat_sql_as_str".to_string(),
+                    Type::Bytes => "rat_sql_as_bytes".to_string(),
+                    t => format!("|v| rat_sql_as_union(v, {:?})", t.display()),
+                };
+                match &ty {
+                    Type::Optional(_) => format!("({}).map(|v| rat_sql_as(Some(v), {:?}, {}))", value, ty.display(), read),
+                    _ => format!("rat_sql_as({}, {:?}, {})", value, ty.display(), read),
+                }
+            }
             JSON_LOADS => {
                 let text = self.emit_expr_val(&args[0].value, ctx);
                 let read = self.typed.node_types.get(&call_id).map(json_reader).unwrap_or_default();
@@ -4348,6 +4479,7 @@ impl<'a> Codegen<'a> {
             "open" => {
                 let p = self.emit_ref(&args[0].value, ctx);
                 match param(1) {
+                    Some(m) if is_binary_mode(&m.value) => format!("rat_open_binary({}, {})", p, self.emit_ref(&m.value, ctx)),
                     Some(m) => {
                         let args = format!("{}, {}", p, self.emit_ref(&m.value, ctx));
                         self.emit_checked(call_id, "rat_open", &args)
@@ -4721,6 +4853,35 @@ fn short_name(class: &str) -> String {
     shown.rsplit('.').next().unwrap_or_default().to_string()
 }
 
+/// What SQLite stores for `x`, a value of type `t`.
+fn sql_value(t: &Type, x: &str) -> String {
+    match t {
+        Type::Int => format!("Some(RatUnion::V_int({}))", x),
+        Type::Bool => format!("Some(RatUnion::V_int(i64::from({})))", x),
+        Type::Float => format!("Some(RatUnion::V_float({}))", x),
+        Type::Str => format!("Some(RatUnion::V_str({}))", x),
+        Type::Bytes => format!("Some(RatUnion::V_bytes(std::boxed::Box::new({})))", x),
+        Type::Optional(t) => format!("({}).and_then(|x| {})", x, sql_value(t, "x")),
+        Type::Union(ts) if ts.contains(&Type::Bool) => {
+            format!("Some(match {} {{ RatUnion::V_bool(b) => RatUnion::V_int(i64::from(b)), x => x }})", x)
+        }
+        Type::Union(_) => format!("Some({})", x),
+        _ => format!("{{ let _ = {}; None }}", x),
+    }
+}
+
+/// Reads the column `i` as a value of type `t`.
+fn sql_cell(t: &Type, i: usize) -> String {
+    match t {
+        Type::Int => format!("r.int({})", i),
+        Type::Float => format!("r.float({})", i),
+        Type::Str => format!("r.str({})", i),
+        Type::Bytes => format!("r.bytes({})", i),
+        Type::Optional(t) => format!("r.option({}, || {})", i, sql_cell(t, i)),
+        t => format!("r.union({}, {:?})", i, t.display()),
+    }
+}
+
 /// A closure that makes a value of type `t` from a part of a JSON text.
 fn json_reader(t: &Type) -> String {
     let inner = |function: &str, t: &Type| format!("|v: &RatJsonValue| {}(v, {})", function, json_reader(t));
@@ -4747,6 +4908,12 @@ fn json_reader(t: &Type) -> String {
 }
 
 /// The hash of the place `x`. Equal numbers have the same one.
+/// A `&RatBytes` that is made once.
+fn bytes_literal(data: &[u8]) -> String {
+    let text = data.escape_ascii();
+    format!("{{ static DATA: std::sync::OnceLock<RatBytes> = std::sync::OnceLock::new(); DATA.get_or_init(|| rat_bytes(b\"{}\".to_vec())) }}", text)
+}
+
 fn hash_of(ty: &Type, x: &str) -> String {
     match ty {
         Type::Float => format!("rat_hash_float({})", x),

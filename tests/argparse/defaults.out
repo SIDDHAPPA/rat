@@ -1,0 +1,373 @@
+$ 80 --help
+usage: app [-h] [--port PORT] [--level {low,high}]
+           [--names {high,low} [{high,low} ...]] [--where WHERE]
+           [--points [POINTS ...]] [--n N] [--words WORDS] [--home HOME]
+           [--key KEY] [--ratio RATIO] [--from FROM_] [--in IN]
+           [--even {0,2,4,6,8}]
+
+Some text
+  that keeps its lines
+
+and an empty one for app.
+
+options:
+  -h, --help            show this help message and exit
+  --port, -p PORT       port (default: 8000)
+  --level {low,high}
+  --names {high,low} [{high,low} ...]
+                        levels (default: None)
+  --where WHERE         a point (default: Point(x=1, y=2))
+  --points [POINTS ...]
+                        points (default: None)
+  --n N                 above 0 (default: 7)
+  --words WORDS         words (default: ['a', 'b'])
+  --home HOME           home (default: none)
+  --key KEY             key (default: None)
+  --ratio RATIO
+  --from FROM_          start (default: None)
+  --in IN               input (default: None)
+  --even {0,2,4,6,8}    even (default: None)
+
+  end
+  of it
+= 0
+$ 80 
+8000 low 1 None Point(x=1, y=2) None
+3 14 ['a', 'b'] none None 0.25
+None None
+{"port": 8000, "level": "low"}
+8001 xnone
+= 0
+$ 80 --port|5
+usage: app [-h] [--port PORT] [--level {low,high}]
+           [--names {high,low} [{high,low} ...]] [--where WHERE]
+           [--points [POINTS ...]] [--n N] [--words WORDS] [--home HOME]
+           [--key KEY] [--ratio RATIO] [--from FROM_] [--in IN]
+           [--even {0,2,4,6,8}]
+app: error: port 5 is too small
+= 2
+$ 80 -p90|--level|high
+90 high 2 None Point(x=1, y=2) None
+3 14 ['a', 'b'] none None 0.25
+None None
+{"port": 90, "level": "high"}
+91 xnone
+= 3
+$ 80 --level|mid
+usage: app [-h] [--port PORT] [--level {low,high}]
+           [--names {high,low} [{high,low} ...]] [--where WHERE]
+           [--points [POINTS ...]] [--n N] [--words WORDS] [--home HOME]
+           [--key KEY] [--ratio RATIO] [--from FROM_] [--in IN]
+           [--even {0,2,4,6,8}]
+app: error: argument --level: invalid choice: 'mid' (choose from 'low', 'high')
+= 2
+$ 80 --names|low|high|low
+8000 low 1 ['low', 'high', 'low'] Point(x=1, y=2) None
+3 14 ['a', 'b'] none None 0.25
+None None
+{"port": 8000, "level": "low"}
+8001 xnone
+= 0
+$ 80 --names|low|mid
+usage: app [-h] [--port PORT] [--level {low,high}]
+           [--names {high,low} [{high,low} ...]] [--where WHERE]
+           [--points [POINTS ...]] [--n N] [--words WORDS] [--home HOME]
+           [--key KEY] [--ratio RATIO] [--from FROM_] [--in IN]
+           [--even {0,2,4,6,8}]
+app: error: argument --names: invalid choice: 'mid' (choose from 'high', 'low')
+= 2
+$ 80 --names
+usage: app [-h] [--port PORT] [--level {low,high}]
+           [--names {high,low} [{high,low} ...]] [--where WHERE]
+           [--points [POINTS ...]] [--n N] [--words WORDS] [--home HOME]
+           [--key KEY] [--ratio RATIO] [--from FROM_] [--in IN]
+           [--even {0,2,4,6,8}]
+app: error: argument --names: expected at least one argument
+= 2
+$ 80 --where|3,4|--points|1,2|5,6
+8000 low 1 None Point(x=3, y=4) [Point(x=1, y=2), Point(x=5, y=6)]
+7 14 ['a', 'b'] none None 0.25
+first 1
+None None
+{"port": 8000, "level": "low"}
+8001 xnone
+= 0
+$ 80 --where|3
+usage: app [-h] [--port PORT] [--level {low,high}]
+           [--names {high,low} [{high,low} ...]] [--where WHERE]
+           [--points [POINTS ...]] [--n N] [--words WORDS] [--home HOME]
+           [--key KEY] [--ratio RATIO] [--from FROM_] [--in IN]
+           [--even {0,2,4,6,8}]
+app: error: argument --where: invalid point value: '3'
+= 2
+$ 80 --where|3,x
+usage: app [-h] [--port PORT] [--level {low,high}]
+           [--names {high,low} [{high,low} ...]] [--where WHERE]
+           [--points [POINTS ...]] [--n N] [--words WORDS] [--home HOME]
+           [--key KEY] [--ratio RATIO] [--from FROM_] [--in IN]
+           [--even {0,2,4,6,8}]
+app: error: argument --where: invalid point value: '3,x'
+= 2
+$ 80 --points
+8000 low 1 None Point(x=1, y=2) []
+3 14 ['a', 'b'] none None 0.25
+None None
+{"port": 8000, "level": "low"}
+8001 xnone
+= 0
+$ 80 --n|0
+usage: app [-h] [--port PORT] [--level {low,high}]
+           [--names {high,low} [{high,low} ...]] [--where WHERE]
+           [--points [POINTS ...]] [--n N] [--words WORDS] [--home HOME]
+           [--key KEY] [--ratio RATIO] [--from FROM_] [--in IN]
+           [--even {0,2,4,6,8}]
+app: error: argument --n: invalid positive value: '0'
+= 2
+$ 80 --n|4|--words|a+b+c
+8000 low 1 None Point(x=1, y=2) None
+3 8 ['a', 'b', 'c'] none None 0.25
+None None
+{"port": 8000, "level": "low"}
+8001 xnone
+= 0
+$ 80 --n|x
+usage: app [-h] [--port PORT] [--level {low,high}]
+           [--names {high,low} [{high,low} ...]] [--where WHERE]
+           [--points [POINTS ...]] [--n N] [--words WORDS] [--home HOME]
+           [--key KEY] [--ratio RATIO] [--from FROM_] [--in IN]
+           [--even {0,2,4,6,8}]
+app: error: argument --n: invalid positive value: 'x'
+= 2
+$ 80 --from|abc|--in|def
+8000 low 1 None Point(x=1, y=2) None
+3 14 ['a', 'b'] none None 0.25
+Abc
+def None
+{"port": 8000, "level": "low"}
+8001 xnone
+= 0
+$ 80 --even|4
+8000 low 1 None Point(x=1, y=2) None
+3 14 ['a', 'b'] none None 0.25
+None 4
+{"port": 8000, "level": "low"}
+8001 xnone
+= 0
+$ 80 --even|3
+usage: app [-h] [--port PORT] [--level {low,high}]
+           [--names {high,low} [{high,low} ...]] [--where WHERE]
+           [--points [POINTS ...]] [--n N] [--words WORDS] [--home HOME]
+           [--key KEY] [--ratio RATIO] [--from FROM_] [--in IN]
+           [--even {0,2,4,6,8}]
+app: error: argument --even: invalid choice: '3' (choose from '0', '2', '4', '6', '8')
+= 2
+$ 80 --even|x
+usage: app [-h] [--port PORT] [--level {low,high}]
+           [--names {high,low} [{high,low} ...]] [--where WHERE]
+           [--points [POINTS ...]] [--n N] [--words WORDS] [--home HOME]
+           [--key KEY] [--ratio RATIO] [--from FROM_] [--in IN]
+           [--even {0,2,4,6,8}]
+app: error: argument --even: invalid int value: 'x'
+= 2
+$ 80 extra
+usage: app [-h] [--port PORT] [--level {low,high}]
+           [--names {high,low} [{high,low} ...]] [--where WHERE]
+           [--points [POINTS ...]] [--n N] [--words WORDS] [--home HOME]
+           [--key KEY] [--ratio RATIO] [--from FROM_] [--in IN]
+           [--even {0,2,4,6,8}]
+app: error: unrecognized arguments: extra
+= 2
+$ 80 --lev|high
+8000 high 2 None Point(x=1, y=2) None
+3 14 ['a', 'b'] none None 0.25
+None None
+{"port": 8000, "level": "high"}
+8001 xnone
+= 3
+$ 80 --ratio|1
+8000 low 1 None Point(x=1, y=2) None
+3 14 ['a', 'b'] none None 1.0
+None None
+{"port": 8000, "level": "low"}
+8001 xnone
+= 0
+$ 80 --ratio|x
+usage: app [-h] [--port PORT] [--level {low,high}]
+           [--names {high,low} [{high,low} ...]] [--where WHERE]
+           [--points [POINTS ...]] [--n N] [--words WORDS] [--home HOME]
+           [--key KEY] [--ratio RATIO] [--from FROM_] [--in IN]
+           [--even {0,2,4,6,8}]
+app: error: argument --ratio: invalid float value: 'x'
+= 2
+$ 80 --p|5
+usage: app [-h] [--port PORT] [--level {low,high}]
+           [--names {high,low} [{high,low} ...]] [--where WHERE]
+           [--points [POINTS ...]] [--n N] [--words WORDS] [--home HOME]
+           [--key KEY] [--ratio RATIO] [--from FROM_] [--in IN]
+           [--even {0,2,4,6,8}]
+app: error: ambiguous option: --p could match --port, --points
+= 2
+$ 80 --po|9000
+usage: app [-h] [--port PORT] [--level {low,high}]
+           [--names {high,low} [{high,low} ...]] [--where WHERE]
+           [--points [POINTS ...]] [--n N] [--words WORDS] [--home HOME]
+           [--key KEY] [--ratio RATIO] [--from FROM_] [--in IN]
+           [--even {0,2,4,6,8}]
+app: error: ambiguous option: --po could match --port, --points
+= 2
+$ 1 -h
+usage: app
+       [-h]
+       [--port PORT]
+       [--level {low,high}]
+       [--names {high,low} [{high,low} ...]]
+       [--where WHERE]
+       [--points [POINTS ...]]
+       [--n N]
+       [--words WORDS]
+       [--home HOME]
+       [--key KEY]
+       [--ratio RATIO]
+       [--from FROM_]
+       [--in IN]
+       [--even {0,2,4,6,8}]
+
+Some text
+  that keeps its lines
+
+and an empty one for app.
+
+options:
+  -h, --help
+    show this
+    help
+    message and
+    exit
+  --port, -p PORT
+    port
+    (default:
+    8000)
+  --level {low,high}
+  --names {high,low} [{high,low} ...]
+    levels
+    (default:
+    None)
+  --where WHERE
+    a point
+    (default:
+    Point(x=1,
+    y=2))
+  --points [POINTS ...]
+    points
+    (default:
+    None)
+  --n N
+    above 0
+    (default:
+    7)
+  --words WORDS
+    words
+    (default:
+    ['a', 'b'])
+  --home HOME
+    home
+    (default:
+    none)
+  --key KEY
+    key
+    (default:
+    None)
+  --ratio RATIO
+  --from FROM_
+    start
+    (default:
+    None)
+  --in IN
+    input
+    (default:
+    None)
+  --even {0,2,4,6,8}
+    even
+    (default:
+    None)
+
+  end
+  of it
+= 0
+$ 40 -h
+usage: app [-h] [--port PORT]
+           [--level {low,high}]
+           [--names {high,low} [{high,low} ...]]
+           [--where WHERE]
+           [--points [POINTS ...]]
+           [--n N] [--words WORDS]
+           [--home HOME] [--key KEY]
+           [--ratio RATIO]
+           [--from FROM_] [--in IN]
+           [--even {0,2,4,6,8}]
+
+Some text
+  that keeps its lines
+
+and an empty one for app.
+
+options:
+  -h, --help      show this help
+                  message and exit
+  --port, -p PORT
+                  port (default: 8000)
+  --level {low,high}
+  --names {high,low} [{high,low} ...]
+                  levels (default:
+                  None)
+  --where WHERE   a point (default:
+                  Point(x=1, y=2))
+  --points [POINTS ...]
+                  points (default:
+                  None)
+  --n N           above 0 (default: 7)
+  --words WORDS   words (default:
+                  ['a', 'b'])
+  --home HOME     home (default: none)
+  --key KEY       key (default: None)
+  --ratio RATIO
+  --from FROM_    start (default:
+                  None)
+  --in IN         input (default:
+                  None)
+  --even {0,2,4,6,8}
+                  even (default: None)
+
+  end
+  of it
+= 0
+$ 130 -h
+usage: app [-h] [--port PORT] [--level {low,high}] [--names {high,low} [{high,low} ...]] [--where WHERE] [--points [POINTS ...]]
+           [--n N] [--words WORDS] [--home HOME] [--key KEY] [--ratio RATIO] [--from FROM_] [--in IN] [--even {0,2,4,6,8}]
+
+Some text
+  that keeps its lines
+
+and an empty one for app.
+
+options:
+  -h, --help            show this help message and exit
+  --port, -p PORT       port (default: 8000)
+  --level {low,high}
+  --names {high,low} [{high,low} ...]
+                        levels (default: None)
+  --where WHERE         a point (default: Point(x=1, y=2))
+  --points [POINTS ...]
+                        points (default: None)
+  --n N                 above 0 (default: 7)
+  --words WORDS         words (default: ['a', 'b'])
+  --home HOME           home (default: none)
+  --key KEY             key (default: None)
+  --ratio RATIO
+  --from FROM_          start (default: None)
+  --in IN               input (default: None)
+  --even {0,2,4,6,8}    even (default: None)
+
+  end
+  of it
+= 0

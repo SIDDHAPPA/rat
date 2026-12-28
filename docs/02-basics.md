@@ -66,6 +66,7 @@ error: `text` might not be set here (it's only assigned inside an `if`)
 | `int` | `42`, `-7`, `1_000_000`, `0xff`, `0b101`, `0o17` | 64 bits |
 | `float` | `3.14`, `.5`, `1.`, `1e-9` | 64 bits |
 | `bool` | `True`, `False` | |
+| `bytes` | `b"raw\x00"` | raw data, see [Bytes](library/bytes.md) |
 | `str` | `"text"`, `'text'`, `"""several lines"""`, `r"raw\d"` | Unicode, can't be changed |
 | `None` | `None` | see [Types](09-types.md) |
 

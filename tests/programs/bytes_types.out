@@ -1,0 +1,24 @@
+Chunk(kind=b'IHDR', data=b'\x00\x00\x02\x80\x00\x00\x01\xe0\x08\x02\x00\x00\x00', parts=[]) 13 header
+Chunk(kind=b'IEND', data=b'', parts=[]) 0 end
+True Key(raw=b'x') 1
+b'abcd' 4 [b'ab', b'cd']
+b'12' 1
+None b'none'
+bytes abc str s int 4
+[1, b'two']
+b'dflt' b'ab|c'
+[(108, 2)] Counter({b'a': 2, b'b': 1})
+deque([b'0', b'1']) b'2'
+{b'k': [b'v']}
+{'a': b'xy'} [b'a', b'qr'] [b'qr', b'a'] [b'a', b'bbb'] b'b'
+[b'A']
+b'\x18\x00\x1a\x19\x00\rK\x11\x1c\x13\x11' b'secret text'
+(b'a', 1) [b'x', b'x'] {'k': b'v'} True True True
+[b'abc', b'def', b'g']
+b'a' b'b'
+GET /path HTTP/1.1
+b'ab' b'ab' 61 616263 b'a'x
+b'abc' True False
+b'ABC' [98] {97: 'a', 98: 'b'}
+{'a': [b'9', b'2']} b'ab' b'ab'
+b'xy' b'z'

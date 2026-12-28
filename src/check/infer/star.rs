@@ -15,7 +15,7 @@ pub(super) fn operand(arg: &Expr) -> Option<&Expr> {
 
 /// Are these the items of a value that isn't a list, and has an end?
 fn can_unpack(ty: &Type) -> bool {
-    matches!(ty, Type::Str | Type::Set(_) | Type::DictKeys(_) | Type::DictValues(_) | Type::Dict(..))
+    matches!(ty, Type::Str | Type::Bytes | Type::Set(_) | Type::DictKeys(_) | Type::DictValues(_) | Type::Dict(..))
 }
 
 fn can_repeat(e: &Expr) -> bool {
@@ -258,6 +258,14 @@ impl<'a> Checker<'a> {
                 return Type::Tuple(parts.map(|((t, v), ty)| self.unpack_value(t, v, ty.clone())).collect());
             }
         }
+        if let Some(values) = self.values_of_row(value, &ty) {
+            let span = value.span;
+            let count = self.new_expr(ExprKind::Int(count as i64), span);
+            let call = self.hidden_call(UNPACK, vec![values, count]);
+            let ty = self.check_expr(&call, None, false);
+            self.typed.operator_calls.insert(value.id, call);
+            return ty;
+        }
         let ty = self.as_iterable(value, ty);
         let found = self.store.deep_resolve(&ty);
         let is_list = matches!(found, Type::List(_));
@@ -273,19 +281,39 @@ impl<'a> Checker<'a> {
         ty
     }
 
+    /// Does `for` give one of its variables, which has a type like `int | str` or `int | None`
+    /// already, a value of one of these types?
+    fn widens(&self, target: &ForTarget, item: &Type) -> bool {
+        let is_wider = |name: &str, ty: &Type| {
+            let known = self.lookup_declared(name).map(|t| self.store.deep_resolve(&t));
+            known.is_some_and(|known| known != *ty && matches!(known, Type::Optional(_) | Type::Union(_)))
+        };
+        match (target, item) {
+            (ForTarget::Name(n, ..), ty) => is_wider(n, ty),
+            (ForTarget::Tuple(names), Type::Tuple(types)) => names.iter().zip(types).any(|((n, ..), ty)| is_wider(n, ty)),
+            _ => false,
+        }
+    }
+
     /// `for a, b in rows` with a list of lists: a loop that starts with `a, b = item`.
     pub(super) fn unpacking_loop(&mut self, stmt: &Stmt, items: &Type) -> Option<Stmt> {
-        let StmtKind::For { target: ForTarget::Tuple(names), iter, body } = &stmt.kind else { return None };
+        let StmtKind::For { target, iter, body } = &stmt.kind else { return None };
         let item = self.store.deep_resolve(items).iter_item_type()?;
         let item = self.store.deep_resolve(&item);
-        if !matches!(item, Type::List(_)) && !can_unpack(&item) {
+        let has_items = matches!(item, Type::List(_)) || can_unpack(&item) || self.is_row(&item);
+        if !(has_items && matches!(target, ForTarget::Tuple(_))) && !self.widens(target, &item) {
             return None;
         }
         let id = self.synthetic_id();
         let name = format!("{}{}", crate::parser::CHAIN_NAME, id.0);
-        let targets = names.iter().map(|(n, id, span)| Expr { id: *id, kind: ExprKind::Name(n.clone()), span: *span });
-        let target = ExprKind::Tuple(targets.collect());
-        let target = self.new_expr(target, iter.span);
+        let variable = |(n, id, span): &(String, NodeId, Span)| Expr { id: *id, kind: ExprKind::Name(n.clone()), span: *span };
+        let target = match target {
+            ForTarget::Tuple(names) => {
+                let names = names.iter().map(variable).collect();
+                self.new_expr(ExprKind::Tuple(names), iter.span)
+            }
+            ForTarget::Name(n, id, span) => variable(&(n.clone(), *id, *span)),
+        };
         let value = self.new_expr(ExprKind::Name(name.clone()), iter.span);
         let kind = StmtKind::Assign { target, ann: None, value };
         let mut all = vec![Stmt { id: self.synthetic_id(), kind, span: iter.span }];
@@ -300,13 +328,18 @@ impl<'a> Checker<'a> {
         let found = self.store.deep_resolve(&ty);
         let Some(item) = found.iter_item_type().map(|t| self.store.deep_resolve(&t)) else { return ty };
         let is_list = matches!(item, Type::List(_));
-        if !is_list && !can_unpack(&item) {
+        let is_row = self.is_row(&item);
+        if !is_list && !can_unpack(&item) && !is_row {
             return ty;
         }
         let copy = self.copy_expr(iter);
         let count = names.len() as i64;
         let items = self.list_from(copy, |c, x| {
-            let list = if is_list { x } else { c.list_from(x, |_, x| x) };
+            let list = match () {
+                _ if is_row => c.new_expr(ExprKind::Attr { value: Box::new(x), name: "values".to_string() }, iter.span),
+                _ if is_list => x,
+                _ => c.list_from(x, |_, x| x),
+            };
             let count = c.new_expr(ExprKind::Int(count), list.span);
             c.hidden_call(UNPACK, vec![list, count])
         });

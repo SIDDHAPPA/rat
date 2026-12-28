@@ -1,5 +1,6 @@
 use crate::ast::CrateSpec;
 use crate::cache;
+use crate::lsp::Json;
 use crate::CompiledProject;
 use std::collections::hash_map::DefaultHasher;
 use std::fs;
@@ -399,19 +400,19 @@ fn http_source() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-/// Builds that library if the program uses it, and gives the folder with the result. Cargo does
-/// nothing if it is already there, and builds it again for another Rust version.
-fn http_library(rust_src: &str) -> Result<Option<PathBuf>, String> {
+/// Builds that library if the program uses it, and gives the files of it and of what it needs.
+/// Cargo does nothing if they are already there, and builds them again for another Rust version.
+fn http_library(rust_src: &str) -> Result<Option<Vec<PathBuf>>, String> {
     if !rust_src.lines().any(|l| l == HTTP_CRATE) {
         return Ok(None);
     }
     let dir = http_source()?;
     let target = dir.join("target");
-    if !target.join("release").join("librat_http.rlib").exists() {
+    if !target.join("release").exists() {
         eprintln!("Preparing the module `requests`. This happens once, and needs the internet.");
     }
     let mut cmd = Command::new("cargo");
-    cmd.args(["build", "--release", "--quiet", "--locked", "--manifest-path"])
+    cmd.args(["build", "--release", "--quiet", "--locked", "--message-format=json-render-diagnostics", "--manifest-path"])
         .arg(dir.join("Cargo.toml"))
         .arg("--target-dir")
         .arg(&target)
@@ -427,7 +428,8 @@ fn http_library(rust_src: &str) -> Result<Option<PathBuf>, String> {
         Err(e) => return Err(format!("failed to invoke cargo: {}", e)),
     };
     if output.status.success() {
-        return Ok(Some(target.join("release")));
+        // Where Cargo puts the files depends on its version, so it has to say it.
+        return Ok(Some(built_files(&String::from_utf8_lossy(&output.stdout))));
     }
     let stderr = String::from_utf8_lossy(&output.stderr);
     let is_offline = ["failed to download", "failed to get", "no matching package"];
@@ -439,24 +441,48 @@ fn http_library(rust_src: &str) -> Result<Option<PathBuf>, String> {
     })
 }
 
+/// The files that Cargo's messages, one JSON object per line, name as built.
+fn built_files(messages: &str) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for message in messages.lines().filter_map(|l| crate::lsp::parse_json(l).ok()) {
+        if let Some(Json::Arr(names)) = message.get("filenames") {
+            files.extend(names.iter().filter_map(|n| n.as_str()).map(PathBuf::from));
+        }
+    }
+    files
+}
+
 /// Windows programs contain the C library, so that they also run where it isn't installed.
 const WINDOWS_FLAGS: &[&str] = if cfg!(windows) { &["-C", "target-feature=+crt-static"] } else { &[] };
 
 /// Compiles `rust_src` in the folder `dir`. Errors name `kept`, where the Rust file ends up.
-/// `http` is where the library of `requests` is, if the program uses it.
-fn compile_in(dir: &Path, rust_src: &str, bin_name: &str, kept: &Path, http: Option<&Path>) -> Result<PathBuf, String> {
+/// `http` has the files of the library of `requests`, if the program uses it.
+fn compile_in(dir: &Path, rust_src: &str, bin_name: &str, kept: &Path, http: Option<&[PathBuf]>) -> Result<PathBuf, String> {
     let rs_path = dir.join("main.rs");
     let bin_path = dir.join(bin_name);
     fs::write(&rs_path, rust_src)
         .map_err(|e| format!("failed to write generated Rust file: {}", e))?;
 
     let mut cmd = Command::new("rustc");
-    if let Some(lib) = http {
-        let mut from = std::ffi::OsString::from("dependency=");
-        from.push(lib.join("deps"));
-        let mut library = std::ffi::OsString::from("rat_http=");
-        library.push(lib.join("librat_http.rlib"));
-        cmd.arg("-L").arg(from).arg("--extern").arg(library);
+    if let Some(files) = http {
+        let with = |start: &str, path: &Path| {
+            let mut arg = std::ffi::OsString::from(start);
+            arg.push(path);
+            arg
+        };
+        let folders: std::collections::BTreeSet<&Path> = files.iter().filter_map(|f| f.parent()).collect();
+        for folder in folders {
+            cmd.arg("-L").arg(with("dependency=", folder));
+            // Older versions of Cargo name only a copy outside of the folder with the others.
+            let deps = folder.join("deps");
+            if deps.is_dir() {
+                cmd.arg("-L").arg(with("dependency=", &deps));
+            }
+        }
+        let is_library = |f: &&PathBuf| f.extension().is_some_and(|e| e == "rlib") && f.file_name().is_some_and(|n| n.to_string_lossy().starts_with("librat_http"));
+        if let Some(library) = files.iter().find(is_library) {
+            cmd.arg("--extern").arg(with("rat_http=", library));
+        }
     }
     let status = cmd
         .args([
@@ -494,9 +520,12 @@ fn compile_in(dir: &Path, rust_src: &str, bin_name: &str, kept: &Path, http: Opt
     Ok(bin_path)
 }
 
-pub fn run_binary(bin: &Path, args: &[String]) -> Result<ExitCode, String> {
+/// Runs the program `bin`, which was made of the file `script`.
+pub fn run_binary(bin: &Path, args: &[String], script: &Path) -> Result<ExitCode, String> {
     let status = Command::new(bin)
         .args(args)
+        // For the messages of `argparse`.
+        .env("RAT_SCRIPT", format!("{}\n{}", bin.display(), script.display()))
         .status()
         .map_err(|e| format!("failed to run compiled program: {}", e))?;
     match status.code() {

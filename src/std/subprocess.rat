@@ -1,0 +1,392 @@
+extern def start(args: list[str], shell: bool, cwd: str | None, env: dict[str, str] | None, stdin: int | None, stdout: int | None, stderr: int | None, new_session: bool) -> bytes = "rat_sub_start"
+extern def text_pipe(handle: bytes, which: int) -> File = "rat_sub_pipe"
+extern def bytes_pipe(handle: bytes, which: int) -> BinaryIO = "rat_sub_pipe"
+extern def talk(handle: bytes, data: bytes, timeout: float | None) -> tuple[bytes | None, bytes | None, bool] = "rat_sub_talk"
+extern def wait_for(handle: bytes, timeout: float | None) -> bool = "rat_sub_wait"
+extern def poll_code(handle: bytes) -> int | None = "rat_sub_poll"
+extern def last_code(handle: bytes) -> int | None = "rat_sub_code"
+extern def pid_of(handle: bytes) -> int = "rat_sub_pid"
+extern def send(handle: bytes, number: int) -> None = "rat_sub_send"
+extern def close_pipes(handle: bytes) -> None = "rat_sub_close"
+extern def signal_name(number: int) -> str = "rat_sub_signal"
+extern def quote_windows(args: list[str]) -> str = "rat_sub_quote"
+
+PIPE = -1
+STDOUT = -2
+DEVNULL = -3
+
+
+class SubprocessError(Exception):
+    pass
+
+
+# What `stdout` and `stderr` of the exceptions are depends on the program: the compiler puts the
+# types of its calls for `Out` and `Err`, and picks one of the functions `only_...` for them.
+class CalledProcessError(SubprocessError):
+    def __init__(self, returncode: int, cmd: str | list[str], output: str | bytes | None = None, stderr: str | bytes | None = None) -> None:
+        text = f"Command '{cmd}' returned non-zero exit status {returncode}."
+        if returncode < 0:
+            text = f"Command '{cmd}' died with {signal_name(-returncode)}."
+        super().__init__(text)
+        self.returncode = returncode
+        self.cmd = cmd
+        self.found_out = output
+        self.found_err = stderr
+
+    @property
+    def output(self) -> Out:
+        return only_out(self.found_out)
+
+    @property
+    def stdout(self) -> Out:
+        return only_out(self.found_out)
+
+    @property
+    def stderr(self) -> Err:
+        return only_err(self.found_err)
+
+    def __repr__(self) -> str:
+        return f"CalledProcessError({self.returncode}, {self.cmd!r})"
+
+
+class TimeoutExpired(SubprocessError):
+    def __init__(self, cmd: str | list[str], timeout: int | float, output: bytes | None = None, stderr: bytes | None = None) -> None:
+        super().__init__(f"Command '{cmd}' timed out after {timeout} seconds")
+        self.cmd = cmd
+        self.timeout = timeout
+        self.output = output
+        self.stdout = output
+        self.stderr = stderr
+
+    def __repr__(self) -> str:
+        return f"TimeoutExpired({self.cmd!r}, {self.timeout})"
+
+
+def only_str(value: str | bytes | None) -> str:
+    if isinstance(value, str):
+        return value
+    raise TypeError("this output is no text: the command was run without `text=True`, or the output wasn't captured")
+
+
+def only_str_none(value: str | bytes | None) -> str | None:
+    if value is None:
+        return None
+    return only_str(value)
+
+
+def only_bytes(value: str | bytes | None) -> bytes:
+    if isinstance(value, bytes):
+        return value
+    raise TypeError("this output is no `bytes`: the command was run with `text=True`, or the output wasn't captured")
+
+
+def only_bytes_none(value: str | bytes | None) -> bytes | None:
+    if value is None:
+        return None
+    return only_bytes(value)
+
+
+def only_str_bytes(value: str | bytes | None) -> str | bytes:
+    if value is None:
+        raise TypeError("this output is None: it wasn't captured")
+    return value
+
+
+def only_str_bytes_none(value: str | bytes | None) -> str | bytes | None:
+    return value
+
+
+# For an output that the program doesn't use.
+def only_str_else(value: str | bytes | None) -> str:
+    return value if isinstance(value, str) else "<not captured>"
+
+
+def only_bytes_else(value: str | bytes | None) -> bytes:
+    return value if isinstance(value, bytes) else b"<not captured>"
+
+
+def as_text(data: bytes | None, encoding: str, errors: str) -> str | None:
+    if data is None:
+        return None
+    text = data.decode(encoding, errors)
+    return text.replace("\r\n", "\n").replace("\r", "\n") if "\r" in text else text
+
+
+def not_captured(name: str) -> str:
+    return f"`{name}` is None: it wasn't captured (add `capture_output=True` or `{name}=subprocess.PIPE`)"
+
+
+def seconds(timeout: int | float | None) -> float | None:
+    if timeout is None:
+        return None
+    return float(timeout)
+
+
+def words(args: str | list[str]) -> list[str]:
+    if isinstance(args, str):
+        return [args]
+    if not args:
+        raise IndexError("list index out of range")
+    return args
+
+
+def list2cmdline(seq: list[str]) -> str:
+    return quote_windows(seq)
+
+
+# The whole run of a command, for `run` and the functions like it.
+def finish(args: str | list[str], data: bytes | None, capture_output: bool, shell: bool, cwd: str | None, timeout: int | float | None, env: dict[str, str] | None, stdin: int | None, stdout: int | None, stderr: int | None, new_session: bool) -> tuple[int, bytes | None, bytes | None]:
+    if data is not None and stdin is not None:
+        raise ValueError("stdin and input arguments may not both be used.")
+    if capture_output and (stdout is not None or stderr is not None):
+        raise ValueError("stdout and stderr arguments may not be used with capture_output.")
+    out = PIPE if capture_output else stdout
+    err = PIPE if capture_output else stderr
+    handle = start(words(args), shell, cwd, env, PIPE if data is not None else stdin, out, err, new_session)
+    found_out, found_err, is_done = talk(handle, data if data is not None else b"", seconds(timeout))
+    if not is_done and timeout is not None:
+        send(handle, 9)
+        wait_for(handle, None)
+        raise TimeoutExpired(args, timeout, found_out if found_out else None, found_err if found_err else None)
+    code = last_code(handle)
+    return (code if code is not None else 0, found_out, found_err)
+
+
+def call(args: str | list[str], stdin: int | None = None, stdout: int | None = None, stderr: int | None = None, shell: bool = False, cwd: str | None = None, timeout: int | float | None = None, env: dict[str, str] | None = None, start_new_session: bool = False) -> int:
+    code, _, _ = finish(args, None, False, shell, cwd, timeout, env, stdin, stdout, stderr, start_new_session)
+    return code
+
+
+def check_call(args: str | list[str], stdin: int | None = None, stdout: int | None = None, stderr: int | None = None, shell: bool = False, cwd: str | None = None, timeout: int | float | None = None, env: dict[str, str] | None = None, start_new_session: bool = False) -> int:
+    code, _, _ = finish(args, None, False, shell, cwd, timeout, env, stdin, stdout, stderr, start_new_session)
+    if code != 0:
+        raise CalledProcessError(code, args)
+    return 0
+
+
+def getstatusoutput(cmd: str, encoding: str = "utf-8", errors: str = "strict") -> tuple[int, str]:
+    code, out, _ = finish(cmd, None, False, True, None, None, None, None, PIPE, STDOUT, False)
+    text = as_text(out, encoding, errors)
+    if text is None:
+        return (code, "")
+    return (code, text[:-1] if text.endswith("\n") else text)
+
+
+def getoutput(cmd: str, encoding: str = "utf-8", errors: str = "strict") -> str:
+    return getstatusoutput(cmd, encoding, errors)[1]
+
+
+class CompletedProcess:
+    def __init__(self, args: str | list[str], returncode: int, stdout: str | None = None, stderr: str | None = None) -> None:
+        self.args = args
+        self.returncode = returncode
+        self.found_out = stdout
+        self.found_err = stderr
+
+    @property
+    def stdout(self) -> str:
+        if self.found_out is None:
+            raise TypeError(not_captured("stdout"))
+        return self.found_out
+
+    @property
+    def stderr(self) -> str:
+        if self.found_err is None:
+            raise TypeError(not_captured("stderr"))
+        return self.found_err
+
+    def check_returncode(self) -> None:
+        if self.returncode != 0:
+            raise CalledProcessError(self.returncode, self.args, self.found_out, self.found_err)
+
+    def __repr__(self) -> str:
+        parts = [f"args={self.args!r}", f"returncode={self.returncode}"]
+        if self.found_out is not None:
+            parts.append(f"stdout={self.found_out!r}")
+        if self.found_err is not None:
+            parts.append(f"stderr={self.found_err!r}")
+        return "CompletedProcess(" + ", ".join(parts) + ")"
+
+
+def run(args: str | list[str], stdin: int | None = None, input: str | None = None, stdout: int | None = None, stderr: int | None = None, capture_output: bool = False, shell: bool = False, cwd: str | None = None, timeout: int | float | None = None, check: bool = False, encoding: str | None = None, errors: str | None = None, text: bool | None = None, env: dict[str, str] | None = None, universal_newlines: bool | None = None, bufsize: int = -1, start_new_session: bool = False) -> CompletedProcess:
+    code, out, err = finish(args, input.encode(encoding if encoding is not None else "utf-8") if input is not None else None, capture_output, shell, cwd, timeout, env, stdin, stdout, stderr, start_new_session)
+    done = CompletedProcess(args, code, as_text(out, encoding if encoding is not None else "utf-8", errors if errors is not None else "strict"), as_text(err, encoding if encoding is not None else "utf-8", errors if errors is not None else "strict"))
+    if check:
+        done.check_returncode()
+    return done
+
+
+def check_output(args: str | list[str], stdin: int | None = None, input: str | None = None, stderr: int | None = None, shell: bool = False, cwd: str | None = None, timeout: int | float | None = None, encoding: str | None = None, errors: str | None = None, text: bool | None = None, env: dict[str, str] | None = None, universal_newlines: bool | None = None, start_new_session: bool = False) -> str:
+    return run(args, stdin=stdin, input=input, stdout=PIPE, stderr=stderr, shell=shell, cwd=cwd, timeout=timeout, check=True, encoding=encoding, errors=errors, env=env, start_new_session=start_new_session).stdout
+
+
+class Popen:
+    def __init__(self, args: str | list[str], bufsize: int = -1, stdin: int | None = None, stdout: int | None = None, stderr: int | None = None, shell: bool = False, cwd: str | None = None, env: dict[str, str] | None = None, universal_newlines: bool | None = None, text: bool | None = None, encoding: str | None = None, errors: str | None = None, start_new_session: bool = False) -> None:
+        self.args = args
+        self.handle = start(words(args), shell, cwd, env, stdin, stdout, stderr, start_new_session)
+        self.encoding = encoding if encoding is not None else "utf-8"
+        self.errors = errors if errors is not None else "strict"
+
+    @property
+    def pid(self) -> int:
+        return pid_of(self.handle)
+
+    @property
+    def returncode(self) -> int | None:
+        return last_code(self.handle)
+
+    @property
+    def stdin(self) -> File:
+        return text_pipe(self.handle, 0)
+
+    @property
+    def stdout(self) -> File:
+        return text_pipe(self.handle, 1)
+
+    @property
+    def stderr(self) -> File:
+        return text_pipe(self.handle, 2)
+
+    def poll(self) -> int | None:
+        return poll_code(self.handle)
+
+    def wait(self, timeout: int | float | None = None) -> int:
+        if not wait_for(self.handle, seconds(timeout)) and timeout is not None:
+            raise TimeoutExpired(self.args, timeout)
+        code = last_code(self.handle)
+        return code if code is not None else 0
+
+    def communicate(self, input: str | None = None, timeout: int | float | None = None) -> tuple[TalkOut, TalkErr]:
+        out, err, is_done = talk(self.handle, input.encode(self.encoding) if input is not None else b"", seconds(timeout))
+        if not is_done and timeout is not None:
+            raise TimeoutExpired(self.args, timeout, out if out else None, err if err else None)
+        return (only_talk_out(as_text(out, self.encoding, self.errors)), only_talk_err(as_text(err, self.encoding, self.errors)))
+
+    def send_signal(self, sig: int) -> None:
+        if poll_code(self.handle) is None:
+            send(self.handle, sig)
+
+    def terminate(self) -> None:
+        self.send_signal(15)
+
+    def kill(self) -> None:
+        self.send_signal(9)
+
+    def __enter__(self) -> Popen:
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        close_pipes(self.handle)
+        wait_for(self.handle, None)
+
+    def __repr__(self) -> str:
+        code = self.returncode
+        return f"<Popen: returncode: {code} args: {self.args!r}>"
+
+
+class CompletedProcessBytes:
+    def __init__(self, args: str | list[str], returncode: int, stdout: bytes | None = None, stderr: bytes | None = None) -> None:
+        self.args = args
+        self.returncode = returncode
+        self.found_out = stdout
+        self.found_err = stderr
+
+    @property
+    def stdout(self) -> bytes:
+        if self.found_out is None:
+            raise TypeError(not_captured("stdout"))
+        return self.found_out
+
+    @property
+    def stderr(self) -> bytes:
+        if self.found_err is None:
+            raise TypeError(not_captured("stderr"))
+        return self.found_err
+
+    def check_returncode(self) -> None:
+        if self.returncode != 0:
+            raise CalledProcessError(self.returncode, self.args, self.found_out, self.found_err)
+
+    def __repr__(self) -> str:
+        parts = [f"args={self.args!r}", f"returncode={self.returncode}"]
+        if self.found_out is not None:
+            parts.append(f"stdout={self.found_out!r}")
+        if self.found_err is not None:
+            parts.append(f"stderr={self.found_err!r}")
+        return "CompletedProcess(" + ", ".join(parts) + ")"
+
+
+def run_bytes(args: str | list[str], stdin: int | None = None, input: bytes | None = None, stdout: int | None = None, stderr: int | None = None, capture_output: bool = False, shell: bool = False, cwd: str | None = None, timeout: int | float | None = None, check: bool = False, encoding: str | None = None, errors: str | None = None, text: bool | None = None, env: dict[str, str] | None = None, universal_newlines: bool | None = None, bufsize: int = -1, start_new_session: bool = False) -> CompletedProcessBytes:
+    code, out, err = finish(args, input, capture_output, shell, cwd, timeout, env, stdin, stdout, stderr, start_new_session)
+    done = CompletedProcessBytes(args, code, out, err)
+    if check:
+        done.check_returncode()
+    return done
+
+
+def check_output_bytes(args: str | list[str], stdin: int | None = None, input: bytes | None = None, stderr: int | None = None, shell: bool = False, cwd: str | None = None, timeout: int | float | None = None, encoding: str | None = None, errors: str | None = None, text: bool | None = None, env: dict[str, str] | None = None, universal_newlines: bool | None = None, start_new_session: bool = False) -> bytes:
+    return run_bytes(args, stdin=stdin, input=input, stdout=PIPE, stderr=stderr, shell=shell, cwd=cwd, timeout=timeout, check=True, encoding=encoding, errors=errors, env=env, start_new_session=start_new_session).stdout
+
+
+class PopenBytes:
+    def __init__(self, args: str | list[str], bufsize: int = -1, stdin: int | None = None, stdout: int | None = None, stderr: int | None = None, shell: bool = False, cwd: str | None = None, env: dict[str, str] | None = None, universal_newlines: bool | None = None, text: bool | None = None, encoding: str | None = None, errors: str | None = None, start_new_session: bool = False) -> None:
+        self.args = args
+        self.handle = start(words(args), shell, cwd, env, stdin, stdout, stderr, start_new_session)
+        self.encoding = encoding if encoding is not None else "utf-8"
+        self.errors = errors if errors is not None else "strict"
+
+    @property
+    def pid(self) -> int:
+        return pid_of(self.handle)
+
+    @property
+    def returncode(self) -> int | None:
+        return last_code(self.handle)
+
+    @property
+    def stdin(self) -> BinaryIO:
+        return bytes_pipe(self.handle, 0)
+
+    @property
+    def stdout(self) -> BinaryIO:
+        return bytes_pipe(self.handle, 1)
+
+    @property
+    def stderr(self) -> BinaryIO:
+        return bytes_pipe(self.handle, 2)
+
+    def poll(self) -> int | None:
+        return poll_code(self.handle)
+
+    def wait(self, timeout: int | float | None = None) -> int:
+        if not wait_for(self.handle, seconds(timeout)) and timeout is not None:
+            raise TimeoutExpired(self.args, timeout)
+        code = last_code(self.handle)
+        return code if code is not None else 0
+
+    def communicate(self, input: bytes | None = None, timeout: int | float | None = None) -> tuple[TalkBytesOut, TalkBytesErr]:
+        out, err, is_done = talk(self.handle, input if input is not None else b"", seconds(timeout))
+        if not is_done and timeout is not None:
+            raise TimeoutExpired(self.args, timeout, out if out else None, err if err else None)
+        return (only_talk_bytes_out(out), only_talk_bytes_err(err))
+
+    def send_signal(self, sig: int) -> None:
+        if poll_code(self.handle) is None:
+            send(self.handle, sig)
+
+    def terminate(self) -> None:
+        self.send_signal(15)
+
+    def kill(self) -> None:
+        self.send_signal(9)
+
+    def __enter__(self) -> PopenBytes:
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        close_pipes(self.handle)
+        wait_for(self.handle, None)
+
+    def __repr__(self) -> str:
+        code = self.returncode
+        return f"<Popen: returncode: {code} args: {self.args!r}>"

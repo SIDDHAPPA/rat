@@ -1,0 +1,45 @@
+import hashlib
+
+extern def start(name: str, key: bytes) -> tuple[bytes, bytes] = "rat_hmac_start"
+extern def same(a: bytes, b: bytes) -> bool = "rat_hash_same"
+
+
+class HMAC:
+    def __init__(self, inner: hashlib.Hash, outer: hashlib.Hash):
+        self.inner = inner
+        self.outer = outer
+        self.name = "hmac-" + inner.name
+        self.digest_size = inner.digest_size
+        self.block_size = inner.block_size
+
+    def update(self, msg: bytes) -> None:
+        self.inner.update(msg)
+
+    def digest(self) -> bytes:
+        h = self.outer.copy()
+        h.update(self.inner.digest())
+        return h.digest()
+
+    def hexdigest(self) -> str:
+        return self.digest().hex()
+
+    def copy(self) -> HMAC:
+        return HMAC(self.inner.copy(), self.outer.copy())
+
+
+def new(key: bytes, msg: bytes | None = None, digestmod: str = "") -> HMAC:
+    if digestmod == "":
+        raise TypeError("Missing required argument 'digestmod'.")
+    inner, outer = start(digestmod, key)
+    h = HMAC(hashlib.Hash(inner), hashlib.Hash(outer))
+    if msg is not None:
+        h.update(msg)
+    return h
+
+
+def digest(key: bytes, msg: bytes, digest: str) -> bytes:
+    return new(key, msg, digest).digest()
+
+
+def compare_digest(a: str | bytes, b: str | bytes) -> bool:
+    return same(a if isinstance(a, bytes) else a.encode(), b if isinstance(b, bytes) else b.encode())

@@ -1,0 +1,2 @@
+SQLite can't store `list[int]`
+3:27

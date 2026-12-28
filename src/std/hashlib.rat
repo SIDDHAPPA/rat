@@ -1,0 +1,67 @@
+extern def start(name: str) -> bytes = "rat_hash_start"
+extern def about(state: bytes) -> tuple[str, int, int] = "rat_hash_about"
+extern def add(state: bytes, data: bytes) -> bytes = "rat_hash_update"
+extern def finish(state: bytes) -> bytes = "rat_hash_finish"
+extern def pbkdf2(name: str, password: bytes, salt: bytes, rounds: int, size: int | None) -> bytes = "rat_hash_pbkdf2"
+
+
+class Hash:
+    def __init__(self, state: bytes):
+        self.state = state
+        name, size, block = about(state)
+        self.name = name
+        self.digest_size = size
+        self.block_size = block
+
+    def update(self, data: bytes) -> None:
+        self.state = add(self.state, data)
+
+    def digest(self) -> bytes:
+        return finish(self.state)
+
+    def hexdigest(self) -> str:
+        return finish(self.state).hex()
+
+    def copy(self) -> Hash:
+        return Hash(self.state)
+
+
+def new(name: str, data: bytes = b"", usedforsecurity: bool = True) -> Hash:
+    return Hash(add(start(name), data))
+
+
+def md5(data: bytes = b"", usedforsecurity: bool = True) -> Hash:
+    return new("md5", data)
+
+
+def sha1(data: bytes = b"", usedforsecurity: bool = True) -> Hash:
+    return new("sha1", data)
+
+
+def sha224(data: bytes = b"", usedforsecurity: bool = True) -> Hash:
+    return new("sha224", data)
+
+
+def sha256(data: bytes = b"", usedforsecurity: bool = True) -> Hash:
+    return new("sha256", data)
+
+
+def sha384(data: bytes = b"", usedforsecurity: bool = True) -> Hash:
+    return new("sha384", data)
+
+
+def sha512(data: bytes = b"", usedforsecurity: bool = True) -> Hash:
+    return new("sha512", data)
+
+
+def file_digest(fileobj: BinaryIO, digest: str) -> Hash:
+    h = new(digest)
+    while True:
+        part = fileobj.read(262144)
+        if not part:
+            return h
+        h.update(part)
+
+
+def pbkdf2_hmac(hash_name: str, password: bytes, salt: bytes, iterations: int, dklen: int | None = None) -> bytes:
+    return pbkdf2(hash_name, password, salt, iterations, dklen)

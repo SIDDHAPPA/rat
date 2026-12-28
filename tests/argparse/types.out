@@ -1,0 +1,138 @@
+$ 80 
+8 x /tmp True None 13
+0 False None [] False 1
+10
+['z'] 1
+= 0
+$ 80 --jobs|2|--cores|4|--dir|/a/b|--dir2|/c
+6 b /c True None 13
+0 False None [] False 1
+10
+['z'] 1
+= 0
+$ 80 --mix|3|--flag|x|--none|4|--lst|a|b|--both
+8 x /tmp True None 13
+3 True 4 ['a', 'b'] True 1
+5
+a
+b
+['a', 'b', 'z'] 3
+= 0
+$ 80 --both|x|--tup|5|6
+8 x /tmp True None 13
+0 False None [] x 5
+10
+['z'] 1
+= 0
+$ 80 --flag|
+8 x /tmp True None 13
+0 False None [] False 1
+10
+['z'] 1
+= 0
+$ 80 --env2|z
+usage: m [-h] [--jobs JOBS] [--cores CORES] [--dir DIR] [--dir2 DIR2]
+         [--cwd CWD] [--env ENV] [--env2 ENV2] [--mix MIX] [--flag FLAG]
+         [--none NONE] [--lst LST [LST ...]] [--both [BOTH]] [--tup TUP TUP]
+         [-V]
+m: error: argument --env2: invalid int value: 'z'
+= 2
+$ 80 -V
+m 1
+= 0
+$ 1 -h
+usage: m
+       [-h]
+       [--jobs JOBS]
+       [--cores CORES]
+       [--dir DIR]
+       [--dir2 DIR2]
+       [--cwd CWD]
+       [--env ENV]
+       [--env2 ENV2]
+       [--mix MIX]
+       [--flag FLAG]
+       [--none NONE]
+       [--lst LST [LST ...]]
+       [--both [BOTH]]
+       [--tup TUP TUP]
+       [-V]
+
+options:
+  -h, --help
+    show this
+    help
+    message and
+    exit
+  --jobs JOBS
+  --cores CORES
+  --dir DIR
+  --dir2 DIR2
+  --cwd CWD
+  --env ENV
+  --env2 ENV2
+  --mix MIX
+  --flag FLAG
+  --none NONE
+  --lst LST [LST ...]
+  --both [BOTH]
+  --tup TUP TUP
+  -V
+    show
+    program's
+    version
+    number and
+    exit
+= 0
+$ 40 -h
+usage: m [-h] [--jobs JOBS]
+         [--cores CORES] [--dir DIR]
+         [--dir2 DIR2] [--cwd CWD]
+         [--env ENV] [--env2 ENV2]
+         [--mix MIX] [--flag FLAG]
+         [--none NONE]
+         [--lst LST [LST ...]]
+         [--both [BOTH]]
+         [--tup TUP TUP] [-V]
+
+options:
+  -h, --help      show this help
+                  message and exit
+  --jobs JOBS
+  --cores CORES
+  --dir DIR
+  --dir2 DIR2
+  --cwd CWD
+  --env ENV
+  --env2 ENV2
+  --mix MIX
+  --flag FLAG
+  --none NONE
+  --lst LST [LST ...]
+  --both [BOTH]
+  --tup TUP TUP
+  -V              show program's
+                  version number and
+                  exit
+= 0
+$ 130 -h
+usage: m [-h] [--jobs JOBS] [--cores CORES] [--dir DIR] [--dir2 DIR2] [--cwd CWD] [--env ENV] [--env2 ENV2] [--mix MIX]
+         [--flag FLAG] [--none NONE] [--lst LST [LST ...]] [--both [BOTH]] [--tup TUP TUP] [-V]
+
+options:
+  -h, --help           show this help message and exit
+  --jobs JOBS
+  --cores CORES
+  --dir DIR
+  --dir2 DIR2
+  --cwd CWD
+  --env ENV
+  --env2 ENV2
+  --mix MIX
+  --flag FLAG
+  --none NONE
+  --lst LST [LST ...]
+  --both [BOTH]
+  --tup TUP TUP
+  -V                   show program's version number and exit
+= 0

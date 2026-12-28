@@ -3,6 +3,14 @@
 ## Unreleased
 
 - The new module [`requests`](https://ratlang.github.io/library/requests.html) gets data from the internet, also over HTTPS. It works like the Python package: `requests.get(url, params={"page": 2}, timeout=10).json()`. There is a [guide](https://ratlang.github.io/guides/internet.html).
+- The new type [`bytes`](https://ratlang.github.io/library/bytes.html) holds data that isn't text. Files can be opened with `"rb"` and `"wb"`.
+- `requests` uploads files with `files=`, and `content` has an answer as `bytes`. The module `web` gets files from a form with `request.file("photo")`, and sends `bytes`.
+- The new modules [`hashlib`](https://ratlang.github.io/library/hashlib.html), [`hmac`](https://ratlang.github.io/library/hmac.html) and [`base64`](https://ratlang.github.io/library/base64.html).
+- The new module [`sqlite3`](https://ratlang.github.io/library/sqlite3.html) keeps data in a database. There is a [guide](https://ratlang.github.io/guides/database.html).
+- The new module [`argparse`](https://ratlang.github.io/library/argparse.html) reads options and commands. Rat checks the names and types of the arguments before the program runs.
+- The new module [`subprocess`](https://ratlang.github.io/library/subprocess.html) runs other programs.
+- `person.name or "nobody"` works if `name` is a property that can be None.
+- A loop can give its variable a value of fewer types than the variable has, such as an `int` for `int | str`.
 
 ## 1.0.5
 

@@ -1,0 +1,289 @@
+extern def open_connection(database: str, timeout: float, isolation_level: str | None, check_same_thread: bool, uri: bool) -> bytes = "rat_sql_connect"
+extern def new_cursor(connection: bytes) -> bytes = "rat_sql_cursor"
+extern def run(cursor: bytes, sql: str, names: list[str], values: list[int | float | str | bytes | None]) -> None = "rat_sql_run"
+extern def run_many(cursor: bytes, sql: str, rows: list[tuple[list[str], list[int | float | str | bytes | None]]]) -> None = "rat_sql_run_many"
+extern def run_script(connection: bytes, sql: str) -> None = "rat_sql_script"
+extern def fetch(cursor: bytes, count: int) -> tuple[list[list[int | float | str | bytes | None]], bytes, int] = "rat_sql_fetch"
+extern def column_names(cursor: bytes) -> bytes = "rat_sql_names"
+extern def find_column(names: bytes, name: str) -> int = "rat_sql_find"
+extern def number(cursor: bytes, what: str) -> int = "rat_sql_number"
+extern def set_number(cursor: bytes, what: str, value: int) -> None = "rat_sql_set_number"
+extern def end_transaction(connection: bytes, how: str) -> None = "rat_sql_end"
+extern def close_cursor(cursor: bytes) -> None = "rat_sql_close_cursor"
+extern def close_connection(connection: bytes) -> None = "rat_sql_close"
+extern def level(connection: bytes) -> str | None = "rat_sql_level"
+extern def set_level(connection: bytes, name: str | None) -> None = "rat_sql_set_level"
+extern def copy_all(source: bytes, target: bytes) -> None = "rat_sql_backup"
+extern def library_version() -> str = "rat_sql_version"
+extern def is_complete(statement: str) -> bool = "rat_sql_complete"
+
+apilevel = "2.0"
+paramstyle = "qmark"
+threadsafety = 3
+
+
+class Warning(Exception):
+    pass
+
+
+class Error(Exception):
+    pass
+
+
+class InterfaceError(Error):
+    pass
+
+
+class DatabaseError(Error):
+    pass
+
+
+class DataError(DatabaseError):
+    pass
+
+
+class OperationalError(DatabaseError):
+    pass
+
+
+class IntegrityError(DatabaseError):
+    pass
+
+
+class InternalError(DatabaseError):
+    pass
+
+
+class ProgrammingError(DatabaseError):
+    pass
+
+
+class NotSupportedError(DatabaseError):
+    pass
+
+
+# A row whose types the program doesn't write: Python gives a tuple, or a `sqlite3.Row`.
+class Row:
+    def __init__(self, values: list[int | float | str | bytes | None], names: bytes, is_named: bool) -> None:
+        self.values = values
+        self.names = names
+        self.is_named = is_named
+
+    def at(self, place: int) -> int | float | str | bytes | None:
+        size = len(self.values)
+        if place >= size or place < -size:
+            raise IndexError("Index out of range" if self.is_named else "tuple index out of range")
+        return self.values[place]
+
+    def named(self, name: str) -> int | float | str | bytes | None:
+        if not self.is_named:
+            raise TypeError("tuple indices must be integers or slices, not str; for names, set `row_factory = sqlite3.Row` first")
+        place = find_column(self.names, name)
+        if place < 0:
+            raise IndexError("No item with that key")
+        return self.values[place]
+
+    def keys(self) -> list[str]:
+        if not self.is_named:
+            raise AttributeError("'tuple' object has no attribute 'keys'")
+        return self.names.decode().split("\0") if self.values else []
+
+    def as_dict(self) -> dict[str, int | float | str | bytes | None]:
+        if not self.is_named:
+            raise TypeError("a row is only a dict with `row_factory = sqlite3.Row`")
+        return dict(zip(self.keys(), self.values))
+
+    def __getitem__(self, place: int) -> int | float | str | bytes | None:
+        return self.at(place)
+
+    def __iter__(self) -> Iterator[int | float | str | bytes | None]:
+        return iter(self.values)
+
+    def __len__(self) -> int:
+        return len(self.values)
+
+    def __contains__(self, value: int | float | str | bytes | None) -> bool:
+        return value in self.values
+
+    def __eq__(self, other: Row) -> bool:
+        return self.values == other.values and (not self.is_named or self.names == other.names)
+
+    def __repr__(self) -> str:
+        if self.is_named:
+            return "<sqlite3.Row object>"
+        if len(self.values) == 1:
+            return f"({self.values[0]!r},)"
+        return "(" + ", ".join([repr(v) for v in self.values]) + ")"
+
+
+class Cursor:
+    def __init__(self, handle: bytes) -> None:
+        self.handle = handle
+
+    def execute(self, sql: str, names: list[str] = [], values: list[int | float | str | bytes | None] = []) -> Cursor:
+        run(self.handle, sql, names, values)
+        return Cursor(self.handle)
+
+    def execute_with(self, sql: str, parameters: tuple[list[str], list[int | float | str | bytes | None]]) -> Cursor:
+        run(self.handle, sql, parameters[0], parameters[1])
+        return Cursor(self.handle)
+
+    def executemany_with(self, sql: str, parameters: list[tuple[list[str], list[int | float | str | bytes | None]]]) -> Cursor:
+        run_many(self.handle, sql, parameters)
+        return Cursor(self.handle)
+
+    def executescript(self, sql_script: str) -> Cursor:
+        run_script(self.handle, sql_script)
+        return Cursor(self.handle)
+
+    def rows(self, count: int) -> list[Row]:
+        found, names, is_named = fetch(self.handle, count)
+        return [Row(values, names, is_named == 1) for values in found]
+
+    def fetchall(self) -> list[Row]:
+        return self.rows(-1)
+
+    def fetchmany(self, size: int | None = None) -> list[Row]:
+        return self.rows(size if size is not None else self.arraysize)
+
+    def fetchone(self) -> Row | None:
+        found = self.rows(1)
+        return found[0] if found else None
+
+    # `fetchone()` where the program takes a value of the row at once.
+    def one(self) -> Row:
+        found = self.rows(1)
+        if not found:
+            raise TypeError("'NoneType' object is not subscriptable: there is no row")
+        return found[0]
+
+    def __iter__(self) -> Iterator[Row]:
+        while True:
+            found = self.rows(1)
+            if not found:
+                return
+            yield found[0]
+
+    def __next__(self) -> Row:
+        found = self.rows(1)
+        if not found:
+            raise StopIteration
+        return found[0]
+
+    def close(self) -> None:
+        close_cursor(self.handle)
+
+    @property
+    def description(self) -> list[tuple[str, None, None, None, None, None, None]]:
+        if number(self.handle, "columns") == 0:
+            return []
+        return [(name, None, None, None, None, None, None) for name in column_names(self.handle).decode().split("\0")]
+
+    @property
+    def rowcount(self) -> int:
+        return number(self.handle, "rowcount")
+
+    @property
+    def lastrowid(self) -> int:
+        return number(self.handle, "lastrowid")
+
+    @property
+    def arraysize(self) -> int:
+        return number(self.handle, "arraysize")
+
+    @arraysize.setter
+    def arraysize(self, size: int) -> None:
+        set_number(self.handle, "arraysize", size)
+
+    @property
+    def row_factory(self) -> bool:
+        return number(self.handle, "row_factory") == 1
+
+    @row_factory.setter
+    def row_factory(self, on: bool) -> None:
+        set_number(self.handle, "row_factory", 1 if on else 0)
+
+
+class Connection:
+    def __init__(self, handle: bytes) -> None:
+        self.handle = handle
+
+    def cursor(self) -> Cursor:
+        return Cursor(new_cursor(self.handle))
+
+    def execute(self, sql: str) -> Cursor:
+        return self.cursor().execute(sql)
+
+    def execute_with(self, sql: str, parameters: tuple[list[str], list[int | float | str | bytes | None]]) -> Cursor:
+        return self.cursor().execute_with(sql, parameters)
+
+    def executemany_with(self, sql: str, parameters: list[tuple[list[str], list[int | float | str | bytes | None]]]) -> Cursor:
+        return self.cursor().executemany_with(sql, parameters)
+
+    def executescript(self, sql_script: str) -> Cursor:
+        return self.cursor().executescript(sql_script)
+
+    def commit(self) -> None:
+        end_transaction(self.handle, "COMMIT")
+
+    def rollback(self) -> None:
+        end_transaction(self.handle, "ROLLBACK")
+
+    def close(self) -> None:
+        close_connection(self.handle)
+
+    def backup(self, target: Connection) -> None:
+        copy_all(self.handle, target.handle)
+
+    @property
+    def in_transaction(self) -> bool:
+        return number(self.handle, "in_transaction") == 1
+
+    @property
+    def total_changes(self) -> int:
+        return number(self.handle, "total_changes")
+
+    @property
+    def isolation_level(self) -> str | None:
+        return level(self.handle)
+
+    @isolation_level.setter
+    def isolation_level(self, name: str | None) -> None:
+        set_level(self.handle, name)
+
+    @property
+    def row_factory(self) -> bool:
+        return number(self.handle, "row_factory") == 1
+
+    @row_factory.setter
+    def row_factory(self, on: bool) -> None:
+        set_number(self.handle, "row_factory", 1 if on else 0)
+
+    def __enter__(self) -> Connection:
+        return Connection(self.handle)
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        if number(self.handle, "in_transaction") == 0:
+            return
+        if exc is None:
+            try:
+                self.commit()
+            except Error:
+                self.rollback()
+                raise
+        else:
+            self.rollback()
+
+
+def connect(database: str, timeout: float = 5.0, detect_types: int = 0, isolation_level: str | None = "", check_same_thread: bool = True, cached_statements: int = 128, uri: bool = False) -> Connection:
+    if detect_types != 0:
+        raise NotSupportedError("Rat reads no other types from a database: `detect_types` must be 0")
+    return Connection(open_connection(database, timeout, isolation_level, check_same_thread, uri))
+
+
+def sqlite_version() -> str:
+    return library_version()
+
+
+def complete_statement(statement: str) -> bool:
+    return is_complete(statement)

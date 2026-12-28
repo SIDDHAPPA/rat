@@ -190,7 +190,7 @@ fn run_command() -> ExitCode {
                         continue;
                     }
                 };
-                match run_binary(&bin, &[]) {
+                match run_binary(&bin, &[], Path::new(&fstr)) {
                     Ok(code) if code == ExitCode::SUCCESS => {}
                     Ok(_) => any_failed = true,
                     Err(msg) => {
@@ -279,7 +279,7 @@ fn run_command() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            match run_binary(&bin, &args[2..]) {
+            match run_binary(&bin, &args[2..], Path::new(file)) {
                 Ok(code) => code,
                 Err(msg) => {
                     eprintln!("error: {}", msg);

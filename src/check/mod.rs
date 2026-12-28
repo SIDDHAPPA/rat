@@ -12,6 +12,7 @@ pub mod modes;
 pub mod moves;
 pub mod rewrite;
 pub mod shared;
+pub mod bytes_methods;
 pub mod text_methods;
 
 use crate::scope::original_names;
@@ -38,6 +39,7 @@ pub fn builtin_exception_base(name: &str) -> Option<&'static str> {
         "ZeroDivisionError" | "OverflowError" | "FloatingPointError" => "ArithmeticError",
         "IndexError" | "KeyError" => "LookupError",
         "UnicodeError" => "ValueError",
+        "UnicodeDecodeError" | "UnicodeEncodeError" => "UnicodeError",
         "ModuleNotFoundError" => "ImportError",
         "UnboundLocalError" => "NameError",
         "DeprecationWarning" | "RuntimeWarning" | "UserWarning" => "Warning",
@@ -95,6 +97,8 @@ pub const BUILTIN_EXCEPTIONS: &[&str] = &[
     "TimeoutError",
     "UnboundLocalError",
     "UnicodeError",
+    "UnicodeDecodeError",
+    "UnicodeEncodeError",
     "Warning",
     "DeprecationWarning",
     "RuntimeWarning",

@@ -3910,13 +3910,17 @@ fn rat_plain_ends(text: Vec<u8>) -> String {
 
 impl RatOpenFile {
     fn write(&mut self, s: &str) -> std::io::Result<()> {
+        self.write_bytes(s.as_bytes())
+    }
+
+    fn write_bytes(&mut self, data: &[u8]) -> std::io::Result<()> {
         use std::io::Write;
         // As in Python, writing goes on after what was read from the file.
         (self.ahead, self.used) = (Vec::new(), 0);
         if !self.collects {
-            return self.file.write_all(s.as_bytes());
+            return self.file.write_all(data);
         }
-        self.text.extend_from_slice(s.as_bytes());
+        self.text.extend_from_slice(data);
         if self.text.len() >= RAT_FULL || self.written_at.is_none_or(|t| t.elapsed() >= RAT_SOON) {
             return self.flush();
         }
@@ -3955,6 +3959,11 @@ impl RatOpenFile {
     }
 
     fn read_line(&mut self) -> std::io::Result<String> {
+        let line = self.read_line_bytes()?;
+        Ok(String::from_utf8(line).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
+    }
+
+    fn read_line_bytes(&mut self) -> std::io::Result<Vec<u8>> {
         use std::io::Read;
         self.flush()?;
         let mut line = Vec::new();
@@ -3981,7 +3990,7 @@ impl RatOpenFile {
                 self.ahead = rat_plain_bytes(ahead);
             }
         }
-        Ok(String::from_utf8(line).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
+        Ok(line)
     }
 
     /// For when no code is left that could catch an exception.
@@ -4092,22 +4101,34 @@ fn rat_open(path: &str, mode: &str) -> RatFile {
 }
 
 fn rat_open_or(path: &str, mode: &str) -> Result<RatFile, RatPayload> {
+    if mode.contains('b') {
+        let help = "write the mode of a binary file in the call itself, such as `open(path, \"rb\")`";
+        return Err(rat_payload("ValueError", help.to_string()));
+    }
+    rat_open_as(path, mode, false)
+}
+
+fn rat_open_as(path: &str, mode: &str, is_binary: bool) -> Result<RatFile, RatPayload> {
     let mut opts = std::fs::OpenOptions::new();
     // The compiler marks `newline=""` that way.
-    let raw = mode.ends_with('\0') || mode.contains('b');
+    let raw = mode.ends_with('\0') || is_binary;
     let mode = mode.trim_end_matches('\0');
     match mode {
-        "r" | "rt" | "rb" => {
+        "r" | "rt" | "rb" | "br" => {
             opts.read(true);
         }
-        "w" | "wt" | "wb" => {
+        "w" | "wt" | "wb" | "bw" => {
             opts.write(true).create(true).truncate(true);
         }
-        "a" | "at" | "ab" => {
+        "a" | "at" | "ab" | "ba" => {
             opts.write(true).create(true).append(true);
         }
-        "r+" | "w+" => {
-            opts.read(true).write(true).create(mode == "w+").truncate(mode == "w+");
+        "x" | "xt" | "xb" | "bx" => {
+            opts.write(true).create_new(true);
+        }
+        "r+" | "w+" | "r+b" | "w+b" | "rb+" | "wb+" => {
+            let is_new = mode.starts_with('w');
+            opts.read(true).write(true).create(is_new).truncate(is_new);
         }
         _ => return Err(rat_payload("ValueError", format!("invalid mode: {}", rat_repr_str(mode)))),
     }
@@ -4298,6 +4319,21 @@ fn rat_file_close(f: &RatFile) {
     if let Some(Err(e)) = file.map(|mut file| file.flush()) {
         std::panic::resume_unwind(rat_io_err(e, &f.path));
     }
+}
+
+/// `f.fileno()`
+fn rat_file_fileno(f: &RatFile) -> i64 {
+    if let Some(n) = f.std {
+        return n;
+    }
+    let guard = rat_lock(&f.inner);
+    let Some(open) = guard.as_ref() else {
+        rat_raise("ValueError", "I/O operation on closed file".to_string());
+    };
+    #[cfg(unix)]
+    return std::os::fd::AsRawFd::as_raw_fd(&open.file) as i64;
+    #[cfg(windows)]
+    return std::os::windows::io::AsRawHandle::as_raw_handle(&open.file) as usize as i64;
 }
 
 fn rat_sys_argv() -> Vec<String> {

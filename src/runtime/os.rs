@@ -218,3 +218,31 @@ fn rat_os_find(path: String, pattern: String, with_hidden: bool) -> Vec<String> 
     find(&path, &parts, with_hidden, &mut out);
     out
 }
+
+/// Random bytes from the system, which nobody can guess.
+fn rat_os_random(size: i64) -> RatBytes {
+    let Ok(size) = usize::try_from(size) else {
+        rat_raise("ValueError", "negative argument not allowed".to_string());
+    };
+    let mut out = vec![0; size];
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        let read = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut out));
+        read.unwrap_or_else(|e| std::panic::resume_unwind(rat_io_err(e, "/dev/urandom")));
+    }
+    #[cfg(windows)]
+    {
+        #[link(name = "advapi32")]
+        extern "system" {
+            #[link_name = "SystemFunction036"]
+            fn fill_random(out: *mut u8, size: u32) -> u8;
+        }
+        for part in out.chunks_mut(1 << 20) {
+            if unsafe { fill_random(part.as_mut_ptr(), part.len() as u32) } == 0 {
+                rat_raise("OSError", "the system gives no random numbers".to_string());
+            }
+        }
+    }
+    rat_bytes(out)
+}

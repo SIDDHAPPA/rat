@@ -132,6 +132,10 @@ const tests = {
     has("None", "constant.language");
     has("\\'", "constant.character.escape");
     has("LIMIT", "constant.other.caps");
+    has("rb", "storage.type.string");
+    has("b", "storage.type.string");
+    has("bytes", "support.type");
+    has("\\x00", "constant.character.escape");
     const uses = tokens.filter((t) => t.c.includes("match"));
     assert.deepStrictEqual(uses.map((t) => t.t.includes("keyword")), [false, true], JSON.stringify(uses));
     // The text in line 15 never ends, but line 16 isn't part of it.

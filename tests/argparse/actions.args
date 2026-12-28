@@ -1,0 +1,51 @@
+80 -h
+80 a|b|-a
+80 a|b|1|2.5|-b
+80 a|b|1|x|-b
+80 a|b
+80 a|-a
+80 a|b|-a|-b
+80 a|b|-a|--letter|c
+80 a|b|--letter|c|--retry
+80 a|b|--letter|c|--retry|3
+80 a|b|--letter|c|--retry|--|3
+80 a|b|--letter|c|--retry|x
+80 a|b|-a|--no-cache|--quick
+80 a|b|-a|--cache|--no-c
+80 a|b|-a|-I|x|-Iy|--include=z
+80 a|b|-a|--pair|1|2|--pair|3|4
+80 a|b|-a|--pair|1
+80 a|b|-a|--pair|1|x
+80 a|b|-a|-O3
+80 a|b|-a|-O|4
+80 a|b|-a|-O=2
+80 a|b|-a|--secret|s|--maybe|m
+80 a|b|-a|--unknown|u|--other=3|4
+80 a|b|-a|--with-dash|q|--with|q2
+80 a|b|-a|--extend|1|2|--extend|3
+80 a|b|-a|--extend
+80 a|b|-a|--one|--two|--one
+80 a|b|-a|--o
+80 a|b|-a|--timeout|1e3|--host=
+80 a|b|-a|--timeout|nan
+80 a|b|-a|--timeout|1_0|--retry|1_0
+80 a|b|-a|--timeout| 3 
+80 a|-a|b
+80 a|-a|b|3
+80 -a|a|b|3|--host|x|4
+80 a|b|-a|-x|-y
+80 a|b|-a|-Ix=1|-O=
+80 a|b|-ab
+80 a|b|-aO2
+80 a|b|-aO
+80 a|b|--|-1|-2
+80 a|b|-a|-1|-2
+80 a|b|-a|-1.5|-.5
+80 a|b|-a|--retry=
+80 a|b|-a|--letter
+1 -h
+40 -h
+130 -h
+1 
+40 
+130 

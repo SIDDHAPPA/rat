@@ -531,7 +531,7 @@ fn visit_stmt(
             visit_expr(ctx_expr, sigs, typed, rebound, mutated);
             let is_shared = matches!(
                 typed.node_types.get(&ctx_expr.id),
-                Some(Type::Mutex(_) | Type::File)
+                Some(Type::Mutex(_) | Type::File | Type::BinaryFile)
             );
             if let Some(r) = typed.place_root(ctx_expr).filter(|_| !is_shared) {
                 mutated.insert(r.to_string());
@@ -887,7 +887,7 @@ fn visit_expr(
         }
         ExprKind::Int(_)
         | ExprKind::Float(_)
-        | ExprKind::Str(_)
+        | ExprKind::Str(_) | ExprKind::Bytes(_)
         | ExprKind::Bool(_)
         | ExprKind::None
         | ExprKind::Name(_) => {}

@@ -1,0 +1,51 @@
+hello a b 0 '' ['echo', 'hello', 'a b']
+CompletedProcess(args=['echo', 'hello', 'a b'], returncode=0, stdout='hello a b\n', stderr='')
+b'\xffx' b'' CompletedProcess(args=['printf', '\\377x'], returncode=0, stdout=b'\xffx', stderr=b'')
+CompletedProcess(args=['true'], returncode=0)
+3
+b'\xc3\xbcber\nx'
+b'\x00\xff'
+b'x\n' 3
+
+a
+b (4, 'q')
+5 0
+failed 2 ['sh', '-c', 'echo out; echo err >&2; exit 2'] out
+ err
+ Command '['sh', '-c', 'echo out; echo err >&2; exit 2']' returned non-zero exit status 2. CalledProcessError(2, ['sh', '-c', 'echo out; echo err >&2; exit 2']) out
+
+Command 'kill -9 $$' died with <Signals.SIGKILL: 9>. -9
+Command '['sleep', '5']' timed out after 0.2 seconds 0.2 ['sleep', '5'] None
+Command 'echo part; exec sleep 5' timed out after 1 seconds b'part\n' None
+not found [Errno 2] No such file or directory: 'no-such-program'
+denied [Errno 13] Permission denied: '/tmp'
+not found [Errno 2] No such file or directory: './nope'
+[Errno 2] No such file or directory: '/nope'
+[Errno 2] No such file or directory: 'ls -l'
+f.txt
+
+content
+
+yes
+
+to file
+
+8
+1
+2
+
+got line 1
+got line 2
+got line 3
+7 7 7
+SHOUT None 0
+['one', 'two'] 0
+['a', 'b', 'c']
+None
+Command '['sleep', '10']' timed out after 0.1 seconds
+-15
+-9
+3000000
+Command '['false']' returned non-zero exit status 1.
+f
+ b'g\n'

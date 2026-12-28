@@ -1,0 +1,41 @@
+extern def write(data: bytes) -> bytes = "rat_base64_write"
+extern def read(data: bytes, strict: bool) -> bytes = "rat_base64_read"
+
+
+def as_bytes(s: str | bytes) -> bytes:
+    if isinstance(s, bytes):
+        return s
+    if not s.isascii():
+        raise ValueError("string argument should contain only ASCII characters")
+    return s.encode()
+
+
+def b64encode(s: bytes, altchars: bytes | None = None) -> bytes:
+    data = write(s)
+    if altchars is None:
+        return data
+    return data.replace(b"+", altchars[:1]).replace(b"/", altchars[1:2])
+
+
+def b64decode(s: str | bytes, altchars: str | bytes | None = None, validate: bool = False) -> bytes:
+    data = as_bytes(s)
+    if altchars is not None:
+        other = as_bytes(altchars)
+        data = data.replace(other[:1], b"+").replace(other[1:2], b"/")
+    return read(data, validate)
+
+
+def standard_b64encode(s: bytes) -> bytes:
+    return write(s)
+
+
+def standard_b64decode(s: str | bytes) -> bytes:
+    return b64decode(s)
+
+
+def urlsafe_b64encode(s: bytes) -> bytes:
+    return b64encode(s, b"-_")
+
+
+def urlsafe_b64decode(s: str | bytes) -> bytes:
+    return b64decode(s, b"-_")

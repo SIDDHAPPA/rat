@@ -1,0 +1,17 @@
+15 15
+b'lin' 3 b'e1\n' b'line2\r\n' 13 b'\x00\xffx\ny' b''
+0 b'li' 3 b'e' 16 b'\ny'
+b'line1\n'
+b'line2\r\n'
+b'\x00\xffx\n'
+b'y'
+[b'line1\n', b'line2\r\n', b'\x00\xffx\n', b'y']
+b'liZZ1\nline2\r\n\x00\xffx\nyEND'
+b'liZZ1\nl' 7
+b'ine2\r\n\x00' 7
+b'\xffx\nyEND' 7
+21 21
+4
+exists
+[Errno 2] No such file or directory: 'nofile'
+raw €

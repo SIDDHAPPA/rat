@@ -218,6 +218,7 @@ pub enum PatternKind {
     Int(i64),
     Float(f64),
     Str(String),
+    Bytes(Vec<u8>),
     Bool(bool),
     None,
     Tuple(Vec<Pattern>),
@@ -405,6 +406,7 @@ pub enum ExprKind {
     Int(i64),
     Float(f64),
     Str(String),
+    Bytes(Vec<u8>),
     Bool(bool),
     None,
     FString(Vec<FStringPart>),
@@ -601,6 +603,7 @@ impl Expr {
             ExprKind::Int(_)
             | ExprKind::Float(_)
             | ExprKind::Str(_)
+            | ExprKind::Bytes(_)
             | ExprKind::Bool(_)
             | ExprKind::None
             | ExprKind::Name(_) => Vec::new(),
@@ -661,6 +664,7 @@ impl Expr {
             ExprKind::Int(_)
             | ExprKind::Float(_)
             | ExprKind::Str(_)
+            | ExprKind::Bytes(_)
             | ExprKind::Bool(_)
             | ExprKind::None
             | ExprKind::Name(_) => Vec::new(),

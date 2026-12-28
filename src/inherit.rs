@@ -6,7 +6,7 @@ use crate::nest::{copy_inner, is_inner};
 use std::collections::{HashMap, HashSet};
 
 const BUILTIN_TYPE_NAMES: &[&str] = &[
-    "int", "float", "bool", "str", "None", "list", "List", "dict", "Dict", "hashdict", "tuple", "Tuple",
+    "int", "float", "bool", "str", "bytes", "None", "list", "List", "dict", "Dict", "hashdict", "tuple", "Tuple",
     "Optional",
 ];
 
@@ -835,6 +835,7 @@ fn clone_pattern_fresh(p: &Pattern, next_id: &mut u32) -> Pattern {
         PatternKind::Int(v) => PatternKind::Int(*v),
         PatternKind::Float(v) => PatternKind::Float(*v),
         PatternKind::Str(s) => PatternKind::Str(s.clone()),
+        PatternKind::Bytes(b) => PatternKind::Bytes(b.clone()),
         PatternKind::Bool(b) => PatternKind::Bool(*b),
         PatternKind::None => PatternKind::None,
         PatternKind::Tuple(ps) => PatternKind::Tuple(
@@ -877,6 +878,7 @@ pub fn clone_expr_fresh(e: &Expr, next_id: &mut u32) -> Expr {
         ExprKind::Int(v) => ExprKind::Int(*v),
         ExprKind::Float(v) => ExprKind::Float(*v),
         ExprKind::Str(s) => ExprKind::Str(s.clone()),
+        ExprKind::Bytes(b) => ExprKind::Bytes(b.clone()),
         ExprKind::Bool(b) => ExprKind::Bool(*b),
         ExprKind::None => ExprKind::None,
         ExprKind::Name(n) => ExprKind::Name(n.clone()),

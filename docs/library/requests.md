@@ -23,7 +23,7 @@ Asks for a page or for data. `params` are added after the `?` of the address: `r
 
 ### `requests.post(url: str, data=None, json=None, ...) -> Response`
 
-Sends data. With `json=`, the value is sent as JSON; it can be any value that [`json.dumps`](json.md) can write. With `data=`, a dict is sent like a form, and a `str` as it is.
+Sends data. With `json=`, the value is sent as JSON; it can be any value that [`json.dumps`](json.md) can write. With `data=`, a dict is sent like a form, and a `str`, `bytes` or a file opened with `"rb"` as it is. With `files=`, it [uploads files](#uploads).
 
 ### `requests.put`, `requests.patch`, `requests.delete`, `requests.head`, `requests.options`
 
@@ -45,6 +45,27 @@ All of them also take these, by name:
 
 Without a `timeout`, a program can wait forever for a server that doesn't answer, as in Python.
 
+## Uploads
+
+`files=` sends files as a form in a browser does. The keys are the names of the fields. A value is an open file, or a tuple with the name, the content and the kind of file. `data=` adds other fields.
+
+```python
+import requests
+
+
+def send(path: str) -> int:
+    with open(path, "rb") as f:
+        r = requests.post("https://example.com/upload", files={"photo": f}, data={"title": "Holiday"}, timeout=60)
+    return r.status_code
+
+
+def send_text(text: str) -> int:
+    part = ("notes.txt", text.encode(), "text/plain")
+    return requests.post("https://example.com/upload", files={"file": part}, timeout=60).status_code
+```
+
+For several files, use a list: `files=[("photo", a), ("photo", b)]`.
+
 ## Response
 
 | | |
@@ -53,6 +74,7 @@ Without a `timeout`, a program can wait forever for a server that doesn't answer
 | `ok: bool` | is the status below 400? `if response:` asks the same |
 | `reason: str` | the usual name of the status, such as `"Not Found"` |
 | `text: str` | the answer as text |
+| `content: bytes` | the answer as [`bytes`](bytes.md), such as a picture |
 | `encoding: str \| None` | how `text` is read. It can be changed: `response.encoding = "utf-8"` |
 | `headers` | the headers of the answer |
 | `url: str` | the address, after all redirects |
@@ -62,6 +84,10 @@ As in Python, text without a known encoding is read as ISO-8859-1 if the server 
 ### `Response.json()`
 
 Reads the answer as JSON. As with [`json.loads`](json.md), the type has to be written: `data: dict[str, int] = response.json()`. If the text isn't JSON, it raises `json.JSONDecodeError`, which is a `ValueError`.
+
+### `Response.iter_content(chunk_size: int = 1)`
+
+The same `bytes` in parts, for a loop. The whole answer is in memory already.
 
 ### `Response.raise_for_status() -> None`
 
@@ -106,4 +132,4 @@ No answer: Invalid URL 'example.com': No scheme supplied. Perhaps you meant http
 
 ## Not included
 
-`Session` (connections are kept open for `get` by themselves), `content` and other ways to get bytes, uploads of files, and `stream`. In Python, a `ConnectTimeout` is also a `ConnectionError`; in Rat, it is only a `Timeout`.
+`Session` (connections are kept open for `get` by themselves), and `stream`: an answer and an upload are always in memory as a whole. In Python, a `ConnectTimeout` is also a `ConnectionError`; in Rat, it is only a `Timeout`.

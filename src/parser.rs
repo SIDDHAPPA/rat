@@ -1035,6 +1035,7 @@ impl Parser {
         name_span: Span,
         mut type_params: Vec<TypeParam>,
     ) -> Result<TopItem, Diagnostic> {
+        let mut formatters: Vec<FieldDef> = Vec::new();
         let base = if matches!(self.peek_kind(), TokenKind::LParen) {
             self.advance();
             if matches!(self.peek_kind(), TokenKind::RParen) {
@@ -1075,6 +1076,15 @@ impl Parser {
                         "Enum" | "enum.Enum" if matches!(&found, Some((b, _)) if b == "str" || b == "int") => {
                             found = Some((bname, bspan));
                         }
+                        // How `argparse` writes its help.
+                        _ if found.as_ref().is_some_and(|(b, _)| b.ends_with("HelpFormatter")) && bname.ends_with("HelpFormatter") => {
+                            formatters.push(FieldDef {
+                                name: crate::argparse::MORE_BASES.to_string(),
+                                ann: TypeAnn { kind: TypeAnnKind::Named(bname), span: bspan },
+                                default: None,
+                                span: bspan,
+                            });
+                        }
                         _ if found.is_some() => {
                             return Err(Diagnostic::new("multiple inheritance isn't supported in Rat yet", bspan));
                         }
@@ -1103,7 +1113,7 @@ impl Parser {
         self.expect(&TokenKind::Colon, "`:`")?;
         let one_line = self.start_body("indented class body")?;
 
-        let mut fields: Vec<FieldDef> = Vec::new();
+        let mut fields = formatters;
         let mut methods: Vec<FnDef> = Vec::new();
         let mut end_span = name_span;
         // The class variables so far, which the body can use without the name of the class.
@@ -1845,6 +1855,10 @@ impl Parser {
                     span,
                 })
             }
+            TokenKind::Bytes(_) => {
+                let (data, span) = self.parse_bytes()?;
+                Ok(Pattern { id: self.fresh_id(), kind: PatternKind::Bytes(data), span })
+            }
             TokenKind::Minus => {
                 self.advance();
                 let nt = self.advance();
@@ -2320,7 +2334,7 @@ impl Parser {
         }
         let mut kept = Vec::new();
         for value in values {
-            let is_plain = matches!(value.kind, ExprKind::Name(_) | ExprKind::None | ExprKind::Int(_) | ExprKind::Str(_)
+            let is_plain = matches!(value.kind, ExprKind::Name(_) | ExprKind::None | ExprKind::Int(_) | ExprKind::Str(_) | ExprKind::Bytes(_)
                 | ExprKind::Bool(_) | ExprKind::Float(_));
             kept.push(if is_plain {
                 value
@@ -2781,6 +2795,7 @@ impl Parser {
             ExprKind::Int(_)
                 | ExprKind::Float(_)
                 | ExprKind::Str(_)
+                | ExprKind::Bytes(_)
                 | ExprKind::Bool(_)
                 | ExprKind::None
         );
@@ -3159,6 +3174,21 @@ impl Parser {
         }
     }
 
+    /// One or more `b"..."` in a row.
+    fn parse_bytes(&mut self) -> Result<(Vec<u8>, Span), Diagnostic> {
+        let (mut data, mut span) = (Vec::new(), self.peek().span);
+        while let TokenKind::Bytes(more) = self.peek_kind() {
+            data.extend(more);
+            span = span.merge(self.advance().span);
+        }
+        match self.peek_kind() {
+            TokenKind::Str(_) | TokenKind::FString(_) => {
+                Err(Diagnostic::new("can't join `bytes` and `str`", self.peek().span))
+            }
+            _ => Ok((data, span)),
+        }
+    }
+
     /// One or more strings in a row, which are joined: `"a" f"{b}"`.
     fn parse_strings(&mut self) -> Result<Expr, Diagnostic> {
         let mut span = self.peek().span;
@@ -3225,6 +3255,9 @@ impl Parser {
             }
             self.advance();
             span = span.merge(tok.span);
+        }
+        if matches!(self.peek_kind(), TokenKind::Bytes(_)) {
+            return Err(Diagnostic::new("can't join `str` and `bytes`", self.peek().span));
         }
         let kind = match parts.pop() {
             Some(FStringPart::Text(s)) if is_plain => ExprKind::Str(s),
@@ -3612,6 +3645,15 @@ impl Parser {
                     }
                     let rp = self.expect(&TokenKind::RParen, "`)`")?;
                     let span = expr.span.merge(rp.span);
+                    if matches!(&expr.kind, ExprKind::Attr { name, .. } if name == "executemany") {
+                        // The rows for a database may come from a generator.
+                        if let Some(CallArg { value, .. }) = args.get_mut(1) {
+                            if let ExprKind::Generator { elt, target, iter, cond } = value.kind.clone() {
+                                value.kind = ExprKind::ListComp { elt, target, iter, cond };
+                                self.loose_generators.retain(|(id, _)| *id != value.id);
+                            }
+                        }
+                    }
                     let is_next = matches!(&expr.kind, ExprKind::Name(n) if n == "next" || n == "sum");
                     let has_one = args.len() == 1 || args.iter().skip(1).all(|a| a.name.is_some());
                     if let Some(first) = args.first().filter(|_| is_next || has_one) {
@@ -3745,6 +3787,10 @@ impl Parser {
                 })
             }
             TokenKind::Str(_) | TokenKind::FString(_) => self.parse_strings(),
+            TokenKind::Bytes(_) => {
+                let (data, span) = self.parse_bytes()?;
+                Ok(Expr { id: self.fresh_id(), kind: ExprKind::Bytes(data), span })
+            }
             TokenKind::True => {
                 self.advance();
                 Ok(Expr {

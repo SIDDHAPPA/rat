@@ -79,7 +79,7 @@
         },
         {
           "name": "string.quoted.triple.rat",
-          "begin": "\\b([rR])(\"\"\")",
+          "begin": "\\b([rR][bB]?|[bB][rR])(\"\"\")",
           "beginCaptures": {
             "1": {
               "name": "storage.type.string.rat"
@@ -102,7 +102,7 @@
         },
         {
           "name": "string.quoted.triple.rat",
-          "begin": "()(\"\"\")",
+          "begin": "(\\b[bB]|)(\"\"\")",
           "beginCaptures": {
             "1": {
               "name": "storage.type.string.rat"
@@ -185,7 +185,7 @@
         },
         {
           "name": "string.quoted.triple.rat",
-          "begin": "\\b([rR])(''')",
+          "begin": "\\b([rR][bB]?|[bB][rR])(''')",
           "beginCaptures": {
             "1": {
               "name": "storage.type.string.rat"
@@ -208,7 +208,7 @@
         },
         {
           "name": "string.quoted.triple.rat",
-          "begin": "()(''')",
+          "begin": "(\\b[bB]|)(''')",
           "beginCaptures": {
             "1": {
               "name": "storage.type.string.rat"
@@ -291,7 +291,7 @@
         },
         {
           "name": "string.quoted.single.rat",
-          "begin": "\\b([rR])(\")",
+          "begin": "\\b([rR][bB]?|[bB][rR])(\")",
           "beginCaptures": {
             "1": {
               "name": "storage.type.string.rat"
@@ -314,7 +314,7 @@
         },
         {
           "name": "string.quoted.single.rat",
-          "begin": "()(\")",
+          "begin": "(\\b[bB]|)(\")",
           "beginCaptures": {
             "1": {
               "name": "storage.type.string.rat"
@@ -397,7 +397,7 @@
         },
         {
           "name": "string.quoted.single.rat",
-          "begin": "\\b([rR])(')",
+          "begin": "\\b([rR][bB]?|[bB][rR])(')",
           "beginCaptures": {
             "1": {
               "name": "storage.type.string.rat"
@@ -420,7 +420,7 @@
         },
         {
           "name": "string.quoted.single.rat",
-          "begin": "()(')",
+          "begin": "(\\b[bB]|)(')",
           "beginCaptures": {
             "1": {
               "name": "storage.type.string.rat"
@@ -611,7 +611,7 @@
           "name": "variable.language.special.self.rat"
         },
         {
-          "match": "(?<!\\.)\\b(?:int|float|str|bool|list|dict|set|tuple|Callable|Iterator|Optional|Union|Protocol|Enum|NewType|ClassVar|Task|Mutex|File)\\b",
+          "match": "(?<!\\.)\\b(?:int|float|str|bytes|bool|list|dict|set|tuple|Callable|Iterator|Optional|Union|Protocol|Enum|NewType|ClassVar|Task|Mutex|File)\\b",
           "name": "support.type.rat"
         },
         {

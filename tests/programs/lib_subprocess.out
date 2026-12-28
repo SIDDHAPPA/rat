@@ -1,0 +1,6 @@
+0 True 1 ''
+True
+'' True False
+['rustc', '--no-such-option'] 1 True
+not found
+3 hello

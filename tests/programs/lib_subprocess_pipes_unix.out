@@ -1,0 +1,22 @@
+step failed: 9 None None
+ None
+'a\n' -9
+done
+ 200000
+hello
+
+0
+before
+between
+after
+same
+bad é
+ True
+�
+'utf-8' codec can't decode byte 0xff in position 0: invalid start byte
+stdout and stderr arguments may not be used with capture_output.
+"a b" q\"x c\
+['0', '1', '2']
+['from', 'list']
+ONLY=1
+

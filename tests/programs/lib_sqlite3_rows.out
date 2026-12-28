@@ -1,0 +1,13 @@
+1 2 3
+[Task(id=1, title='one', done=False, cost=None), Task(id=2, title='two', done=False, cost=2.5), Task(id=3, title="it's; DROP TABLE tasks", done=False, cost=None)]
+True False
+['two']
+True
+TWO 2.5
+True
+True True False False False False
+yes
+ONE
+[{"id": 1, "title": "one"}, {"id": 2, "title": "two"}, {"id": 3, "title": "it's; DROP TABLE tasks"}]
+1 one 2 3 None
+6

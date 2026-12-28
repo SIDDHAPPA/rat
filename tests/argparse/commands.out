@@ -1,0 +1,289 @@
+$ 80 -h
+usage: l [-h] [-q] COMMAND ...
+
+A test
+
+options:
+  -h, --help   show this help message and exit
+  -q, --quiet  less text
+               in two lines
+
+commands:
+  all commands
+
+  COMMAND
+    show       shows things
+                 nicely
+    set        sets a key
+= 0
+$ 80 
+False None
+usage: l [-h] [-q] COMMAND ...
+
+A test
+
+options:
+  -h, --help   show this help message and exit
+  -q, --quiet  less text
+               in two lines
+
+commands:
+  all commands
+
+  COMMAND
+    show       shows things
+                 nicely
+    set        sets a key
+= 1
+$ 80 show
+False show
+show None False
+False
+= 0
+$ 80 show|-h
+usage: l show [-h] [--all] [--dry-run] [--number NUMBER] [name]
+
+positional arguments:
+  name
+
+options:
+  -h, --help       show this help message and exit
+  --all, -a
+  --dry-run        only say what would happen
+  --number NUMBER
+= 0
+$ 80 show|x|-a
+False show
+show x True
+False
+= 0
+$ 80 show|x|--al
+False show
+show x True
+False
+= 0
+$ 80 show|--dry-run
+False show
+show None False
+True
+= 0
+$ 80 show|--number|3
+False show
+show None False
+False
+= 0
+$ 80 set|k
+False set
+set k [] 4
+False
+= 0
+$ 80 set
+usage: l set [-h] [--dry-run] [--number NUMBER] key ...
+l set: error: the following arguments are required: key
+= 2
+$ 80 set|k|a|b|c
+False set
+set k ['a', 'b', 'c'] 4
+False
+= 0
+$ 80 set|k|--number|5
+False set
+set k ['--number', '5'] 4
+False
+= 0
+$ 80 set|--number|5|k|a
+False set
+set k ['a'] 5
+False
+= 0
+$ 80 set|--number|5|k|-x|--y
+False set
+set k ['-x', '--y'] 5
+False
+= 0
+$ 80 set|k|--|a
+False set
+set k ['a'] 4
+False
+= 0
+$ 80 set|-h
+usage: l set [-h] [--dry-run] [--number NUMBER] key ...
+
+positional arguments:
+  key
+  value
+
+options:
+  -h, --help       show this help message and exit
+  --dry-run        only say what would happen
+  --number NUMBER
+= 0
+$ 80 remote
+usage: l remote [-h] {add,list} ...
+l remote: error: the following arguments are required: what
+= 2
+$ 80 remote|-h
+usage: l remote [-h] {add,list} ...
+
+The remote things
+
+positional arguments:
+  {add,list}
+
+options:
+  -h, --help  show this help message and exit
+= 0
+$ 80 remote|add|u
+False remote
+adding u
+= 0
+$ 80 remote|add
+usage: l remote add [-h] url
+l remote add: error: the following arguments are required: url
+= 2
+$ 80 remote|add|-h
+usage: l remote add [-h] url
+
+positional arguments:
+  url
+
+options:
+  -h, --help  show this help message and exit
+= 0
+$ 80 remote|list
+False remote
+other list
+= 0
+$ 80 remote|what
+usage: l remote [-h] {add,list} ...
+l remote: error: argument what: invalid choice: 'what' (choose from 'add', 'list')
+= 2
+$ 80 -q|remote|list
+True remote
+other list
+= 0
+$ 80 remote|-q|list
+usage: l [-h] [-q] COMMAND ...
+l: error: unrecognized arguments: -q
+= 2
+$ 80 --qui
+usage: l [-h] [-q] COMMAND ...
+l: error: unrecognized arguments: --qui
+= 2
+$ 80 other
+usage: l [-h] [-q] COMMAND ...
+l: error: argument COMMAND: invalid choice: 'other' (choose from 'show', 'set', 'remote')
+= 2
+$ 1 -h
+usage: l
+       [-h]
+       [-q]
+       COMMAND ...
+
+A test
+
+options:
+  -h, --help
+    show this help message and exit
+  -q, --quiet
+    less text
+    in two lines
+
+commands:
+  all commands
+
+  COMMAND
+    show
+    shows things
+      nicely
+    set
+    sets a key
+= 0
+$ 40 -h
+usage: l [-h] [-q] COMMAND ...
+
+A test
+
+options:
+  -h, --help   show this help message and exit
+  -q, --quiet  less text
+               in two lines
+
+commands:
+  all commands
+
+  COMMAND
+    show       shows things
+                 nicely
+    set        sets a key
+= 0
+$ 130 -h
+usage: l [-h] [-q] COMMAND ...
+
+A test
+
+options:
+  -h, --help   show this help message and exit
+  -q, --quiet  less text
+               in two lines
+
+commands:
+  all commands
+
+  COMMAND
+    show       shows things
+                 nicely
+    set        sets a key
+= 0
+$ 1 set|-h
+usage: l set
+       [-h]
+       [--dry-run]
+       [--number NUMBER]
+       key
+       ...
+
+positional arguments:
+  key
+  value
+
+options:
+  -h, --help
+    show this
+    help
+    message and
+    exit
+  --dry-run
+    only say
+    what would
+    happen
+  --number NUMBER
+= 0
+$ 40 set|-h
+usage: l set [-h] [--dry-run]
+             [--number NUMBER]
+             key ...
+
+positional arguments:
+  key
+  value
+
+options:
+  -h, --help      show this help
+                  message and exit
+  --dry-run       only say what would
+                  happen
+  --number NUMBER
+= 0
+$ 130 set|-h
+usage: l set [-h] [--dry-run] [--number NUMBER] key ...
+
+positional arguments:
+  key
+  value
+
+options:
+  -h, --help       show this help message and exit
+  --dry-run        only say what would happen
+  --number NUMBER
+= 0

@@ -45,6 +45,23 @@ A dict that is written in the call can have values of any type. In a variable, s
 
 Keep keys and passwords in the environment, not in the program.
 
+## Save a picture
+
+`text` is for text. `content` has the answer as [`bytes`](../library/bytes.md):
+
+```python
+import requests
+
+
+def save(url: str, path: str) -> None:
+    r = requests.get(url, timeout=30)
+    r.raise_for_status()
+    with open(path, "wb") as f:
+        f.write(r.content)
+```
+
+To send a file, use `files=`: see [Uploads](../library/requests.md#uploads). Both need a version of Rat newer than 1.0.5.
+
 ## Handle problems
 
 A connection can always fail, so catch the exceptions where you can do something about them.

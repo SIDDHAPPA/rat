@@ -37,11 +37,39 @@ Now `http://localhost:8000/?name=Ann` shows "Hello Ann".
 | `path: str` | such as `"/tasks/new"`, without the part after `?` |
 | `query: dict[str, str]` | the values after `?` |
 | `headers: dict[str, str]` | the names are in small letters, such as `"content-type"` |
-| `body: str` | what was sent, up to 32 MB of UTF-8 text |
+| `body: str` | what was sent, as UTF-8 text, up to 32 MB |
+| `data: bytes` | the same as [`bytes`](bytes.md), if it isn't text |
 
 ### `Request.form() -> dict[str, str]`
 
 The fields of an HTML form that was sent with `method="post"`.
+
+### `Request.file(field: str) -> Upload | None`
+
+### `Request.files(field: str) -> list[Upload]`
+
+The file, or all files, that a form sent in this field. The form needs `enctype="multipart/form-data"`. An `Upload` has `filename`, `content_type`, `data` (`bytes`) and `save(path)`.
+
+```python
+from web import Request, Response, redirect, serve
+
+FORM = '<form method="post" enctype="multipart/form-data"><input type="file" name="photo"><button>Send</button></form>'
+
+
+def handle(request: Request) -> Response:
+    if request.method == "POST":
+        photo = request.file("photo")
+        if photo is None or not photo.data.startswith(b"\x89PNG"):
+            return Response("Please choose a PNG picture", 400)
+        photo.save("photo.png")
+        return redirect("/")
+    return Response(FORM)
+
+
+serve(handle)
+```
+
+The visitor chooses `filename`, so never use it as a path: it could be `../important.txt`. These methods and `data` need a version of Rat newer than 1.0.5.
 
 A request can be made by hand to test a handler: `Request(method, path, query, headers, body)`.
 
@@ -63,9 +91,9 @@ print(answer.status, answer.body)
 
 ## Response
 
-### `Response(body: str = "", status: int = 200, content_type: str = "text/html", headers: dict[str, str] | None = None)`
+### `Response(body: str | bytes = "", status: int = 200, content_type: str = "text/html", headers: dict[str, str] | None = None)`
 
-An answer. For JSON, use `Response(json.dumps(data), content_type="application/json")`. All values can be changed later, such as `response.headers["Cache-Control"] = "no-store"`.
+An answer. With `bytes`, give the kind too: `Response(picture, content_type="image/png")`. For JSON, use `Response(json.dumps(data), content_type="application/json")`. All values can be changed later, such as `response.headers["Cache-Control"] = "no-store"`.
 
 ### `redirect(url: str, status: int = 303) -> Response`
 
@@ -91,4 +119,4 @@ print(escape("<script>"))
 
 ## Not included
 
-Encrypted connections (HTTPS), uploads of files that aren't text, and WebSockets. To send requests to other servers, use [`requests`](requests.md). If a page should be on the internet, put a server such as Caddy or nginx in front, which adds HTTPS.
+Encrypted connections (HTTPS), uploads of more than 32 MB, and WebSockets. To send requests to other servers, use [`requests`](requests.md). If a page should be on the internet, put a server such as Caddy or nginx in front, which adds HTTPS.

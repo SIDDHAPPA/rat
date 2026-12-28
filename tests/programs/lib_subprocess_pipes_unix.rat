@@ -1,0 +1,50 @@
+import subprocess as sp
+import sys
+from subprocess import PIPE, STDOUT, CalledProcessError, Popen, run
+
+def step(cmd: str) -> str | None:
+    try:
+        run(cmd, shell=True, check=True)
+        return run(cmd, shell=True, check=True, stdout=PIPE, encoding="utf-8").stdout
+    except CalledProcessError as e:
+        print("step failed:", e.returncode, e.stdout, e.stderr)
+        return None
+
+print(step("true"), step("exit 9"))
+p = Popen(["sh", "-c", "echo a; sleep 5"], stdout=PIPE, stderr=STDOUT, text=True)
+try:
+    out, _ = p.communicate(timeout=0.5)
+except sp.TimeoutExpired:
+    p.kill()
+    out, _ = p.communicate()
+print(repr(out), p.returncode)
+p = Popen("cat >&2; echo done", shell=True, stdin=PIPE, stdout=PIPE, stderr=PIPE, text=True)
+out, err = p.communicate(input="q" * 200000)
+print(out, len(err))
+with Popen(["cat"], stdin=PIPE, stdout=PIPE, text=True) as c:
+    print("hello", file=c.stdin)
+    c.stdin.flush()
+    print(c.stdout.readline())
+print(c.returncode)
+sys.stdout.flush()
+print("before", flush=True)
+run(["echo", "between"])
+print("after", flush=True)
+run(["echo", "same"], stdout=sys.stdout)
+r = run(["sh", "-c", "echo é; exit 1"], stdout=PIPE, stderr=PIPE, universal_newlines=True)
+if r.returncode != 0:
+    print("bad", r.stdout, r.stderr == "")
+print(run(["printf", "\\377"], capture_output=True, text=True, errors="replace").stdout)
+try:
+    run(["printf", "\\377"], capture_output=True, text=True)
+except UnicodeDecodeError as e:
+    print(e)
+try:
+    run(["x"], capture_output=True, stdout=PIPE)
+except ValueError as e:
+    print(e)
+print(sp.list2cmdline(["a b", 'q"x', "c\\"]))
+print([run(["echo", str(i)], capture_output=True, text=True).stdout.strip() for i in range(3)])
+args = ["echo", "from", "list"]
+print(sp.check_output(args).decode().split())
+print(sp.run(["env"], env={"ONLY": "1"}, capture_output=True, text=True).stdout)

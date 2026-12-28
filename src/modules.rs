@@ -1,3 +1,4 @@
+use crate::check::bytes_methods::{SEND_DATA, SEND_FILES};
 use crate::ast::*;
 use crate::library_calls::Known;
 use crate::check::builtins::{MATH_CONSTANTS, MATH_FUNCTIONS, OS_FUNCTIONS, SYS_FUNCTIONS};
@@ -146,6 +147,9 @@ pub fn load_project_as(
     merged_items.extend(kept_main_items);
 
     let mut program = Program { items: merged_items, next_id };
+    if let Err(diags) = crate::argparse::prepare(&mut program).and_then(|()| crate::processes::prepare(&mut program)) {
+        return Err((diags, map));
+    }
     pick_variants(&mut program, main_name);
     drop_unused(&mut program, &map);
     match members::resolve(&mut program) {
@@ -184,6 +188,15 @@ fn drop_unused(program: &mut Program, map: &SourceMap) {
         // The checker chooses between them.
         if names.iter().any(|n| n == PROD) {
             names.push(PROD_FLOAT.to_string());
+        }
+        if names.iter().any(|n| n == crate::argparse::NAMESPACE) {
+            names.push(crate::argparse::KNOWN.to_string());
+        }
+        if names.iter().any(|n| n == SEND_DATA) {
+            names.push("json__dumps".to_string());
+        }
+        if names.iter().any(|n| n == SEND_FILES) {
+            names.extend(["part", "name_of", "name_of_text"].map(|n| format!("requests__{}", n)));
         }
         names
     };
@@ -230,7 +243,9 @@ fn bundled_module(name: &str) -> Option<&'static str> {
         MORE_SYS => include_str!("std/_sys.rat"),
         OS_PATH if cfg!(windows) => include_str!("std/_ospath_windows.rat"),
         OS_PATH => include_str!("std/_ospath.rat"),
+        "argparse" => include_str!("std/argparse.rat"),
         "asyncio" => include_str!("std/asyncio.rat"),
+        "base64" => include_str!("std/base64.rat"),
         "bisect" => include_str!("std/bisect.rat"),
         "collections" => include_str!("std/collections.rat"),
         "copy" => include_str!("std/copy.rat"),
@@ -239,7 +254,9 @@ fn bundled_module(name: &str) -> Option<&'static str> {
         "datetime" => include_str!("std/datetime.rat"),
         "functools" => include_str!("std/functools.rat"),
         "glob" => include_str!("std/glob.rat"),
+        "hashlib" => include_str!("std/hashlib.rat"),
         "heapq" => include_str!("std/heapq.rat"),
+        "hmac" => include_str!("std/hmac.rat"),
         "itertools" => include_str!("std/itertools.rat"),
         "json" => include_str!("std/json.rat"),
         "logging" => include_str!("std/logging.rat"),
@@ -248,8 +265,10 @@ fn bundled_module(name: &str) -> Option<&'static str> {
         "random" => include_str!("std/random.rat"),
         "re" => include_str!("std/re.rat"),
         "requests" => include_str!("std/requests.rat"),
+        "sqlite3" => include_str!("std/sqlite3.rat"),
         "statistics" => include_str!("std/statistics.rat"),
         "string" => include_str!("std/string.rat"),
+        "subprocess" => include_str!("std/subprocess.rat"),
         "textwrap" => include_str!("std/textwrap.rat"),
         "time" => include_str!("std/time.rat"),
         "web" => include_str!("std/web.rat"),
@@ -282,10 +301,10 @@ pub fn show_module_names(text: &str) -> String {
     out
 }
 
-const BUNDLED: [&str; 29] = [
-    "asyncio", "bisect", "collections", "copy", "csv", "dataclasses", "datetime", "enum", "functools", "glob", "heapq",
+const BUNDLED: [&str; 35] = [
+    "argparse", "asyncio", "bisect", "collections", "copy", "csv", "dataclasses", "datetime", "enum", "functools", "glob", "heapq",
     "itertools", "json", "logging", "math", "operator", "os", "pathlib", "random", "re", "statistics", "string", "sys", "textwrap",
-    "time", "typing", "abc", "web", "requests",
+    "time", "typing", "abc", "web", "requests", "base64", "hashlib", "hmac", "sqlite3", "subprocess",
 ];
 
 /// Names that programs often use without their import, for messages. Words that a program may well
@@ -325,10 +344,9 @@ pub fn missing_import(name: &str, is_value: bool) -> Option<String> {
 pub fn requests_help(name: &str) -> Option<&'static str> {
     Some(match name {
         "Session" | "session" => "call `requests.get` and the others directly: they keep connections open by themselves",
-        "content" | "iter_content" | "raw" => "Rat has no type for bytes yet; `text` gives the answer as text",
+        "raw" => "`content` has the bytes of the answer",
         "verify" | "cert" => "Rat always checks certificates, against a list that comes with the module",
-        "stream" | "iter_lines" => "the whole answer is read at once; use `text`",
-        "files" => "Rat can't upload files yet",
+        "stream" | "iter_lines" => "the whole answer is read at once; use `content`, `text` or `iter_content`",
         "proxies" => "set the environment variable HTTPS_PROXY or HTTP_PROXY",
         _ => return None,
     })

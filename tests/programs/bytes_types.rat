@@ -1,0 +1,129 @@
+import os
+from dataclasses import dataclass, field
+from typing import BinaryIO, Optional
+from collections import Counter, deque, defaultdict
+MAGIC = b"\x89PNG\r\n\x1a\n"
+KINDS: dict[bytes, str] = {b"IHDR": "header", b"IEND": "end"}
+
+@dataclass
+class Chunk:
+    kind: bytes
+    data: bytes = b""
+    parts: list[bytes] = field(default_factory=list)
+
+    def size(self) -> int:
+        return len(self.data)
+
+@dataclass(frozen=True)
+class Key:
+    raw: bytes
+
+class Buffer:
+    def __init__(self) -> None:
+        self.data = b""
+        self.log: list[bytes] = []
+
+    def write(self, part: bytes) -> None:
+        self.data += part
+        self.log.append(part)
+
+    def __len__(self) -> int:
+        return len(self.data)
+
+def make(kind: bytes, data: bytes) -> bytes:
+    return len(data).to_bytes(4, "big") + kind + data + (0).to_bytes(4, "big")
+
+def parse(raw: bytes) -> list[Chunk]:
+    assert raw.startswith(MAGIC)
+    pos = len(MAGIC)
+    out: list[Chunk] = []
+    while pos < len(raw):
+        n = int.from_bytes(raw[pos:pos + 4], "big")
+        kind = raw[pos + 4:pos + 8]
+        out.append(Chunk(kind, raw[pos + 8:pos + 8 + n]))
+        pos += 12 + n
+    return out
+
+png = MAGIC + make(b"IHDR", (640).to_bytes(4, "big") + (480).to_bytes(4, "big") + b"\x08\x02\x00\x00\x00") + make(b"IEND", b"")
+for c in parse(png):
+    print(c, c.size(), KINDS.get(c.kind, "?"))
+print(Chunk(b"a") == Chunk(b"a"), Key(b"x"), {Key(b"x"): 1}[Key(b"x")])
+b = Buffer()
+b.write(b"ab")
+b.write(b"cd")
+print(b.data, len(b), b.log)
+
+def find(d: dict[str, bytes], k: str) -> Optional[bytes]:
+    return d.get(k)
+
+r = find({"a": b"1"}, "a")
+if r is not None:
+    print(r + b"2", len(r))
+print(find({}, "z"), find({}, "z") or b"none")
+
+def show(x: int | str | bytes) -> str:
+    if isinstance(x, bytes):
+        return "bytes " + x.decode()
+    if isinstance(x, str):
+        return "str " + x
+    return "int " + str(x)
+
+print(show(b"abc"), show("s"), show(4))
+mixed: list[int | bytes] = [1, b"two"]
+print(mixed)
+
+def default(x: bytes = b"dflt", *more: bytes) -> bytes:
+    return x + b"|".join(more)
+
+print(default(), default(b"a", b"b", b"c"))
+cnt = Counter(b"hello")
+print(cnt.most_common(1), Counter([b"a", b"b", b"a"]))
+dq = deque([b"1", b"2"])
+dq.appendleft(b"0")
+print(dq, dq.pop())
+dd: defaultdict[bytes, list[bytes]] = defaultdict(list)
+dd[b"k"].append(b"v")
+print(dict(dd))
+d2: dict[str, bytes] = {"a": b"x"}
+d2["a"] += b"y"
+l = [b"q", b"a"]
+l[0] += b"r"
+l.sort()
+print(d2, l, sorted(l, reverse=True), sorted([b"bbb", b"a"], key=len), max([b"a", b"b"]))
+results: list[bytes] = []
+
+def work(x: bytes) -> None:
+    results.append(x.upper())
+
+work(b"a")
+print(results)
+
+def xor(data: bytes, key: bytes) -> bytes:
+    return bytes([x ^ key[i % len(key)] for i, x in enumerate(data)])
+
+e = xor(b"secret text", b"key")
+print(e, xor(e, b"key"))
+print((b"a", 1), [b"x"] * 2, {"k": b"v"}, (b"a", 1) < (b"b", 0), b"a" in [b"a"], b"%d" == b"%d")
+def gen(data: bytes, n: int):
+    for i in range(0, len(data), n):
+        yield data[i:i + n]
+print(list(gen(b"abcdefg", 3)))
+x, y = b"a=b".split(b"=")
+print(x, y)
+line = b"GET /path HTTP/1.1\r\n"
+method, path, version = line.strip().split(b" ")
+print(method.decode(), path.decode(), version.decode())
+print("%s" % b"ab", "{}".format(b"ab"), f"{b'abc'[0]:02x} {b'abc'.hex()}", str(b"a") + "x")
+flag = b"abc" if len(line) > 3 else b""
+print(flag, any(b"\x00\x01"), all(b"\x01\x00"))
+print(b"abc".decode().upper().encode(), [b for b in b"ab" if b > 97], {x: chr(x) for x in b"ab"})
+nested = {"a": [b"1", b"2"]}
+nested["a"][0] = b"9"
+print(nested, "a".encode() + b"b", ("a" + "b").encode())
+def reads(f: BinaryIO) -> bytes:
+    return f.read(2)
+with open("tmp_bytes_types.bin", "wb") as out:
+    out.write(b"xyz")
+with open("tmp_bytes_types.bin", mode="rb") as inp:
+    print(reads(inp), inp.read())
+os.remove("tmp_bytes_types.bin")

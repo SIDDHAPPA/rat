@@ -2,6 +2,7 @@
 //! arguments.
 
 use crate::ast::*;
+use crate::check::bytes_methods::{FROM_BYTES, FROM_HEX, SEND_DATA, SEND_FILES};
 use crate::parser::{JSON_DUMPS, JSON_LOADS, STAR};
 use std::collections::{HashMap, HashSet};
 
@@ -99,6 +100,12 @@ pub fn rewrite(e: &mut Expr, known: &Known, fresh: &mut dyn FnMut() -> NodeId) {
         e.kind = kind;
         return;
     }
+    if matches!(&e.kind, ExprKind::Name(n) if n == "sqlite3__sqlite_version") {
+        // A constant in Python, but only the library knows it.
+        let callee = Box::new(Expr { id: fresh(), kind: e.kind.clone(), span });
+        e.kind = ExprKind::Call { callee, args: Vec::new() };
+        return;
+    }
     if let ExprKind::Await(inner) = &mut e.kind {
         // `await asyncio.sleep(1)` is a call of its own in Rat.
         let is_call = |e: &Expr| match &e.kind {
@@ -145,7 +152,37 @@ pub fn rewrite(e: &mut Expr, known: &Known, fresh: &mut dyn FnMut() -> NodeId) {
             return;
         }
     }
+    if let ExprKind::Attr { value, name } = &mut e.kind {
+        // `sys.stdout.buffer`
+        if name == "buffer" {
+            if let ExprKind::Call { callee, args } = &mut value.kind {
+                if matches!(&callee.kind, ExprKind::Name(n) if n == "_sys__std_file") {
+                    let callee = Box::new(Expr { id: fresh(), kind: ExprKind::Name("_sys__std_buffer".to_string()), span });
+                    e.kind = ExprKind::Call { callee, args: std::mem::take(args) };
+                }
+            }
+        }
+        return;
+    }
     let ExprKind::Call { callee, args } = &mut e.kind else { return };
+    if let ExprKind::Attr { value, name } = &callee.kind {
+        let function = match (&value.kind, name.as_str()) {
+            (ExprKind::Name(n), "fromhex") if n == "bytes" => Some(FROM_HEX),
+            (ExprKind::Name(n), "from_bytes") if n == "int" => Some(FROM_BYTES),
+            _ => None,
+        };
+        if let Some(function) = function {
+            callee.kind = ExprKind::Name(function.to_string());
+            return;
+        }
+    }
+    if matches!(&callee.kind, ExprKind::Name(n) if (n == "str" || n == "bytes") && !known.functions.contains(n)) && args.len() > 1 {
+        // `str(data, "utf-8")` and `bytes(text, "utf-8")`
+        let name = if matches!(&callee.kind, ExprKind::Name(n) if n == "str") { "decode" } else { "encode" };
+        let value = Box::new(args.remove(0).value);
+        callee.kind = ExprKind::Attr { value, name: name.to_string() };
+        return;
+    }
     let mut new = |kind| Expr { id: fresh(), kind, span };
     let arg = |value: Expr| CallArg { name: None, value, span };
     if let ExprKind::Attr { value, name } = &callee.kind {
@@ -173,6 +210,16 @@ pub fn rewrite(e: &mut Expr, known: &Known, fresh: &mut dyn FnMut() -> NodeId) {
     if known.functions.contains("requests__wait_of") {
         if let Some(function) = name.strip_prefix("requests__") {
             requests_args(function, args, &mut new);
+        }
+    }
+    if matches!(name.as_str(), "hmac__new" | "hmac__digest" | "hashlib__file_digest") {
+        // These take the name of a checksum, or its function in `hashlib`.
+        for a in args.iter_mut() {
+            if let ExprKind::Name(n) = &a.value.kind {
+                if let Some(hash @ ("md5" | "sha1" | "sha224" | "sha256" | "sha384" | "sha512")) = n.strip_prefix("hashlib__") {
+                    a.value.kind = ExprKind::Str(hash.to_string());
+                }
+            }
         }
     }
     match name.as_str() {
@@ -312,9 +359,14 @@ fn requests_args(function: &str, args: &mut Vec<CallArg>, new: &mut dyn FnMut(Ex
         if matches!(name, "params" | "data" | "json") {
             let value = CallArg { name: None, value: a.value.clone(), span: a.span };
             if let Some(all) = dumps_args(&[value], new) {
-                let callee = Box::new(new(ExprKind::Name(JSON_DUMPS.to_string())));
+                let function = if name == "data" { SEND_DATA } else { JSON_DUMPS };
+                let callee = Box::new(new(ExprKind::Name(function.to_string())));
                 a.value = Expr { span: a.value.span, ..new(ExprKind::Call { callee, args: all }) };
             }
+        } else if name == "files" && a.value.kind != ExprKind::None {
+            let value = CallArg { name: None, value: a.value.clone(), span: a.span };
+            let callee = Box::new(new(ExprKind::Name(SEND_FILES.to_string())));
+            a.value = Expr { span: a.value.span, ..new(ExprKind::Call { callee, args: vec![value] }) };
         } else if let ("timeout", ExprKind::Tuple(parts)) = (name, &a.value.kind) {
             if let [first, second] = parts.as_slice() {
                 connect = Some(CallArg { name: Some("connect_timeout".to_string()), value: first.clone(), span: a.span });

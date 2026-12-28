@@ -1,0 +1,30 @@
+# `or` with a property that can be None, on its left side.
+class Person:
+    def __init__(self, name: str | None, age: int | None) -> None:
+        self.hidden = name
+        self.age = age
+        self.reads = 0
+
+    @property
+    def name(self) -> str | None:
+        return self.hidden
+
+
+class Pair:
+    def __init__(self) -> None:
+        self.first = Person("Ann", 3)
+
+    @property
+    def second(self) -> Person | None:
+        return None
+
+
+for p in [Person("Bob", 5), Person(None, None), Person("", 0)]:
+    shown = p.name or "nobody"
+    print(shown.upper(), len(p.name or "x"), "o" in (p.name or "none"), (p.age or 7) + 1)
+    if p.name or p.age:
+        print("known")
+pair = Pair()
+print((pair.first.name or "?").lower(), (pair.second or pair.first).age)
+x: str | None = pair.first.name or None
+print(x, pair.first.name and "yes")

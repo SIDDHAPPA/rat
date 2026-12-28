@@ -1,0 +1,2 @@
+import subprocess
+subprocess.run(["cat"], input=b"x", text=True)

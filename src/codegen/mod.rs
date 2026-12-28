@@ -238,11 +238,16 @@ pub fn generate_with_mode(
         })
     };
     for (module, code) in [
+        ("argparse__", include_str!("../runtime/argparse.rs")),
         ("datetime__", include_str!("../runtime/datetime.rs")),
+        ("base64__", include_str!("../runtime/base64.rs")),
+        ("hashlib__", include_str!("../runtime/hashlib.rs")),
         ("json__ requests__", include_str!("../runtime/json.rs")),
         ("_os__ _ospath__ glob__ pathlib__", include_str!("../runtime/os.rs")),
         ("re__", include_str!("../runtime/re.rs")),
         ("requests__", include_str!("../runtime/requests.rs")),
+        ("sqlite3__", include_str!("../runtime/sqlite3.rs")),
+        ("subprocess__", include_str!("../runtime/subprocess.rs")),
         ("statistics__", include_str!("../runtime/statistics.rs")),
         ("web__", include_str!("../runtime/web.rs")),
     ] {
@@ -382,6 +387,10 @@ pub fn generate_with_mode(
         cg.indent -= 1;
         cg.line("}");
         cg.out.push('\n');
+    }
+
+    if ["RatBytes", "rat_bytes", "rat_text_encode", "rat_bin_", "rat_open_binary", "rat_int_"].iter().any(|n| cg.out.contains(n)) {
+        cg.out.push_str(include_str!("../runtime/bytes.rs"));
     }
 
     // Emit entry point.

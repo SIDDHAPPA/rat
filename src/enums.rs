@@ -105,6 +105,7 @@ fn type_of(e: &Expr) -> Option<TypeAnnKind> {
         ExprKind::Int(_) => "int",
         ExprKind::Float(_) => "float",
         ExprKind::Str(_) => "str",
+        ExprKind::Bytes(_) => "bytes",
         ExprKind::Bool(_) => "bool",
         ExprKind::Unary { op: UnaryOp::Neg, expr } => return type_of(expr),
         ExprKind::Tuple(items) => {

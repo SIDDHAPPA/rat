@@ -286,6 +286,7 @@ impl<'a> Scan<'a> {
                         self.raises |= match name.as_str() {
                             "map" | "filter" | crate::parser::FOLD | crate::parser::FORMAT | "int" | "float" | "open" | "round" | "divmod" | "ord" | "chr" | "pow" => true,
                             crate::parser::AT_LEAST | crate::parser::EXACTLY | crate::parser::JSON_LOADS | crate::parser::NO_NAMES | crate::parser::UNPACK => true,
+                            crate::check::bytes_methods::SQL_ROWS | crate::check::bytes_methods::SQL_ONE | crate::check::bytes_methods::SQL_AS => true,
                             "min" | "max" => args.len() == 1 || has_key,
                             "sorted" => has_key,
                             "range" => args.len() == 3,

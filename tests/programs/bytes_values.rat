@@ -1,0 +1,120 @@
+data = b"hello world"
+print(data, len(data), data[0], data[-1], data[1:4], data[::-1], data[::2])
+print(b"\x00\xff\n\t\\'\"", b'it\'s', rb"\d\n", BR"\x41", b"\u1234", b"\101\777"[0:1], b"")
+print(b"ab" b"cd", str(b"ab"), repr(b"ab"), f"{b'ab'} {b'x'!r}")
+print(data + b"!", data * 2, 2 * b"ab", b"ab" * 0, b"ab" * -1)
+print(b"a" < b"b", b"a" == b"a", b"a" != b"b", b"b" > b"ab", b"a" <= b"a")
+print(b"lo" in data, 104 in data, b"zz" not in data, 1 in data)
+total = 0
+for x in data:
+    total += x
+print(total, sum(data), max(data), min(data), list(b"abc"), sorted(b"cab"), set(b"aa"))
+buf = b""
+for i in range(5):
+    buf += bytes([i, i * 2])
+print(buf, buf.hex(), buf.hex(" "), buf.hex(":", 2), buf.hex("-", -3))
+print(bytes(3), bytes(), bytes([1, 2, 255]), bytes(b"x"), bytes(range(5)), bytes("é", "utf-8"), bytes(x + 1 for x in b"abc"))
+print(bytes.fromhex("00 ff 1A"), int.from_bytes(b"\x01\x00", "big"), int.from_bytes(b"\x01\x00", "little"))
+print(int.from_bytes(b"\xff\xfe", "big", signed=True), int.from_bytes(b"\xff\xfe", byteorder="big"), int.from_bytes(b"", "big"))
+n = 1024
+print(n.to_bytes(2, "big"), n.to_bytes(4, byteorder="little"), (-5).to_bytes(2, "big", signed=True), (0).to_bytes(0, "big"), (255).to_bytes())
+print("é€😀".encode(), "é".encode("latin-1"), "abc".encode("ascii"), "é".encode("ascii", "ignore"), "é€".encode("ascii", errors="replace"))
+print("é€😀".encode("ascii", "xmlcharrefreplace"), "é€😀".encode("ascii", "backslashreplace"), "hé".encode("utf-16"), "hé".encode("utf-16-be"))
+print(b"\xc3\xa9".decode(), b"\xe9".decode("latin-1"), str(b"abc", "utf-8"), b"a\xffb".decode("utf-8", "replace"), b"a\xffb".decode(errors="ignore"), b"a\xffb".decode("ascii", "backslashreplace"))
+print(b"a,b,,c".split(b","), b"a,b,,c".split(b",", 1), b"  a  b c ".split(), b" a b c".split(maxsplit=1), b"a,b,c".rsplit(b",", 1), b" a b c ".rsplit(None, 1))
+print(b"a\nb\r\nc\rd".splitlines(), b"a\nb\n".splitlines(True), b"".splitlines(), b"".split(), b"".split(b","))
+print(b"-".join([b"a", b"b"]), b"".join([]), b", ".join(p for p in [b"x", b"y"]))
+print(data.find(b"o"), data.rfind(b"o"), data.find(111), data.index(b"w"), data.rindex(b"l"), data.count(b"l"), data.count(108), data.find(b"z"), data.find(b"o", 5), data.find(b"o", 5, 6), data.count(b""))
+print(data.startswith(b"he"), data.endswith((b"x", b"ld")), data.startswith(b"lo", 3), data.replace(b"o", b"0"), data.replace(b"l", b"L", 2), b"ab".replace(b"", b"-"), b"ab".replace(b"", b"-", 2))
+print(b" x ".strip(), b"xxaxx".strip(b"x"), b" x ".lstrip(), b" x ".rstrip(), b"abc".partition(b"b"), b"abc".rpartition(b"z"), b"a.b.c".rpartition(b"."), b"abc".partition(b"z"))
+print(b"abC".upper(), b"abC".lower(), b"12".isdigit(), b"".isdigit(), b"a1".isalnum(), b"ab".isalpha(), b" \n".isspace(), b"A".isupper(), b"a1".islower(), b"\xff".isascii())
+print(b"ab".ljust(5, b"."), b"ab".rjust(5), b"prefix-x".removeprefix(b"prefix-"), b"x.py".removesuffix(b".py"))
+d = {b"a": 1, b"b": 2}
+d[b"c"] = 3
+print(d, d[b"a"], b"c" in d, {b"x", b"x"}, hash(b"a") == hash(b"a"))
+print(type(b"").__name__, isinstance(b"", bytes), not b"", bool(b"a"), b"" or b"z")
+if buf:
+    print("full")
+j, k, l = b"xyz"
+print(j, k, l, *b"hi")
+j, *rest = b"xyz"
+print(j, rest)
+for i, x in enumerate(b"ab"):
+    print(i, x)
+print([(x, y) for x, y in zip(b"ab", b"cd")], [x for x in reversed(b"abc")], list(map(chr, b"abc")))
+match b"GET":
+    case b"POST":
+        print("post")
+    case b"GET" | b"HEAD":
+        print("get")
+    case _:
+        print("other")
+q = b"q"
+r = q
+r += b"w"
+print(q, r)
+def tests() -> None:
+    try:
+        print(b"abc"[5])
+    except IndexError as e:
+        print("IndexError", e)
+    for s in [b"a\xffb", b"\xe2\x82", b"\xe2\x28", b"\x80"]:
+        try:
+            print(s.decode())
+        except UnicodeDecodeError as e:
+            print("UDE", e)
+    try:
+        print(b"a\xff".decode("ascii"))
+    except ValueError as e:
+        print("VE", e)
+    try:
+        print("a€b".encode("latin-1"))
+    except UnicodeEncodeError as e:
+        print("UEE", e)
+    try:
+        print("€€".encode("ascii"))
+    except UnicodeError as e:
+        print("UE", e)
+    try:
+        print("a".encode("nope"))
+    except LookupError as e:
+        print("LE", e)
+    for v in [256, -1]:
+        try:
+            print(bytes([v]))
+        except ValueError as e:
+            print("VE", e)
+    try:
+        print((256).to_bytes(1, "big"))
+    except OverflowError as e:
+        print("OE", e)
+    try:
+        print((-1).to_bytes(1, "big"))
+    except OverflowError as e:
+        print("OE", e)
+    try:
+        print((128).to_bytes(1, "big", signed=True))
+    except OverflowError as e:
+        print("OE", e)
+    try:
+        print(b"abc".index(b"z"))
+    except ValueError as e:
+        print("VE", e)
+    try:
+        print(b"abc".split(b""))
+    except ValueError as e:
+        print("VE", e)
+    try:
+        print(bytes.fromhex("abc"))
+    except ValueError as e:
+        print("VE", e)
+    try:
+        print(bytes.fromhex("zz"))
+    except ValueError as e:
+        print("VE", e)
+    try:
+        print(bytes(-1))
+    except ValueError as e:
+        print("VE", e)
+    print((-128).to_bytes(1, "big", signed=True), (127).to_bytes(1, "big", signed=True), int.from_bytes(bytes(9) + b"\x05", "big"))
+tests()

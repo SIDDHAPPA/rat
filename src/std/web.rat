@@ -1,26 +1,73 @@
 extern def listen(host: str, port: int) -> int = "rat_web_listen"
-extern def next_request(port: int) -> tuple[str, str, dict[str, str], dict[str, str], str] = "rat_web_next"
-extern def reply(port: int, status: int, kind: str, headers: dict[str, str], body: str, file: str) -> None = "rat_web_reply"
+extern def next_request(port: int) -> tuple[str, str, dict[str, str], dict[str, str], bytes] = "rat_web_next"
+extern def reply(port: int, status: int, kind: str, headers: dict[str, str], body: bytes, file: str) -> None = "rat_web_reply"
+extern def read_parts(kind: str, data: bytes) -> list[tuple[str, str | None, str, bytes]] = "rat_web_parts"
 extern def read_form(text: str) -> dict[str, str] = "rat_web_form"
 extern def print_error(request: str, e: Exception) -> None = "rat_web_print_error"
 extern def find_file(folder: str, path: str) -> str = "rat_web_find"
 
 
+class BodyError(ValueError):
+    pass
+
+
+# A file that a form sent.
+class Upload:
+    def __init__(self, filename: str, content_type: str, data: bytes) -> None:
+        self.filename = filename
+        self.content_type = content_type
+        self.data = data
+
+    def save(self, path: str) -> None:
+        with open(path, "wb") as f:
+            f.write(self.data)
+
+
 class Request:
-    def __init__(self, method: str, path: str, query: dict[str, str], headers: dict[str, str], body: str) -> None:
+    def __init__(self, method: str, path: str, query: dict[str, str], headers: dict[str, str], body: str | bytes) -> None:
         self.method = method
         self.path = path
         self.query = query
         self.headers = headers
-        self.body = body
+        self.data: bytes = body if isinstance(body, bytes) else body.encode()
+
+    @property
+    def body(self) -> str:
+        try:
+            return self.data.decode()
+        except UnicodeDecodeError:
+            raise BodyError("the body isn't UTF-8 text")
+
+    def parts(self) -> list[tuple[str, str | None, str, bytes]]:
+        return read_parts(self.headers.get("content-type", ""), self.data)
 
     def form(self) -> dict[str, str]:
-        return read_form(self.body)
+        if not self.headers.get("content-type", "").lower().startswith("multipart/form-data"):
+            return read_form(self.body)
+        fields: dict[str, str] = {}
+        for field, name, _, data in self.parts():
+            if name is None:
+                fields[field] = data.decode("utf-8", "replace")
+        return fields
+
+    # The files in the field `field`: several if the form lets people choose several.
+    def files(self, field: str) -> list[Upload]:
+        found: list[Upload] = []
+        for name, filename, kind, data in self.parts():
+            # A form without a chosen file sends one without a name.
+            if name == field and filename is not None and (filename != "" or len(data) > 0):
+                found.append(Upload(filename, kind, data))
+        return found
+
+    def file(self, field: str) -> Upload | None:
+        found = self.files(field)
+        return found[0] if found else None
 
 
 class Response:
-    def __init__(self, body: str = "", status: int = 200, content_type: str = "text/html", headers: dict[str, str] | None = None) -> None:
-        self.body = body
+    def __init__(self, body: str | bytes = "", status: int = 200, content_type: str = "text/html", headers: dict[str, str] | None = None) -> None:
+        self.body: str = body if isinstance(body, str) else ""
+        self.data: bytes = body if isinstance(body, bytes) else b""
         self.status = status
         self.content_type = content_type
         self.headers: dict[str, str] = headers if headers is not None else {}
@@ -60,7 +107,7 @@ def send(port: int, r: Response) -> None:
     kind = r.content_type
     if kind.startswith("text/") and "charset" not in kind:
         kind += "; charset=utf-8"
-    reply(port, r.status, kind, r.headers, r.body, r.file)
+    reply(port, r.status, kind, r.headers, r.data if r.data else r.body.encode(), r.file)
 
 
 def serve(handler: Callable[[Request], Response], port: int = 8000, host: str = "127.0.0.1") -> None:
@@ -71,6 +118,8 @@ def serve(handler: Callable[[Request], Response], port: int = 8000, host: str = 
         method, path, query, headers, body = next_request(port)
         try:
             send(port, handler(Request(method, path, query, headers, body)))
+        except BodyError as e:
+            send(port, Response(str(e), 415, "text/plain"))
         except Exception as e:
             print_error(f"{method} {path}", e)
             send(port, Response("Internal server error", 500, "text/plain"))

@@ -214,6 +214,7 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Float(_) => Type::Float,
             ExprKind::Str(_) => Type::Str,
+            ExprKind::Bytes(_) => Type::Bytes,
             ExprKind::Bool(_) => Type::Bool,
             ExprKind::None => Type::None,
             ExprKind::Name(_) | ExprKind::Attr { .. } if self.needs_lambda(expr) => self.as_lambda(expr, expected),
@@ -481,6 +482,14 @@ impl<'a> Checker<'a> {
                                             rr.display()
                                         ),
                                         rhs.span,
+                                    ));
+                                }
+                            }
+                            Type::Bytes => {
+                                if !matches!(lp, Type::Bytes | Type::Int | Type::Unknown) {
+                                    self.diags.push(Diagnostic::new(
+                                        format!("`in bytes` requires `bytes` or `int`, not `{}`", lp.display()),
+                                        left.span,
                                     ));
                                 }
                             }
@@ -827,9 +836,14 @@ impl<'a> Checker<'a> {
                         return self.record_type(expr.id, ty);
                     }
                 }
+                if let Some(ty) = self.check_row_index(expr, value, index) {
+                    let ty = self.as_column(expr, &ty, expected).unwrap_or(ty);
+                    return self.record_type(expr.id, ty);
+                }
                 let vt = self.check_expr(value, None, false);
                 let rv = self.store.deep_resolve(&vt);
                 if let Some(ty) = self.check_subscript(expr, value, index, &rv) {
+                    let ty = self.as_column(expr, &ty, expected).unwrap_or(ty);
                     return self.record_type(expr.id, ty);
                 }
                 match rv {
@@ -838,10 +852,10 @@ impl<'a> Checker<'a> {
                         self.check_assign_compat(&Type::Int, &it, index, None);
                         self.store.resolve(&elem)
                     }
-                    Type::Str => {
+                    Type::Str | Type::Bytes => {
                         let it = self.check_expr(index, Some(&Type::Int), false);
                         self.check_assign_compat(&Type::Int, &it, index, None);
-                        Type::Str
+                        if rv == Type::Str { Type::Str } else { Type::Int }
                     }
                     Type::Dict(k, v) => {
                         let mut stmts = String::new();
@@ -915,7 +929,7 @@ impl<'a> Checker<'a> {
                 }
                 let rv = self.store.deep_resolve(&vt);
                 match rv {
-                    Type::List(_) | Type::Str | Type::Unknown => rv,
+                    Type::List(_) | Type::Str | Type::Bytes | Type::Unknown => rv,
                     other => {
                         self.diags.push(Diagnostic::new(
                             format!("`{}` does not support slicing", other.display()),
@@ -1007,6 +1021,9 @@ impl<'a> Checker<'a> {
                 if let Some(getter) = self.getter(&rv, name) {
                     self.typed.property_reads.insert(expr.id, name.clone());
                     let ty = self.check_property(expr, (value, &rv), &getter);
+                    if let Some(ty) = self.known_argument(expr, &rv, &ty) {
+                        return self.record_type(expr.id, ty);
+                    }
                     return self.record_type(expr.id, ty);
                 }
                 if let Type::Enum(e, _) = &rv {
@@ -1107,7 +1124,27 @@ impl<'a> Checker<'a> {
                 self.check_call(expr.id, callee, args, expr.span)
             }
         };
+        let ty = self.as_column(expr, &ty, expected).unwrap_or(ty);
         self.record_type(expr.id, ty)
+    }
+
+    /// An argument of the program that isn't None, since a check said so. Nothing but the program
+    /// itself changes the arguments, so they are as good as fields.
+    fn known_argument(&mut self, expr: &Expr, object: &Type, ty: &Type) -> Option<Type> {
+        if !matches!(object, Type::Class(c) if c == crate::argparse::NAMESPACE) {
+            return None;
+        }
+        let fact = (field_path(expr)?, Fact::NotNone);
+        let Type::Optional(inner) = self.store.deep_resolve(ty) else { return None };
+        if !self.cur_narrowed.remove(&fact) {
+            return None;
+        }
+        let read = self.copy_expr(expr);
+        let call = self.hidden_call(crate::argparse::KNOWN, vec![read]);
+        self.check_expr(&call, None, false);
+        self.typed.operator_calls.insert(expr.id, call);
+        self.cur_narrowed.insert(fact);
+        Some(*inner)
     }
 
     /// The type of the field `expr`: not None if a check said so.

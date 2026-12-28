@@ -1,0 +1,513 @@
+$ 80 
+usage: todo [-h] [--port PORT] [--version] [-v] [--color COLOR] [--json |
+            --csv]
+            {add,new,remove} ...
+todo: error: the following arguments are required: command
+= 2
+$ 80 -h
+usage: todo [-h] [--port PORT] [--version] [-v] [--color COLOR] [--json |
+            --csv]
+            {add,new,remove} ...
+
+Keeps a list of the things that have to be done, with a level and a note for
+each, in one file.
+
+positional arguments:
+  {add,new,remove}  what to do
+    add (new)       add a thing
+    remove          take things out
+
+options:
+  -h, --help        show this help message and exit
+  --port PORT       the port (default: 80)
+  --version         show program's version number and exit
+  -v, --verbose
+  --color COLOR
+  --json            as JSON
+  --csv             as CSV
+= 0
+$ 80 --help
+usage: todo [-h] [--port PORT] [--version] [-v] [--color COLOR] [--json |
+            --csv]
+            {add,new,remove} ...
+
+Keeps a list of the things that have to be done, with a level and a note for
+each, in one file.
+
+positional arguments:
+  {add,new,remove}  what to do
+    add (new)       add a thing
+    remove          take things out
+
+options:
+  -h, --help        show this help message and exit
+  --port PORT       the port (default: 80)
+  --version         show program's version number and exit
+  -v, --verbose
+  --color COLOR
+  --json            as JSON
+  --csv             as CSV
+= 0
+$ 80 add|-h
+usage: todo add [-h] [--port PORT] [-l {1,2,3}] [--note NOTE] [--file FILE]
+                title
+
+positional arguments:
+  title
+
+options:
+  -h, --help           show this help message and exit
+  --port PORT          the port (default: 80)
+  -l, --level {1,2,3}  one of 1, 2, 3
+  --note NOTE
+  --file FILE
+= 0
+$ 80 remove|--help
+usage: todo remove [-h] [-f] ID [ID ...]
+
+Takes things out.
+
+positional arguments:
+  ID
+
+options:
+  -h, --help   show this help message and exit
+  -f, --force
+= 0
+$ 80 new|-h
+usage: todo add [-h] [--port PORT] [-l {1,2,3}] [--note NOTE] [--file FILE]
+                title
+
+positional arguments:
+  title
+
+options:
+  -h, --help           show this help message and exit
+  --port PORT          the port (default: 80)
+  -l, --level {1,2,3}  one of 1, 2, 3
+  --note NOTE
+  --file FILE
+= 0
+$ 80 --version
+todo 1.2
+= 0
+$ 80 add|x
+add RED False False False
+add x 2 False 80
+= 0
+$ 80 add|x|--note|hi|--file|/tmp/a.txt|-l|3
+add RED False False False
+add x 3 False 80
+note HI 2
+file a.txt
+= 0
+$ 80 new|x|--port|90
+new RED False False False
+add x 2 False 90
+= 0
+$ 80 --port|90|add|x
+add RED False False False
+add x 2 False 80
+= 0
+$ 80 --port|90|add|x|--port|91
+add RED False False False
+add x 2 False 91
+= 0
+$ 80 --port|0|add|x
+usage: todo [-h] [--port PORT] [--version] [-v] [--color COLOR] [--json |
+            --csv]
+            {add,new,remove} ...
+todo: error: argument --port: 0 is no port
+= 2
+$ 80 --port|abc|add|x
+usage: todo [-h] [--port PORT] [--version] [-v] [--color COLOR] [--json |
+            --csv]
+            {add,new,remove} ...
+todo: error: argument --port: invalid port value: 'abc'
+= 2
+$ 80 --port|81|add|x
+add RED False False False
+add x 2 False 80
+= 0
+$ 80 add|x|--port|70000
+usage: todo add [-h] [--port PORT] [-l {1,2,3}] [--note NOTE] [--file FILE]
+                title
+todo add: error: argument --port: 70000 is no port
+= 2
+$ 80 add
+usage: todo add [-h] [--port PORT] [-l {1,2,3}] [--note NOTE] [--file FILE]
+                title
+todo add: error: the following arguments are required: title
+= 2
+$ 80 add|x|y
+usage: todo [-h] [--port PORT] [--version] [-v] [--color COLOR] [--json |
+            --csv]
+            {add,new,remove} ...
+todo: error: unrecognized arguments: y
+= 2
+$ 80 add|x|-l|5
+usage: todo add [-h] [--port PORT] [-l {1,2,3}] [--note NOTE] [--file FILE]
+                title
+todo add: error: argument -l/--level: invalid choice: '5' (choose from '1', '2', '3')
+= 2
+$ 80 add|x|-l|z
+usage: todo add [-h] [--port PORT] [-l {1,2,3}] [--note NOTE] [--file FILE]
+                title
+todo add: error: argument -l/--level: invalid int value: 'z'
+= 2
+$ 80 add|x|-lz
+usage: todo add [-h] [--port PORT] [-l {1,2,3}] [--note NOTE] [--file FILE]
+                title
+todo add: error: argument -l/--level: invalid int value: 'z'
+= 2
+$ 80 add|x|-l
+usage: todo add [-h] [--port PORT] [-l {1,2,3}] [--note NOTE] [--file FILE]
+                title
+todo add: error: argument -l/--level: expected one argument
+= 2
+$ 80 add|x|--level=1
+add RED False False False
+add x 1 False 80
+= 0
+$ 80 add|x|--lev|1
+add RED False False False
+add x 1 False 80
+= 0
+$ 80 remove
+usage: todo remove [-h] [-f] ID [ID ...]
+todo remove: error: the following arguments are required: ID
+= 2
+$ 80 remove|1|2|3
+remove RED False False True
+remove [1, 2, 3] False
+= 0
+$ 80 remove|1|2|-f
+remove RED False False True
+remove [1, 2] True
+= 1
+$ 80 remove|-f|1|2
+remove RED False False True
+remove [1, 2] True
+= 1
+$ 80 remove|1|b
+usage: todo remove [-h] [-f] ID [ID ...]
+todo remove: error: argument ID: invalid int value: 'b'
+= 2
+$ 80 remove|1|-f|2
+usage: todo [-h] [--port PORT] [--version] [-v] [--color COLOR] [--json |
+            --csv]
+            {add,new,remove} ...
+todo: error: unrecognized arguments: 2
+= 2
+$ 80 remove|--|-1
+remove RED False False True
+remove [-1] False
+= 0
+$ 80 remove|-1
+remove RED False False True
+remove [-1] False
+= 0
+$ 80 remove|-x
+usage: todo remove [-h] [-f] ID [ID ...]
+todo remove: error: the following arguments are required: ID
+= 2
+$ 80 foo
+usage: todo [-h] [--port PORT] [--version] [-v] [--color COLOR] [--json |
+            --csv]
+            {add,new,remove} ...
+todo: error: argument command: invalid choice: 'foo' (choose from 'add', 'new', 'remove')
+= 2
+$ 80 foo|--bar
+usage: todo [-h] [--port PORT] [--version] [-v] [--color COLOR] [--json |
+            --csv]
+            {add,new,remove} ...
+todo: error: argument command: invalid choice: 'foo' (choose from 'add', 'new', 'remove')
+= 2
+$ 80 --json|--csv|add|x
+usage: todo [-h] [--port PORT] [--version] [-v] [--color COLOR] [--json |
+            --csv]
+            {add,new,remove} ...
+todo: error: argument --csv: not allowed with argument --json
+= 2
+$ 80 --json|add|x
+add RED True False False
+add x 2 False 80
+= 0
+$ 80 --js|add|x
+add RED True False False
+add x 2 False 80
+= 0
+$ 80 --color|blue|add|x
+add BLUE False False False
+add x 2 False 80
+= 0
+$ 80 --color|green|add|x
+usage: todo [-h] [--port PORT] [--version] [-v] [--color COLOR] [--json |
+            --csv]
+            {add,new,remove} ...
+todo: error: argument --color: invalid Color value: 'green'
+= 2
+$ 80 --col
+usage: todo [-h] [--port PORT] [--version] [-v] [--color COLOR] [--json |
+            --csv]
+            {add,new,remove} ...
+todo: error: argument --color: expected one argument
+= 2
+$ 80 --co=blue|add|x
+add BLUE False False False
+add x 2 False 80
+= 0
+$ 80 -v|-v|add|x
+add RED False False False
+add x 2 True 80
+= 0
+$ 80 -vv|add|x
+add RED False False False
+add x 2 True 80
+= 0
+$ 80 -vz|add|x
+usage: todo [-h] [--port PORT] [--version] [-v] [--color COLOR] [--json |
+            --csv]
+            {add,new,remove} ...
+todo: error: unrecognized arguments: -z
+= 2
+$ 80 --verbose=1|add|x
+usage: todo [-h] [--port PORT] [--version] [-v] [--color COLOR] [--json |
+            --csv]
+            {add,new,remove} ...
+todo: error: argument -v/--verbose: ignored explicit argument '1'
+= 2
+$ 80 --ver|add|x
+usage: todo [-h] [--port PORT] [--version] [-v] [--color COLOR] [--json |
+            --csv]
+            {add,new,remove} ...
+todo: error: ambiguous option: --ver could match --version, --verbose
+= 2
+$ 80 --vers
+todo 1.2
+= 0
+$ 80 --port
+usage: todo [-h] [--port PORT] [--version] [-v] [--color COLOR] [--json |
+            --csv]
+            {add,new,remove} ...
+todo: error: argument --port: expected one argument
+= 2
+$ 80 --port=
+usage: todo [-h] [--port PORT] [--version] [-v] [--color COLOR] [--json |
+            --csv]
+            {add,new,remove} ...
+todo: error: argument --port: invalid port value: ''
+= 2
+$ 80 --port=|add|x
+usage: todo [-h] [--port PORT] [--version] [-v] [--color COLOR] [--json |
+            --csv]
+            {add,new,remove} ...
+todo: error: argument --port: invalid port value: ''
+= 2
+$ 80 --|add|x
+add RED False False False
+add x 2 False 80
+= 0
+$ 80 add|--|-x
+add RED False False False
+add -x 2 False 80
+= 0
+$ 80 add|a b
+add RED False False False
+add a b 2 False 80
+= 0
+$ 80 add|-a b
+add RED False False False
+add -a b 2 False 80
+= 0
+$ 80 add|
+add RED False False False
+add  2 False 80
+= 0
+$ 1 -h
+usage: todo
+       [-h]
+       [--port PORT]
+       [--version]
+       [-v]
+       [--color COLOR]
+       [--json |
+       --csv]
+       {add,new,remove} ...
+
+Keeps a
+list of the
+things that
+have to be
+done, with
+a level and
+a note for
+each, in
+one file.
+
+positional arguments:
+  {add,new,remove}
+    what to do
+    add (new)
+    add a thing
+    remove
+    take things
+    out
+
+options:
+  -h, --help
+    show this
+    help
+    message and
+    exit
+  --port PORT
+    the port
+    (default:
+    80)
+  --version
+    show
+    program's
+    version
+    number and
+    exit
+  -v, --verbose
+  --color COLOR
+  --json
+    as JSON
+  --csv
+    as CSV
+= 0
+$ 40 -h
+usage: todo [-h] [--port PORT]
+            [--version] [-v]
+            [--color COLOR] [--json |
+            --csv]
+            {add,new,remove} ...
+
+Keeps a list of the things that have
+to be done, with a level and a note
+for each, in one file.
+
+positional arguments:
+  {add,new,remove}
+                  what to do
+    add (new)     add a thing
+    remove        take things out
+
+options:
+  -h, --help      show this help
+                  message and exit
+  --port PORT     the port (default:
+                  80)
+  --version       show program's
+                  version number and
+                  exit
+  -v, --verbose
+  --color COLOR
+  --json          as JSON
+  --csv           as CSV
+= 0
+$ 130 -h
+usage: todo [-h] [--port PORT] [--version] [-v] [--color COLOR] [--json | --csv] {add,new,remove} ...
+
+Keeps a list of the things that have to be done, with a level and a note for each, in one file.
+
+positional arguments:
+  {add,new,remove}  what to do
+    add (new)       add a thing
+    remove          take things out
+
+options:
+  -h, --help        show this help message and exit
+  --port PORT       the port (default: 80)
+  --version         show program's version number and exit
+  -v, --verbose
+  --color COLOR
+  --json            as JSON
+  --csv             as CSV
+= 0
+$ 1 add|-h
+usage: todo add
+       [-h]
+       [--port PORT]
+       [-l {1,2,3}]
+       [--note NOTE]
+       [--file FILE]
+       title
+
+positional arguments:
+  title
+
+options:
+  -h, --help
+    show this
+    help
+    message and
+    exit
+  --port PORT
+    the port
+    (default:
+    80)
+  -l, --level {1,2,3}
+    one of 1,
+    2, 3
+  --note NOTE
+  --file FILE
+= 0
+$ 40 add|-h
+usage: todo add [-h] [--port PORT]
+                [-l {1,2,3}]
+                [--note NOTE]
+                [--file FILE]
+                title
+
+positional arguments:
+  title
+
+options:
+  -h, --help      show this help
+                  message and exit
+  --port PORT     the port (default:
+                  80)
+  -l, --level {1,2,3}
+                  one of 1, 2, 3
+  --note NOTE
+  --file FILE
+= 0
+$ 130 add|-h
+usage: todo add [-h] [--port PORT] [-l {1,2,3}] [--note NOTE] [--file FILE] title
+
+positional arguments:
+  title
+
+options:
+  -h, --help           show this help message and exit
+  --port PORT          the port (default: 80)
+  -l, --level {1,2,3}  one of 1, 2, 3
+  --note NOTE
+  --file FILE
+= 0
+$ 1 foo
+usage: todo
+       [-h]
+       [--port PORT]
+       [--version]
+       [-v]
+       [--color COLOR]
+       [--json |
+       --csv]
+       {add,new,remove} ...
+todo: error: argument command: invalid choice: 'foo' (choose from 'add', 'new', 'remove')
+= 2
+$ 40 foo
+usage: todo [-h] [--port PORT]
+            [--version] [-v]
+            [--color COLOR] [--json |
+            --csv]
+            {add,new,remove} ...
+todo: error: argument command: invalid choice: 'foo' (choose from 'add', 'new', 'remove')
+= 2
+$ 130 foo
+usage: todo [-h] [--port PORT] [--version] [-v] [--color COLOR] [--json | --csv] {add,new,remove} ...
+todo: error: argument command: invalid choice: 'foo' (choose from 'add', 'new', 'remove')
+= 2

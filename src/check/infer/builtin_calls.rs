@@ -1,6 +1,7 @@
 //! Checking built-in functions and the methods of built-in types.
 
 use super::*;
+use crate::check::bytes_methods::{bytes_function, bytes_method, is_binary_mode, BYTES_METHODS, FROM_HEX, SEND_DATA, SEND_FILES, SQL_AS, SQL_ONE, SQL_PARAMS, SQL_ROWS};
 use crate::check::text_methods::{text_method, Arg, TextMethod, TEXT_METHODS};
 use crate::parser::{AT_LEAST, COLUMNS, EXACTLY, FORMAT, JSON_DUMPS, JSON_LOADS, MERGE, NO_NAMES, SET_SLICE, SHOW_REPR, SHOW_STR, TYPE_NAME, UNPACK};
 
@@ -119,6 +120,7 @@ impl<'a> Checker<'a> {
         let (kind, known) = match recv_ty {
             Type::List(_) => ("list", LIST_METHODS),
             Type::Str => ("str", STR_METHODS),
+            Type::Bytes => ("bytes", BYTES_METHODS),
             Type::Dict(_, _) => ("dict", DICT_METHODS),
             _ => ("set", SET_METHODS),
         };
@@ -133,7 +135,12 @@ impl<'a> Checker<'a> {
             return Type::Unknown;
         }
         if let Some(m) = text_method(method, args).filter(|_| kind == "str") {
-            return self.check_text_method(call_id, method, &m, args, span);
+            let kind = CallKind::BuiltinMethod { method: method.to_string() };
+            return self.check_table_call(call_id, method, kind, &m, args, span);
+        }
+        if let Some(m) = bytes_method(method).filter(|_| kind == "bytes") {
+            let kind = CallKind::BuiltinMethod { method: method.to_string() };
+            return self.check_table_call(call_id, method, kind, &m, args, span);
         }
         if !known.contains(&method) && method != SET_SLICE {
             for a in args {
@@ -407,7 +414,8 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn check_text_method(&mut self, call_id: NodeId, method: &str, m: &TextMethod, args: &[CallArg], span: Span) -> Type {
+    /// Checks a call of a function of the runtime, which `m` describes.
+    pub(super) fn check_table_call(&mut self, call_id: NodeId, method: &str, kind: CallKind, m: &TextMethod, args: &[CallArg], span: Span) -> Type {
         let names: Vec<&str> = m.params.iter().map(|(name, ..)| *name).collect();
         let required = m.params.iter().filter(|(.., default)| default.is_none()).count();
         let Some(map) = self.match_builtin_args(method, &names, required, args, span) else {
@@ -421,27 +429,46 @@ impl<'a> Checker<'a> {
             let is_none = matches!(a.value.kind, ExprKind::None);
             let want = match arg {
                 Arg::Str => Type::Str,
-                Arg::StrOrNone | Arg::IntOrNone if is_none => {
+                Arg::StrOrNone | Arg::IntOrNone | Arg::BytesOrNone if is_none => {
                     self.check_expr(&a.value, None, false);
                     continue;
                 }
                 Arg::StrOrNone => Type::Str,
                 Arg::Int | Arg::IntOrNone => Type::Int,
                 Arg::Bool => Type::Bool,
-                Arg::Many => match &a.value.kind {
+                Arg::Bytes | Arg::BytesOrNone => Type::Bytes,
+                Arg::BytesOrInt => {
+                    let t = self.check_expr(&a.value, None, false);
+                    if self.store.deep_resolve(&t) != Type::Int {
+                        self.check_arg_type(&format!("`{}` argument", method), a, &t, Type::Bytes);
+                    }
+                    continue;
+                }
+                Arg::BytesItems => {
+                    let t = self.check_expr(&a.value, Some(&Type::List(Box::new(Type::Bytes))), false);
+                    let item = self.iter_item(&t, a.value.span);
+                    let item = self.store.deep_resolve(&item);
+                    if self.store.unify(&item, &Type::Bytes).is_err() {
+                        let message = format!("`{}` joins `bytes` values, not `{}`", method, item.display());
+                        self.diags.push(Diagnostic::new(message, a.value.span));
+                    }
+                    continue;
+                }
+                Arg::Many | Arg::ManyBytes => match &a.value.kind {
                     ExprKind::Tuple(items) => {
                         self.check_expr(&a.value, None, false);
                         let items: Vec<CallArg> =
                             items.iter().map(|v| CallArg { name: None, value: v.clone(), span: v.span }).collect();
-                        self.check_typed_args(&format!("`{}` argument", method), &items, Type::Str);
+                        let want = if *arg == Arg::Many { Type::Str } else { Type::Bytes };
+                        self.check_typed_args(&format!("`{}` argument", method), &items, want);
                         continue;
                     }
+                    _ if *arg == Arg::ManyBytes => Type::Bytes,
                     _ => Type::Str,
                 },
             };
             self.check_typed_args(&format!("`{}` argument", method), std::slice::from_ref(a), want);
         }
-        let kind = CallKind::BuiltinMethod { method: method.to_string() };
         self.typed.call_info.insert(call_id, CallInfo { kind, arg_map: map });
         (m.ret)()
     }
@@ -512,6 +539,7 @@ impl<'a> Checker<'a> {
             | Type::Dict(_, _)
             | Type::Fn(_, _)
             | Type::File
+            | Type::BinaryFile
             | Type::Mutex(_)
             | Type::Task(_)
             | Type::Exception
@@ -709,6 +737,19 @@ impl<'a> Checker<'a> {
         if let Some(ty) = self.check_special_function(call_id, name, args, span) {
             return ty;
         }
+        if matches!(name, SQL_PARAMS | SQL_ROWS | SQL_ONE | SQL_AS) {
+            return self.check_sql_call(call_id, name, args, span);
+        }
+        if let Some(ty) = self.check_of_rows(call_id, name, args, span) {
+            return ty;
+        }
+        if name == SEND_DATA || name == SEND_FILES {
+            return self.check_sent(call_id, name, args, span);
+        }
+        if let Some((_, spec)) = bytes_function(name) {
+            let shown = if name == FROM_HEX { "fromhex" } else { "from_bytes" };
+            return self.check_table_call(call_id, shown, CallKind::Builtin(name.to_string()), &spec, args, span);
+        }
         let wanted = if name == JSON_LOADS { self.wanted_result.take() } else { None };
         let orders = matches!(name, "sorted" | "min" | "max");
         let tys: Vec<Type> = args
@@ -751,6 +792,7 @@ impl<'a> Checker<'a> {
             "str" | "repr" | "input" => Type::Str,
             "float" => Type::Float,
             "bool" | "any" | "all" => Type::Bool,
+            "bytes" => Type::Bytes,
             "open" => Type::File,
             _ => Type::Unknown,
         };
@@ -792,7 +834,7 @@ impl<'a> Checker<'a> {
             "next" => (&["", ""], 1),
             "int" | "float" => (&[""], 1),
             "range" => (&["", "", ""], 1),
-            "str" | "bool" | "input" | "list" | "set" | "dict" | "hashdict" => (&[""], 0),
+            "str" | "bytes" | "bool" | "input" | "list" | "set" | "dict" | "hashdict" => (&[""], 0),
             "sum" => (&["", "start"], 1),
             "sorted" => (&["", "*key", "*reverse"], 1),
             "enumerate" => (&["", "start"], 1),
@@ -837,7 +879,7 @@ impl<'a> Checker<'a> {
                             );
                         }
                     }
-                    Type::Str | Type::Range | Type::Tuple(_) | Type::Unknown | Type::Var(_) => {}
+                    Type::Str | Type::Bytes | Type::Range | Type::Tuple(_) | Type::Unknown | Type::Var(_) => {}
                     Type::List(_)
                     | Type::Set(_)
                     | Type::Dict(_, _)
@@ -914,6 +956,21 @@ impl<'a> Checker<'a> {
                     bad_type(self, "a string or a number", a, &t);
                 }
                 fallback
+            }
+            "bytes" => {
+                if let Some((a, t)) = first {
+                    if t == Type::Str {
+                        let d = Diagnostic::new("`bytes` needs to know the encoding of a `str`", a.value.span);
+                        self.diags.push(d.with_help("write `text.encode()`"));
+                    } else if !matches!(t, Type::Int | Type::Bytes | Type::Unknown) {
+                        let item = self.iter_item(&t, a.value.span);
+                        let item = self.store.deep_resolve(&item);
+                        if self.store.unify(&item, &Type::Int).is_err() {
+                            bad_type(self, "a number, or numbers from 0 to 255", a, &t);
+                        }
+                    }
+                }
+                Type::Bytes
             }
             "bool" => {
                 if let Some((a, t)) = first {
@@ -1044,7 +1101,7 @@ impl<'a> Checker<'a> {
                         );
                         Type::Unknown
                     }
-                    Type::Enumerate(_) | Type::Zip(_, _) | Type::Reversed(_) | Type::File => {
+                    Type::Enumerate(_) | Type::Zip(_, _) | Type::Reversed(_) | Type::File | Type::BinaryFile => {
                         self.diags.push(
                             Diagnostic::new(
                                 format!("`{}` can't be reversed", t.display()),
@@ -1090,7 +1147,11 @@ impl<'a> Checker<'a> {
             }
             JSON_LOADS => {
                 let (a, t) = first.unwrap();
-                if t != Type::Str && t != Type::Unknown {
+                if t == Type::Bytes {
+                    let data = self.copy_expr(&a.value);
+                    let text = self.method_call(data, "decode", Vec::new(), a.value.span);
+                    self.put_instead(a.value.id, text);
+                } else if t != Type::Str && t != Type::Unknown {
                     self.diags.push(Diagnostic::new(format!("`json.loads` needs `str`, not `{}`", t.display()), a.value.span));
                 }
                 let wanted = wanted.map(|t| self.store.deep_resolve(&t));
@@ -1174,9 +1235,17 @@ impl<'a> Checker<'a> {
             }
             "open" => {
                 let (a, t) = first.unwrap();
-                self.check_arg_type("`open` path", a, &t, Type::Str);
-                if let Some((ma, mt)) = arg(1) {
-                    self.check_arg_type("`open` mode", ma, &mt, Type::Str);
+                if t == Type::Class("pathlib__Path".to_string()) {
+                    let path = self.copy_expr(&a.value);
+                    let path = self.hidden_call("str", vec![path]);
+                    self.put_instead(a.value.id, path);
+                } else {
+                    self.check_arg_type("`open` path", a, &t, Type::Str);
+                }
+                match arg(1) {
+                    Some((ma, _)) if is_binary_mode(&ma.value) => return Type::BinaryFile,
+                    Some((ma, mt)) => self.check_arg_type("`open` mode", ma, &mt, Type::Str),
+                    None => {}
                 }
                 Type::File
             }

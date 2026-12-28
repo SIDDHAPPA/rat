@@ -1,0 +1,53 @@
+b'hello world' 11 104 100 b'ell' b'dlrow olleh' b'hlowrd'
+b'\x00\xff\n\t\\\'"' b"it's" b'\\d\\n' b'\\x41' b'\\u1234' b'A' b''
+b'abcd' b'ab' b'ab' b'ab' b'x'
+b'hello world!' b'hello worldhello world' b'abab' b'' b''
+True True True True True
+True True True False
+1116 1116 119 32 [97, 98, 99] [97, 98, 99] {97}
+b'\x00\x00\x01\x02\x02\x04\x03\x06\x04\x08' 00000102020403060408 00 00 01 02 02 04 03 06 04 08 0000:0102:0204:0306:0408 000001-020204-030604-08
+b'\x00\x00\x00' b'' b'\x01\x02\xff' b'x' b'\x00\x01\x02\x03\x04' b'\xc3\xa9' b'bcd'
+b'\x00\xff\x1a' 256 1
+-2 65534 0
+b'\x04\x00' b'\x00\x04\x00\x00' b'\xff\xfb' b'' b'\xff'
+b'\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80' b'\xe9' b'abc' b'' b'??'
+b'&#233;&#8364;&#128512;' b'\\xe9\\u20ac\\U0001f600' b'\xff\xfeh\x00\xe9\x00' b'\x00h\x00\xe9'
+é é abc a�b ab a\xffb
+[b'a', b'b', b'', b'c'] [b'a', b'b,,c'] [b'a', b'b', b'c'] [b'a', b'b c'] [b'a,b', b'c'] [b' a b', b'c']
+[b'a', b'b', b'c', b'd'] [b'a\n', b'b\n'] [] [] [b'']
+b'a-b' b'' b'x, y'
+4 7 4 6 9 3 3 -1 7 -1 12
+True True True b'hell0 w0rld' b'heLLo world' b'-a-b-' b'-a-b'
+b'x' b'a' b'x ' b' x' (b'a', b'b', b'c') (b'', b'', b'abc') (b'a.b', b'.', b'c') (b'abc', b'', b'')
+b'ABC' b'abc' True False True True True True True False
+b'ab...' b'   ab' b'x' b'x'
+{b'a': 1, b'b': 2, b'c': 3} 1 True {b'x'} True
+bytes True True True b'z'
+full
+120 121 122 104 105
+120 [121, 122]
+0 97
+1 98
+[(97, 99), (98, 100)] [99, 98, 97] ['a', 'b', 'c']
+get
+b'q' b'qw'
+IndexError index out of range
+UDE 'utf-8' codec can't decode byte 0xff in position 1: invalid start byte
+UDE 'utf-8' codec can't decode bytes in position 0-1: unexpected end of data
+UDE 'utf-8' codec can't decode byte 0xe2 in position 0: invalid continuation byte
+UDE 'utf-8' codec can't decode byte 0x80 in position 0: invalid start byte
+VE 'ascii' codec can't decode byte 0xff in position 1: ordinal not in range(128)
+UEE 'latin-1' codec can't encode character '\u20ac' in position 1: ordinal not in range(256)
+UE 'ascii' codec can't encode characters in position 0-1: ordinal not in range(128)
+LE unknown encoding: nope
+VE bytes must be in range(0, 256)
+VE bytes must be in range(0, 256)
+OE int too big to convert
+OE can't convert negative int to unsigned
+OE int too big to convert
+VE subsection not found
+VE empty separator
+VE fromhex() arg must contain an even number of hexadecimal digits
+VE non-hexadecimal number found in fromhex() arg at position 0
+VE negative count
+b'\x80' b'\x7f' 5

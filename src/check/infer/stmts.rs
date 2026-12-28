@@ -493,7 +493,7 @@ impl<'a> Checker<'a> {
                 let ct = self.check_expr(ctx_expr, None, false);
                 let rc = self.store.deep_resolve(&ct);
                 let enter_ty = match &rc {
-                    Type::File => Type::File,
+                    Type::File | Type::BinaryFile => rc.clone(),
                     Type::Mutex(inner) => (**inner).clone(),
                     Type::Class(cn) | Type::GenericClass(cn, _) => {
                         let ek = format!("{}::__enter__", cn);
@@ -702,7 +702,7 @@ impl<'a> Checker<'a> {
                     return;
                 }
                 match (op, &rt, &rv) {
-                    (AugOp::Add, Type::Str, Type::Str) => {}
+                    (AugOp::Add, Type::Str, Type::Str) | (AugOp::Add, Type::Bytes, Type::Bytes) => {}
                     (AugOp::Add, Type::List(a), Type::List(b)) => {
                         if self.store.unify(a, b).is_err() {
                             self.diags.push(Diagnostic::new(
@@ -1052,9 +1052,10 @@ impl<'a> Checker<'a> {
                                 .node_types
                                 .insert(target.id, self.store.resolve(&v));
                         }
-                        Type::Str => {
+                        Type::Str | Type::Bytes => {
+                            let what = if rvt == Type::Str { "strings are" } else { "`bytes` are" };
                             self.diags.push(Diagnostic::new(
-                                "strings are immutable; can't assign to an index",
+                                format!("{} immutable; can't assign to an index", what),
                                 target.span,
                             ));
                         }

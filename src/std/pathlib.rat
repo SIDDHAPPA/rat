@@ -134,6 +134,14 @@ class Path:
         os.write_text(self.text, data)
         return len(data)
 
+    def read_bytes(self) -> bytes:
+        with open(self.text, "rb") as f:
+            return f.read()
+
+    def write_bytes(self, data: bytes) -> int:
+        with open(self.text, "wb") as f:
+            return f.write(data)
+
     def open(self, mode: str = "r", encoding: str = "utf-8") -> File:
         return open(self.text, mode)
 

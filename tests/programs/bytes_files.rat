@@ -1,0 +1,45 @@
+import os
+import sys
+p = "tmp_bytes_files.bin"
+with open(p, "wb") as f:
+    print(f.write(b"line1\nline2\r\n\x00\xff"), f.tell())
+    f.writelines([b"x\n", b"y"])
+with open(p, "rb") as f:
+    print(f.read(3), f.tell(), f.readline(), f.readline(), f.tell(), f.read(), f.read())
+    print(f.seek(0), f.read(2), f.seek(1, 1), f.read(1), f.seek(-2, 2), f.read())
+with open(p, "rb") as f:
+    for line in f:
+        print(line)
+with open(p, "rb") as f:
+    print(f.readlines())
+with open(p, "ab") as f:
+    f.write(b"END")
+with open(p, "r+b") as f:
+    f.seek(2)
+    f.write(b"ZZ")
+    f.seek(0)
+    print(f.read())
+f = open(p, "rb")
+while chunk := f.read(7):
+    print(chunk, len(chunk))
+f.close()
+def size(path: str) -> int:
+    with open(path, "rb") as f:
+        return len(f.read())
+print(size(p), os.path.getsize(p))
+with open(p, "rb") as f:
+    a = [x for x in f]
+    print(len(a))
+try:
+    with open(p, "xb") as f:
+        f.write(b"")
+except FileExistsError as e:
+    print("exists")
+try:
+    with open("nofile", "rb") as f:
+        print(f.read())
+except FileNotFoundError as e:
+    print(e)
+sys.stdout.flush()
+sys.stdout.buffer.write(b"raw \xe2\x82\xac\n")
+os.remove(p)

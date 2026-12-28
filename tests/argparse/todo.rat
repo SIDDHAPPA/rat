@@ -1,0 +1,66 @@
+import argparse
+import sys
+from enum import Enum
+from pathlib import Path
+
+
+class Color(Enum):
+    RED = "red"
+    BLUE = "blue"
+
+
+def port(text: str) -> int:
+    n = int(text)
+    if not 0 < n < 65536:
+        raise argparse.ArgumentTypeError(f"{n} is no port")
+    return n
+
+
+def add(args: argparse.Namespace) -> int:
+    print("add", args.title, args.level, args.verbose, args.port)
+    if args.note is not None:
+        print("note", args.note.upper(), len(args.note))
+    if args.file:
+        print("file", args.file.name)
+    return 0
+
+
+def remove(args: argparse.Namespace) -> int:
+    print("remove", args.ids, args.force)
+    return 1 if args.force else 0
+
+
+def make() -> argparse.ArgumentParser:
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--port", type=port, default=80, help="the port (default: %(default)s)")
+    parser = argparse.ArgumentParser(prog="todo", description="Keeps a list of the things that have to be done, with a level and a note for each, in one file.", parents=[common])
+    parser.add_argument("--version", action="version", version="%(prog)s 1.2")
+    parser.add_argument("-v", "--verbose", action="store_true")
+    parser.add_argument("--color", type=Color, default=Color.RED)
+    look = parser.add_mutually_exclusive_group()
+    look.add_argument("--json", action="store_true", help="as JSON")
+    look.add_argument("--csv", action="store_true", help="as CSV")
+    sub = parser.add_subparsers(dest="command", required=True, help="what to do")
+    a = sub.add_parser("add", help="add a thing", aliases=["new"], parents=[common])
+    a.add_argument("title")
+    a.add_argument("-l", "--level", type=int, choices=[1, 2, 3], default=2, help="one of %(choices)s")
+    a.add_argument("--note")
+    a.add_argument("--file", type=Path)
+    a.set_defaults(func=add)
+    r = sub.add_parser("remove", help="take things out", description="Takes things out.")
+    r.add_argument("ids", type=int, nargs="+", metavar="ID")
+    r.add_argument("-f", "--force", action="store_true")
+    r.set_defaults(func=remove)
+    return parser
+
+
+def main() -> None:
+    parser = make()
+    args = parser.parse_args()
+    if args.port == 81:
+        parser.error("81 is taken")
+    print(args.command, args.color.name, args.json, args.csv, hasattr(args, "ids"))
+    sys.exit(args.func(args))
+
+
+main()

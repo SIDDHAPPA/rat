@@ -280,6 +280,11 @@ impl<'a> Checker<'a> {
                     ));
                 }
             }
+            PatternKind::Bytes(_) => match &exp {
+                Type::Optional(inner) => self.check_pattern(pat, inner, binds, seen),
+                Type::Bytes | Type::Unknown => {}
+                _ => self.diags.push(Diagnostic::new(format!("`bytes` pattern does not match `{}`", exp.display()), pat.span)),
+            },
             PatternKind::Str(_) => {
                 if let Type::Optional(inner) = &exp {
                     self.check_pattern(pat, inner, binds, seen);
@@ -547,6 +552,7 @@ impl<'a> Checker<'a> {
             PatternKind::Int(_) => *ty == Type::Int,
             PatternKind::Float(_) => *ty == Type::Float,
             PatternKind::Str(_) => *ty == Type::Str,
+            PatternKind::Bytes(_) => *ty == Type::Bytes,
             PatternKind::Bool(_) => *ty == Type::Bool,
             PatternKind::Or(alts) => alts.iter().any(|a| self.pattern_can_match(a, ty)),
             PatternKind::Tuple(items) => matches!(ty, Type::Tuple(ts) if ts.len() == items.len()),
