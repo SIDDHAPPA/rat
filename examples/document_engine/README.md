@@ -9,7 +9,7 @@ A test of Rat on work from AI platforms. No model is called, so this says nothin
 
 ## Run it
 
-You need Python, Rust, and Rat 1.0.3 or newer.
+You need Python, Rust, and Rat 1.0.4 or newer.
 
 ```bash
 python3 compare.py 20000
@@ -23,7 +23,7 @@ python3 pipeline.py data/docs_20000.jsonl "vector database memory"
 
 ## Results
 
-Apple M5 with 10 cores, macOS, Python 3.14.8, and Rat with the improvements after 1.0.3 (see the [changelog](../../CHANGELOG.md)). All three languages gave exactly the same output. Times are in seconds for the whole program. The documents ran once for each row, the others three times, and the best counts.
+Apple M5 with 10 cores, macOS, Python 3.14.8, Rat 1.0.4. All three languages gave exactly the same output. Times are in seconds for the whole program. The documents ran once for each row, the others three times, and the best counts.
 
 | Work | Workers | Python | Rat | Rust | Rat against Python |
 |---|---|---|---|---|---|

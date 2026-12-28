@@ -1,10 +1,12 @@
 # Changelog
 
-## Not released yet
+## 1.0.4
 
-- Variables that functions share, such as those at the top level or of the function around an inner one, are two to three times as fast while a program has one thread.
+- Variables that functions share, such as those at the top level or of the function around an inner one, are up to about three times as fast while a program has one thread.
 - `json.loads` is faster if a value can have several types, such as `int | str`.
 - If a name such as `deque`, `sqrt` or `json` isn't known, the message says which import is missing.
+
+To install or update Rat, see the [install steps](https://ratlang.github.io/01-getting-started.html).
 
 ## 1.0.3
 
