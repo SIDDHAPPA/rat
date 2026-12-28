@@ -34,4 +34,4 @@ Runs several calls at the same time, and gives their results in the order of the
 
 Waits, while other tasks go on. Use it with `await`.
 
-Other parts of Python's `asyncio`, such as `create_task`, queues and network connections, aren't in Rat.
+Other parts of Python's `asyncio`, such as `create_task`, queues and network connections, aren't in Rat. For a web server, see [`web`](web.md).

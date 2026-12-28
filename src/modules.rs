@@ -251,6 +251,7 @@ fn bundled_module(name: &str) -> Option<&'static str> {
         "string" => include_str!("std/string.rat"),
         "textwrap" => include_str!("std/textwrap.rat"),
         "time" => include_str!("std/time.rat"),
+        "web" => include_str!("std/web.rat"),
         _ => return None,
     })
 }
@@ -280,15 +281,15 @@ pub fn show_module_names(text: &str) -> String {
     out
 }
 
-const BUNDLED: [&str; 27] = [
+const BUNDLED: [&str; 28] = [
     "asyncio", "bisect", "collections", "copy", "csv", "dataclasses", "datetime", "enum", "functools", "glob", "heapq",
     "itertools", "json", "logging", "math", "operator", "os", "pathlib", "random", "re", "statistics", "string", "sys", "textwrap",
-    "time", "typing", "abc",
+    "time", "typing", "abc", "web",
 ];
 
 /// Names that programs often use without their import, for messages. Words that a program may well
 /// use for something of its own, such as `add` or `search`, are left out.
-const IMPORTED_NAMES: [(&str, &str); 14] = [
+const IMPORTED_NAMES: [(&str, &str); 15] = [
     ("bisect", "bisect_left bisect_right insort insort_left insort_right"),
     ("collections", "deque defaultdict Counter"),
     ("copy", "copy deepcopy"),
@@ -303,6 +304,7 @@ const IMPORTED_NAMES: [(&str, &str); 14] = [
     ("random", "randint randrange shuffle uniform"),
     ("statistics", "mean median stdev variance"),
     ("time", "time sleep perf_counter monotonic"),
+    ("web", "serve send_file"),
 ];
 
 /// The import that is probably missing if `name` isn't known. `is_value` says that it isn't called

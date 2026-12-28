@@ -1,0 +1,76 @@
+extern def listen(host: str, port: int) -> int = "rat_web_listen"
+extern def next_request(port: int) -> tuple[str, str, dict[str, str], dict[str, str], str] = "rat_web_next"
+extern def reply(port: int, status: int, kind: str, headers: dict[str, str], body: str, file: str) -> None = "rat_web_reply"
+extern def read_form(text: str) -> dict[str, str] = "rat_web_form"
+extern def print_error(request: str, e: Exception) -> None = "rat_web_print_error"
+extern def find_file(folder: str, path: str) -> str = "rat_web_find"
+
+
+class Request:
+    def __init__(self, method: str, path: str, query: dict[str, str], headers: dict[str, str], body: str) -> None:
+        self.method = method
+        self.path = path
+        self.query = query
+        self.headers = headers
+        self.body = body
+
+    def form(self) -> dict[str, str]:
+        return read_form(self.body)
+
+
+class Response:
+    def __init__(self, body: str = "", status: int = 200, content_type: str = "text/html", headers: dict[str, str] | None = None) -> None:
+        self.body = body
+        self.status = status
+        self.content_type = content_type
+        self.headers: dict[str, str] = headers if headers is not None else {}
+        self.file = ""
+
+
+def redirect(url: str, status: int = 303) -> Response:
+    return Response("", status, "text/html", {"Location": url})
+
+
+def content_type_of(path: str) -> str:
+    kinds = {
+        "html": "text/html", "htm": "text/html", "css": "text/css", "js": "text/javascript", "mjs": "text/javascript",
+        "txt": "text/plain", "md": "text/plain", "csv": "text/csv", "json": "application/json", "xml": "application/xml",
+        "svg": "image/svg+xml", "png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif",
+        "webp": "image/webp", "ico": "image/x-icon", "woff": "font/woff", "woff2": "font/woff2", "ttf": "font/ttf",
+        "pdf": "application/pdf", "wasm": "application/wasm", "mp3": "audio/mpeg", "mp4": "video/mp4", "webm": "video/webm",
+    }
+    return kinds.get(path.split(".")[-1].lower(), "application/octet-stream")
+
+
+def send_file(folder: str, path: str) -> Response:
+    file = find_file(folder, path)
+    if file == "":
+        return Response("Not found", 404, "text/plain")
+    response = Response("", 200, content_type_of(file))
+    response.file = file
+    return response
+
+
+def escape(text: str) -> str:
+    text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return text.replace("\"", "&quot;").replace("'", "&#x27;")
+
+
+def send(port: int, r: Response) -> None:
+    kind = r.content_type
+    if kind.startswith("text/") and "charset" not in kind:
+        kind += "; charset=utf-8"
+    reply(port, r.status, kind, r.headers, r.body, r.file)
+
+
+def serve(handler: Callable[[Request], Response], port: int = 8000, host: str = "127.0.0.1") -> None:
+    port = listen(host, port)
+    shown = "localhost" if host in ["127.0.0.1", "0.0.0.0"] else host
+    print(f"Serving on http://{shown}:{port} (Ctrl+C stops it)", flush=True)
+    while True:
+        method, path, query, headers, body = next_request(port)
+        try:
+            send(port, handler(Request(method, path, query, headers, body)))
+        except Exception as e:
+            print_error(f"{method} {path}", e)
+            send(port, Response("Internal server error", 500, "text/plain"))

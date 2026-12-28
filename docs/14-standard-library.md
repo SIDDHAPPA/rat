@@ -73,11 +73,12 @@ Import a module before you use it: `import math`, or `from math import sqrt`.
 | [`time`](library/time.md) | measure and wait |
 | [`logging`](library/logging.md) | messages with levels |
 | [`asyncio`](library/asyncio.md) | `async` tasks, as in Python |
+| [`web`](library/web.md) | a small web server, only in Rat |
 
 `abc`, `enum` and `typing` can be imported too. `Callable`, `Iterator`, `Optional`, `Union`, `Protocol` and `Enum` work without an import.
 
 ## Not included
 
-`argparse`, `contextlib`, `threading` (use [`spawn` and `Mutex`](library/threads.md)), `hashlib`, `subprocess`, `socket` and anything for the web. Python packages such as `numpy` and `requests` don't work in Rat. For Rust crates, see [Tools and Rust interop](13-tools-and-rust.md#using-rust-crates).
+`argparse`, `contextlib`, `threading` (use [`spawn` and `Mutex`](library/threads.md)), `hashlib`, `subprocess`, `socket`, and requests to other servers. For a web server, use [`web`](library/web.md) instead of Python's `http.server`. Python packages such as `numpy` and `requests` don't work in Rat. For Rust crates, see [Tools and Rust interop](13-tools-and-rust.md#using-rust-crates).
 
 Next: [Differences from Python](15-differences-from-python.md)

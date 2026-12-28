@@ -355,7 +355,7 @@ Uncaught exceptions print `RatError: Kind: message` followed by `  --> file:line
 - **`pathlib`:** `path.parts` is a list, not a tuple.
 - **`functools.partial`:** works with a function made with `def`.
 - **`asyncio`:** has `run`, `gather` and `sleep`.
-- **Not included:** `argparse`, `contextlib`, `threading` (use `spawn` and `Mutex`), `hashlib`, `subprocess`, `socket` and anything for the web.
+- **Not included:** `argparse`, `contextlib`, `threading` (use `spawn` and `Mutex`), `hashlib`, `subprocess`, `socket`, and requests to other servers. A small web server is in the module `web`, which Python doesn't have.
 
 ## Examples
 

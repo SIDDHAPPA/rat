@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The new module [`web`](https://ratlang.github.io/library/web.html) is a small web server: `serve(handle, port=8000)`.
 - `rat test` runs the top level of a test file before its tests, as Python does. Before, only variables with a constant value could be used.
 
 ## 1.0.4

@@ -243,6 +243,7 @@ pub fn generate_with_mode(
         ("_os__ _ospath__ glob__ pathlib__", include_str!("../runtime/os.rs")),
         ("re__", include_str!("../runtime/re.rs")),
         ("statistics__", include_str!("../runtime/statistics.rs")),
+        ("web__", include_str!("../runtime/web.rs")),
     ] {
         if uses(module) {
             cg.out.push_str(code);

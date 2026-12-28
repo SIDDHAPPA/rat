@@ -1312,6 +1312,7 @@ const STD_NAMES: &[(&str, &str)] = &[
     ),
     ("textwrap", "dedent fill indent shorten wrap"),
     ("time", "monotonic monotonic_ns perf_counter perf_counter_ns sleep time time_ns"),
+    ("web", "Request Response escape redirect send_file serve"),
 ];
 
 /// The document with the unfinished line `line0` replaced, so that the rest of it can be checked.
