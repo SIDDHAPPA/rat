@@ -45,7 +45,10 @@ impl Server {
         stream.set_read_timeout(Some(std::time::Duration::from_secs(20))).unwrap();
         stream.write_all(request).unwrap();
         let mut out = Vec::new();
-        stream.read_to_end(&mut out).unwrap();
+        if let Err(e) = stream.read_to_end(&mut out) {
+            let shown = String::from_utf8_lossy(request);
+            panic!("{}: {} after {} bytes", shown, e, out.len());
+        }
         out
     }
 
@@ -133,7 +136,10 @@ fn web_server() {
     let _idle: Vec<_> = (0..20).map(|_| TcpStream::connect(("127.0.0.1", port)).unwrap()).collect();
     assert!(server.get("/hello").contains("200 OK"));
 
-    server.get("/stop");
+    // The program ends without an answer, and Windows then resets the connection.
+    let mut stop = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stop.write_all(b"GET /stop HTTP/1.1\r\n\r\n").unwrap();
+    let _ = stop.read_to_end(&mut Vec::new());
     assert!(server.0.wait().unwrap().success());
     let mut errors = String::new();
     server.0.stderr.take().unwrap().read_to_string(&mut errors).unwrap();
