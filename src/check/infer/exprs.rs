@@ -41,7 +41,9 @@ impl<'a> Checker<'a> {
             if let (Type::Optional(t), false) = (&want, maybe_none(&ra) || maybe_none(&rb)) {
                 want = (**t).clone();
             }
-            let is_known = !matches!(want, Type::Unknown | Type::Var(_));
+            // New variables in `a, b = (1, 2) if c else (3, 4)` have no type yet.
+            let is_new = matches!(&want, Type::Tuple(ts) if ts.contains(&Type::Unknown));
+            let is_known = !is_new && !matches!(want, Type::Unknown | Type::Var(_));
             if is_known && self.compat(&want, &ra).is_ok() && self.compat(&want, &rb).is_ok() {
                 return self.store.deep_resolve(&want);
             }

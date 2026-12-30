@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `list`, `set`, `dict`, `tuple`, `deque`, `Counter` and `defaultdict` can be written without item types where the program shows what they hold, such as in `def positive(numbers: list) -> list:`.
+- `a, b = (1, 2) if c else (3, 4)` works for new variables. Before, Rat stopped with an internal error.
+- The same for reading a `defaultdict` in a global variable from a function, and for using a `range` in a variable more than once.
+
 ## 1.0.6
 
 - The new module [`requests`](https://ratlang.github.io/library/requests.html) gets data from the internet, also over HTTPS. It works like the Python package: `requests.get(url, params={"page": 2}, timeout=10).json()`. There is a [guide](https://ratlang.github.io/guides/internet.html).

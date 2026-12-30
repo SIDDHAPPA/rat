@@ -1,0 +1,105 @@
+from collections import Counter, defaultdict, deque
+from dataclasses import dataclass
+
+
+def positive(xs: list) -> list:
+    return [x for x in xs if x > 0]
+
+
+def scaled(xs: list) -> list:
+    return [x * 2 for x in xs]
+
+
+def total(xs: list) -> float:
+    return sum(xs) / len(xs)
+
+
+def outer(xs: list) -> int:
+    return inner(xs, len(xs))
+
+
+def inner(xs: list, n: int) -> int:
+    return 0 if n == 0 else xs[n - 1] + inner(xs, n - 1)
+
+
+def names(words: set) -> list:
+    return sorted(words)
+
+
+def count(words: list) -> dict:
+    out: dict = {}
+    for w in words:
+        out[w] = out.get(w, 0) + 1
+    return out
+
+
+def swap(pair: tuple) -> tuple:
+    return pair[1], pair[0]
+
+
+def add(xs: list, x: int) -> None:
+    xs.append(x)
+
+
+def rows(grid: list[list]) -> int:
+    return sum(len(r) for r in grid)
+
+
+def first(xs: list | None = None) -> str:
+    return "none" if xs is None else xs[0]
+
+
+def groups(words: list) -> defaultdict:
+    out: defaultdict = defaultdict(list)
+    for w in words:
+        out[len(w)].append(w)
+    return out
+
+
+def top(c: Counter) -> int:
+    return max(c.values())
+
+
+@dataclass
+class Bag:
+    items: list
+    seen: set
+
+    def put(self, more: list) -> None:
+        for m in more:
+            self.items.append(m)
+            self.seen.add(m)
+
+
+class Stack:
+    def __init__(self, items: list):
+        self.items = items
+        self.old: list = []
+
+    def pop(self) -> str:
+        self.old.append(self.items[-1])
+        return self.items.pop()
+
+
+print(positive([-1, 2, -4, 5, 6]), positive([]))
+print(scaled([1.5, 2.0]))
+print(total([1, 2, 4]))
+print(outer([1, 2, 3]))
+print(names({"b", "a"}))
+print(count(["a", "b", "a"]))
+print(swap((1, "x")))
+ys: list = []
+add(ys, 3)
+print(ys)
+print(rows([["a"], ["b", "c"]]))
+print(first(), first(["z"]))
+print(dict(groups(["a", "bb", "c"])))
+print(top(Counter("hello")))
+b = Bag([1], {1})
+b.put([2, 2])
+print(b.items, len(b.seen))
+s = Stack(["p", "q"])
+print(s.pop(), s.old, s.items)
+q: deque = deque([1, 2])
+q.append(3)
+print(q.popleft(), len(q))

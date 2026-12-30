@@ -1,0 +1,4 @@
+def show(xs: list) -> None:
+    print(xs)
+show([1, 2])
+show([1.5])

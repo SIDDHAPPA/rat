@@ -1,0 +1,43 @@
+import asyncio
+def biggest[T](xs: list[T], extra: list) -> T:
+    return xs[len(extra)]
+async def fetch(ids: list) -> dict:
+    await asyncio.sleep(0)
+    return {i: str(i) for i in ids}
+def gen(xs: list):
+    for x in xs:
+        yield x * 2
+def pick(xs: list, start: int = 0) -> list:
+    if start == 0:
+        return xs
+    return pick(xs[1:], start - 1)
+def change(xs: list) -> None:
+    xs[0] = 9
+def both(a: list, b: list) -> list:
+    return a + b
+def named(*, rows: list) -> int:
+    return len(rows)
+async def main():
+    print(await fetch([1, 2]))
+asyncio.run(main())
+print(biggest(["a", "b"], [0]), list(gen([1, 2])), pick(["x", "y", "z"], 2))
+ys = [1, 2]
+change(ys)
+print(ys, both([], [1]), both([], []), named(rows=[(1, "a")]))
+def sort_key(words: list) -> list:
+    return sorted(words, key=lambda w: len(w))
+print(sort_key(["ccc", "a"]))
+def flat(xs: list) -> list:
+    out = []
+    for x in xs:
+        out.extend(x)
+    return out
+print(flat([[1], [2, 3]]))
+def quick(xs: list) -> list:
+    if len(xs) <= 1:
+        return xs
+    p = xs[0]
+    return quick([x for x in xs[1:] if x < p]) + [p] + quick([x for x in xs[1:] if x >= p])
+print(quick([3, 1, 2]))
+f = pick
+print(f(["m"], 0))

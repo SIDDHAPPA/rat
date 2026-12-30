@@ -11,7 +11,7 @@ use crate::types::{unmangle_display, Type};
 use std::collections::{HashMap, HashSet};
 
 /// Starts the name of the type of such a field.
-const FOUND: &str = "__rat_found_";
+pub const FOUND: &str = "__rat_found_";
 
 /// The type of a field, if it isn't known yet.
 pub fn unknown_type(ann: &TypeAnn) -> Option<&str> {
@@ -168,23 +168,32 @@ pub fn add(program: &mut Program) -> Result<(), Vec<Diagnostic>> {
 /// Gives the fields without a type the one of their values.
 pub fn set_types(program: &mut Program) -> Result<(), Vec<Diagnostic>> {
     loop {
+        let bare = crate::bare::left(program);
         let mut left: Vec<(String, String, Span)> = Vec::new();
         for item in &program.items {
             let TopItem::Class(c) = item else { continue };
             for f in &c.fields {
-                if let Some(id) = unknown_type(&f.ann) {
+                if let Some(id) = unknown_type(&f.ann).filter(|id| !crate::bare::is_bare(id)) {
                     if !left.iter().any(|(i, ..)| i == id) {
                         left.push((id.to_string(), f.name.clone(), f.span));
                     }
                 }
             }
         }
-        if left.is_empty() {
+        if left.is_empty() && bare.is_empty() {
             return Ok(());
         }
-        let (types, errors) = crate::check::infer::found_types(program, &values(program));
+        let (types, collections, errors) = crate::check::infer::found_types(program, &values(program));
         let anns: HashMap<&String, TypeAnnKind> =
             types.iter().filter(|(_, t)| **t != Type::None).filter_map(|(id, ty)| Some((id, to_ann(ty, Span::dummy())?.kind))).collect();
+        let chosen = collections.choose(&bare);
+        crate::bare::put(program, &chosen);
+        if anns.is_empty() && !chosen.is_empty() {
+            continue;
+        }
+        if anns.is_empty() && !bare.is_empty() {
+            return Err(collections.errors(&bare));
+        }
         if anns.is_empty() {
             // What is wrong elsewhere can be the reason.
             let inits: Vec<Span> = program

@@ -303,34 +303,36 @@ pub fn visit(item: &mut TopItem, f: &mut dyn FnMut(&mut Expr)) {
     }
 }
 
-/// Calls `f` with every type that the program writes, outer ones first.
-fn types(item: &mut TopItem, f: &mut dyn FnMut(&mut TypeAnn)) {
-    fn in_ann(ann: &mut TypeAnn, f: &mut dyn FnMut(&mut TypeAnn)) {
-        f(ann);
-        match &mut ann.kind {
-            TypeAnnKind::Generic(_, parts) | TypeAnnKind::Union(parts) | TypeAnnKind::ParamList(parts) => {
-                parts.iter_mut().for_each(|p| in_ann(p, f));
-            }
-            _ => {}
+/// Calls `f` with a type and the ones inside it.
+pub fn types_in(ann: &mut TypeAnn, f: &mut dyn FnMut(&mut TypeAnn)) {
+    f(ann);
+    match &mut ann.kind {
+        TypeAnnKind::Generic(_, parts) | TypeAnnKind::Union(parts) | TypeAnnKind::ParamList(parts) => {
+            parts.iter_mut().for_each(|p| types_in(p, f));
         }
+        _ => {}
     }
+}
+
+/// Calls `f` with every type that the program writes, outer ones first.
+pub fn types(item: &mut TopItem, f: &mut dyn FnMut(&mut TypeAnn)) {
     fn in_block(stmts: &mut [Stmt], f: &mut dyn FnMut(&mut TypeAnn)) {
         for s in stmts {
             if let StmtKind::Assign { ann: Some(ann), .. } = &mut s.kind {
-                in_ann(ann, f);
+                types_in(ann, f);
             }
             s.blocks_mut().into_iter().for_each(|b| in_block(b, f));
         }
     }
     let mut in_fn = |d: &mut FnDef| {
-        d.params.iter_mut().filter_map(|p| p.ann.as_mut()).chain(&mut d.ret_ann).for_each(|a| in_ann(a, f));
+        d.params.iter_mut().filter_map(|p| p.ann.as_mut()).chain(&mut d.ret_ann).for_each(|a| types_in(a, f));
         in_block(&mut d.body, f);
     };
     match item {
         TopItem::Func(d) => in_fn(d),
         TopItem::Class(c) => {
             c.methods.iter_mut().for_each(&mut in_fn);
-            c.fields.iter_mut().for_each(|d| in_ann(&mut d.ann, f));
+            c.fields.iter_mut().for_each(|d| types_in(&mut d.ann, f));
         }
         TopItem::Enum(e) => e.methods.iter_mut().for_each(in_fn),
         TopItem::Stmt(s) => in_block(std::slice::from_mut(s), f),

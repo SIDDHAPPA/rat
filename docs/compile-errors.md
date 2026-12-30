@@ -112,6 +112,28 @@ error: can't tell what type of items `xs` holds; write `xs: list[int] = []`
 
 If nothing shows what the list is for, write its type: `xs: list[int] = []`.
 
+### A `list` that holds different things in different calls
+
+```python
+def show(xs: list) -> None:
+    print(xs)
+
+
+show([1, 2])
+show(["a"])
+```
+
+```text
+error: this `list` holds different things in different calls: `int` and `str`
+  --> example.rat:1:14
+   |
+ 1 | def show(xs: list) -> None:
+   |              ^^^^
+   = help: write its type, and use another function for the other calls
+```
+
+`list` without an item type gets the one that the calls pass, so they have to agree. A function for any item type is written `def show[T](xs: list[T])`.
+
 ## None
 
 ### Something might be None

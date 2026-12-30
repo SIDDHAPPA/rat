@@ -75,6 +75,8 @@ pub struct Codegen<'a> {
     pub set_by_functions: HashSet<String>,
     /// What may change in shared objects while the references that are made now are in use.
     pub during: Writes,
+    /// What has to run before the next global variable is read, and its name.
+    pub before_read: Option<(String, String)>,
     /// Working out a constant doesn't change which line the program is at.
     pub in_constant: bool,
     /// Is this for `rat test`, where the file isn't the main program?
@@ -210,6 +212,7 @@ pub fn generate_with_mode(
         replaced_in_calls: crate::check::changes::replaced_in_calls(program, typed),
         set_by_functions: crate::check::changes::set_by_functions(program),
         during: Writes::default(),
+        before_read: None,
         in_constant: false,
         is_test: matches!(mode, CodegenMode::TestHarness(_)),
         boxed_classes: find_boxed_classes(typed),

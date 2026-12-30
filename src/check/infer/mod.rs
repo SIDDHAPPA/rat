@@ -16,6 +16,7 @@ mod stmts;
 mod system;
 mod uploads;
 
+use crate::bare::{is_bare, Found};
 use crate::fields::{common_type, Value};
 use crate::ast::*;
 use crate::check::builtins::*;
@@ -143,10 +144,12 @@ struct Checker<'a> {
     nested_errors: usize,
     /// The types of fields that aren't known yet, see `fields`.
     found_fields: HashMap<String, Type>,
+    /// What calls pass for the types that aren't known yet, see `bare`.
+    given_types: Vec<(String, Type)>,
 }
 
 /// What `values` tell about the types of the fields that get them, and the errors on the way.
-pub fn found_types(program: &Program, values: &[Value]) -> (HashMap<String, Type>, Vec<Diagnostic>) {
+pub fn found_types(program: &Program, values: &[Value]) -> (HashMap<String, Type>, Found, Vec<Diagnostic>) {
     let checker = check_all(program, &HashSet::new(), &NoneFirst::new());
     let mut types: HashMap<String, Vec<Type>> = HashMap::new();
     for v in values {
@@ -159,14 +162,26 @@ pub fn found_types(program: &Program, values: &[Value]) -> (HashMap<String, Type
         };
         types.entry(v.field.clone()).or_default().push(ty);
     }
+    let mut collections = Found::default();
+    for (id, ty) in &checker.given_types {
+        let ty = checker.store.deep_resolve(ty);
+        let known = collections.given.entry(id.clone()).or_default();
+        if !ty.has_unresolved_var() && !known.contains(&ty) {
+            known.push(ty);
+        }
+    }
     for (field, ty) in &checker.found_fields {
+        if is_bare(field) {
+            collections.used.insert(field.clone(), checker.store.deep_resolve(ty));
+            continue;
+        }
         types.entry(field.clone()).or_default().push(checker.store.deep_resolve(ty));
     }
     let known = types.into_iter().filter_map(|(field, ts)| {
         let is_none = ts.contains(&Type::None);
         Some((field, common_type(&ts).or(is_none.then_some(Type::None))?))
     });
-    (known.collect(), checker.diags)
+    (known.collect(), collections, checker.diags)
 }
 
 /// After `isinstance(x, B)`, `ys = [x]` could mean a list of `B` or of the declared type of `x`.
@@ -320,6 +335,7 @@ fn check_all<'a>(program: &'a Program, widened: &HashSet<NodeId>, none_first: &N
         failed_fns: HashSet::new(),
         nested_errors: 0,
         found_fields: HashMap::new(),
+        given_types: Vec::new(),
     };
 
     checker.collect_imports();

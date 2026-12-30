@@ -23,7 +23,7 @@ use std::collections::HashSet;
 const CHANGE: &str = ".change()";
 
 impl<'a> Codegen<'a> {
-    pub fn emit_place_name(&self, name: &str, ctx: &FnCtx) -> String {
+    pub fn emit_place_name(&mut self, name: &str, ctx: &FnCtx) -> String {
         let rname = escape_rust_ident(name);
         if name == "self" && ctx.has_self {
             return "(*self)".to_string();
@@ -32,6 +32,9 @@ impl<'a> Codegen<'a> {
             return field.clone();
         }
         if is_global(name) {
+            if let Some((before, _)) = self.before_read.take_if(|(_, n)| n == name) {
+                return format!("(*{{ {} {}.get() }})", before, rname);
+            }
             return format!("(*{}.get())", rname);
         }
         match ctx.param_modes.get(name) {
@@ -41,7 +44,7 @@ impl<'a> Codegen<'a> {
     }
 
     /// The variable `name`, to be changed in place.
-    pub fn emit_mut_place_name(&self, name: &str, ctx: &FnCtx) -> String {
+    pub fn emit_mut_place_name(&mut self, name: &str, ctx: &FnCtx) -> String {
         match is_global(name) {
             true => format!("(*{}{})", escape_rust_ident(name), CHANGE),
             false => self.emit_place_name(name, ctx),
@@ -169,10 +172,12 @@ impl<'a> Codegen<'a> {
                     .cloned()
                     .unwrap_or(Type::Unknown);
                 let is_text_key = self.text_key(value, index);
+                let before = self.before_read.take();
                 let idx = match is_text_key {
                     true => self.emit_ref(index, ctx),
                     false => self.emit_expr_val(index, ctx),
                 };
+                self.before_read = before;
                 if is_place_expr(value) && !self.is_repeatable(index) && !matches!(vt, Type::Tuple(_)) {
                     return self.emit_item_after(expr, value, index, idx, ctx);
                 }
@@ -210,8 +215,40 @@ impl<'a> Codegen<'a> {
                 self.during = outer;
                 place
             }
+            ExprKind::Call { callee, args } => match self.emit_global_slot(expr, callee, args, ctx) {
+                Some(place) => place,
+                None => self.emit_expr_val(expr, ctx),
+            },
             _ => self.emit_expr_val(expr, ctx),
         }
+    }
+
+    /// `d.slot(key)` for a `defaultdict` in a global variable, where the result is only read. The
+    /// variable is given back before that, so other parts of the statement can read it too.
+    fn emit_global_slot(&mut self, expr: &Expr, callee: &Expr, args: &[CallArg], ctx: &FnCtx) -> Option<String> {
+        let is_slot = matches!(
+            self.typed.call_info.get(&expr.id).map(|c| &c.kind),
+            Some(CallKind::ClassMethod { class_name, method })
+                if method == "slot" && class_name == "collections__defaultdict"
+        );
+        let root = self.typed.place_root(expr).filter(|r| is_slot && is_global(r))?.to_string();
+        let (ExprKind::Attr { value: object, .. }, [key]) = (&callee.kind, args) else { return None };
+        let outer = self.before_read.take();
+        let changed = HashSet::from([object.id]);
+        let (ready, call) = self.emit_ready_call(expr.id, callee, args, &changed, ctx);
+        let mut before = format!("{{ {}{}; }}", ready, call);
+        // Changing it copies the dict if anything else still reads that.
+        if matches!(self.node_type(object), Type::GenericClass(_, ts) if ts[0] == self.node_type(&key.value)) {
+            let key = self.emit_ref(&key.value, ctx);
+            before = format!("if !{}.data.contains_key({}) {}", self.emit_place(object, ctx), key, before);
+        }
+        let outer = outer.map(|(b, _)| b).unwrap_or_default();
+        self.before_read = Some((format!("{} {}", before, outer), root));
+        let place = self.emit_place(object, ctx);
+        Some(match self.before_read.take() {
+            Some((before, _)) => format!("{{ {} ({}).clone() }}", before, place),
+            None => place,
+        })
     }
 
     /// Is `index` a text that exists already, so that looking for it in the dict `value` needs
@@ -2172,6 +2209,23 @@ impl<'a> Codegen<'a> {
         changed: &HashSet<NodeId>,
         ctx: &FnCtx,
     ) -> String {
+        let (before, call) = self.emit_ready_call(call_id, callee, args, changed, ctx);
+        if before.is_empty() && !call.contains(CHANGE) {
+            return call;
+        }
+        let t = self.fresh_tmp();
+        format!("{{ {}let {} = {}; {} }}", before, t, call, t)
+    }
+
+    /// The call, and what has to run before it.
+    fn emit_ready_call(
+        &mut self,
+        call_id: NodeId,
+        callee: &Expr,
+        args: &[CallArg],
+        changed: &HashSet<NodeId>,
+        ctx: &FnCtx,
+    ) -> (String, String) {
         let mut ready = Vec::new();
         for a in args {
             if changed.contains(&a.value.id) || matches!(a.value.kind, ExprKind::Lambda { .. }) {
@@ -2204,11 +2258,7 @@ impl<'a> Codegen<'a> {
                 before.push_str(&format!("let mut {} = {}; ", tmp, value));
             }
         }
-        if before.is_empty() && !call.contains(CHANGE) {
-            return call;
-        }
-        let t = self.fresh_tmp();
-        format!("{{ {}let {} = {}; {} }}", before, t, call, t)
+        (before, call)
     }
 
     /// `await f(xs)` where `f` changes `xs`: lends `xs` to the task and takes it back when the

@@ -214,10 +214,17 @@ impl Type {
 
     /// This type with every type parameter replaced by one called `name`.
     pub fn with_params_as(&self, name: &str) -> Type {
-        let f = |t: &Type| t.with_params_as(name);
+        self.replaced(&|t| matches!(t, Type::Param(_)).then(|| Type::Param(name.to_string())))
+    }
+
+    /// This type with new ones in place of those inside for which `new` gives one.
+    pub fn replaced(&self, new: &dyn Fn(&Type) -> Option<Type>) -> Type {
+        let f = |t: &Type| t.replaced(new);
         let all = |ts: &[Type]| ts.iter().map(f).collect::<Vec<_>>();
+        if let Some(ty) = new(self) {
+            return ty;
+        }
         match self {
-            Type::Param(_) => Type::Param(name.to_string()),
             Type::List(t) => Type::List(Box::new(f(t))),
             Type::Set(t) => Type::Set(Box::new(f(t))),
             Type::Optional(t) => Type::Optional(Box::new(f(t))),

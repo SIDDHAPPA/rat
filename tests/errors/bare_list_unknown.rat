@@ -1,0 +1,5 @@
+def show(xs: list) -> None:
+    print(xs)
+def unused(m: dict) -> None:
+    print(m)
+show([])

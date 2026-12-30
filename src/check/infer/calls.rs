@@ -840,6 +840,14 @@ impl<'a> Checker<'a> {
         args: &[CallArg],
         span: Span,
     ) -> Vec<Option<usize>> {
+        let new_params;
+        let params = match self.found_fields.is_empty() {
+            true => params,
+            false => {
+                new_params = params.iter().map(|p| ParamInfo { ty: self.open_param(&p.ty), ..p.clone() }).collect::<Vec<_>>();
+                &new_params
+            }
+        };
         let mut map: Vec<Option<usize>> = vec![None; params.len()];
         let mut pos_idx = 0usize;
         let mut saw_kw = false;
@@ -929,6 +937,22 @@ impl<'a> Checker<'a> {
         }
 
         map
+    }
+
+    /// The type of a parameter for one call, which can tell what isn't known about it yet.
+    fn open_param(&mut self, ty: &Type) -> Type {
+        let mut ty = ty.clone();
+        let bare: Vec<(String, Type)> =
+            self.found_fields.iter().filter(|(id, _)| crate::bare::is_bare(id)).map(|(i, t)| (i.clone(), t.clone())).collect();
+        for (id, old) in bare {
+            let new = self.store.fresh_var();
+            let opened = ty.replaced(&|t| (*t == old).then(|| new.clone()));
+            if opened != ty {
+                ty = opened;
+                self.given_types.push((id, new));
+            }
+        }
+        ty
     }
 
     /// `is_std`: is it a function of a bundled module?

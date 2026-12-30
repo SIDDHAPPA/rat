@@ -24,6 +24,22 @@ HELLO!
 
 A function without `return` gives `None`. A function with a result has to return one on every path.
 
+A `list`, `set`, `dict` or `tuple` can be written without the types of its items if the calls show what they are:
+
+```python
+def positive(numbers: list) -> list:
+    return [n for n in numbers if n > 0]
+
+
+print(positive([-1, 2, 5]), positive([]))
+```
+
+```text
+[2, 5] []
+```
+
+All calls have to pass items of one type. If they don't, or if nothing calls the function, Rat asks you to write it, such as `list[int]`. For a function that takes several types, see [Generics](09-types.md#generics).
+
 ## Default values and names
 
 ```python

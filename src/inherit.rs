@@ -12,6 +12,7 @@ const BUILTIN_TYPE_NAMES: &[&str] = &[
 
 pub fn desugar_inheritance(program: &mut Program) -> Result<(), Vec<Diagnostic>> {
     crate::scope::resolve_names(program)?;
+    crate::bare::mark(program);
     crate::fields::add(program)?;
     crate::iterators::choose_types(program);
     crate::iterators::add_columns(program);

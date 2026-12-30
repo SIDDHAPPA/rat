@@ -8,16 +8,39 @@ Rat looks like Python, and most simple programs give the same output in both. It
 |---|---|---|
 | Types | checked while running | checked before running |
 | A variable | can change its type | keeps one type |
-| Parameters | types optional | types needed |
+| Parameters | types optional | types needed; `list` alone is enough if the calls show what it holds |
 | `int` | any size | 64 bits, `OverflowError` beyond |
 | `b = a` for a list | second name for one list | a copy; an error where it matters |
 | `set` | no fixed order | sorted |
 | `map`, `filter` | lazy | give a list |
+| An `int` where a `float` is expected | stays an `int`: `0` | becomes a `float`: `0.0` |
 | `2 ** -1` | `0.5` | `ValueError`; write `2.0 ** -1` |
 | Base classes | several | one |
 | Line ends in files on Windows | writes `\r\n` | writes `\n`, as on every system |
 | Runs as | interpreted | native program |
 | Python packages | yes | no |
+
+## Whole numbers become `float`
+
+In Python, `x: float` is only a note, and `x` can still hold an `int`. In Rat it is always a `float`. The value is the same, but it is printed with `.0`:
+
+```python
+def half(x: float) -> float:
+    if x == 0:
+        return x
+    return x / 2
+
+
+print(half(0), half(3))
+print([1, 2.5])
+```
+
+```text
+0.0 1.5
+[1.0, 2.5]
+```
+
+Python prints `0 1.5` and `[1, 2.5]`. The same happens to fields, results and items of lists that are `float`. If the output has to look the same in both, write `float(0)` or `0.0` in the Python program too, or choose the format: `f"{x:.1f}"`.
 
 ## Two names for one object
 

@@ -2474,7 +2474,7 @@ fn rat_unwrap_outcome<R>(outcome: Result<R, RatPayload>) -> R {
     outcome.unwrap_or_else(|p| std::panic::resume_unwind(p))
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct RatRange {
     cur: i64,
     stop: i64,

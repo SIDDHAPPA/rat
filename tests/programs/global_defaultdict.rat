@@ -1,0 +1,27 @@
+from collections import defaultdict
+g: defaultdict[int, list[int]] = defaultdict(list)
+n: defaultdict[str, defaultdict[str, int]] = defaultdict(lambda: defaultdict(int))
+names: defaultdict[str, list[str]] = defaultdict(list)
+def build(k: int) -> None:
+    for i in range(k):
+        g[i].append((i * 7) % k)
+        g[i].append((i * 3 + 1) % k)
+def walk(k: int) -> int:
+    t = 0
+    for i in range(k):
+        for v in g[i]:
+            t += v + len(g[v]) + g[i][0]
+    return t
+def nested() -> None:
+    n["a"]["b"] += 1
+    x = n["a"]["b"] + n["a"]["c"]
+    print(x, n["z"]["y"], len(n), sorted(n["a"].keys()), "q" in n)
+    k = "w"
+    print(len(names[k]), names[k] == [], len(names))
+    names[k].append("v")
+    for s in names[k]:
+        names[k + s].append(s)
+    print(sorted(names))
+build(2000)
+print(walk(2000))
+nested()

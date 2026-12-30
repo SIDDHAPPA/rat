@@ -1,0 +1,19 @@
+from collections import defaultdict
+
+
+class Shape:
+    def area(self, sizes: list) -> int:
+        return sum(sizes)
+
+    def both(self, sizes: list) -> int:
+        return self.area(sizes)
+
+
+class Square(Shape):
+    def area(self, sizes: list) -> int:
+        return sizes[0] * sizes[0]
+
+
+
+
+print(Shape().both([1, 2]), Square().both([3]), Square().area([4]))
