@@ -83,7 +83,7 @@ Import a module before you use it: `import math`, or `from math import sqrt`.
 | [`requests`](library/requests.md) | get data from the internet, as with the Python package |
 | [`web`](library/web.md) | a small web server, only in Rat |
 
-`abc`, `enum` and `typing` can be imported too. `Callable`, `Iterator`, `Optional`, `Union`, `Protocol` and `Enum` work without an import.
+`abc`, `collections.abc`, `enum` and `typing` can be imported too. `Callable`, `Iterator`, `Optional`, `Union`, `Protocol` and `Enum` work without an import.
 
 ## Not included
 

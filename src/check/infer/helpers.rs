@@ -30,6 +30,9 @@ pub(super) fn is_condition_type(ty: &Type) -> bool {
 pub(super) fn collect_stmt_assigned_vars(stmt: &Stmt, out: &mut HashSet<String>) {
     match &stmt.kind {
         StmtKind::Assign { target, .. } => collect_target_names(target, out),
+        StmtKind::Declare(name, ..) => {
+            out.insert(name.clone());
+        }
         StmtKind::If {
             branches,
             else_body,

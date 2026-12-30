@@ -121,15 +121,15 @@ Each item of one with each of the other, like loops inside each other. It takes 
 
 ### `combinations(items, r: int) -> Iterator[tuple]`
 
-All ways to choose `r` items, if the order doesn't matter. `r` must be written as `2` or `3`.
+All ways to choose `r` items, if the order doesn't matter.
 
 ### `combinations_with_replacement(items, r: int) -> Iterator[tuple]`
 
 The same, but an item can be chosen again.
 
-### `permutations(items, r: int) -> Iterator[tuple]`
+### `permutations(items, r: int | None = None) -> Iterator[tuple]`
 
-All ways to choose `r` items, if the order does matter. `r` must be written as `2` or `3`.
+All ways to choose `r` items, if the order does matter. Without `r`, it puts all items in every possible order.
 
 ```python
 import itertools
@@ -144,3 +144,25 @@ print(len(list(itertools.product([1, 2, 3], repeat=2))), list(itertools.combinat
 [(1, 2), (1, 3), (2, 1), (2, 3), (3, 1), (3, 2)]
 9 [(1, 1), (1, 2), (2, 2)]
 ```
+
+A tuple in Rat has a fixed length. So these three give real tuples only if `r` is written as `2` or `3`. For any other length, or a length in a variable, they give a `Selection`. It prints like a tuple, and works with `len`, `in`, `[i]`, `==`, loops, `join`, `sum`, `sorted` and `a, b, c = selection`:
+
+```python
+from itertools import combinations, permutations
+
+print(["".join(p) for p in permutations("abc")])
+for size in range(3):
+    print(size, list(combinations([1, 2], size)))
+best = max(permutations([3, 1, 2]), key=lambda p: p[0] * p[1] - p[2])
+print(best, len(best), sum(best))
+```
+
+```text
+['abc', 'acb', 'bac', 'bca', 'cab', 'cba']
+0 [()]
+1 [(1,), (2,)]
+2 [(1, 2)]
+(3, 2, 1) 3 6
+```
+
+Use `list(p)` to get a list, for slices such as `list(p)[1:]`, for `+`, and for functions that take a `list`. A `Selection` can't be a key of a `dict` or be in a `set`. For texts, `"".join(p)` can.

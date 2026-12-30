@@ -500,7 +500,7 @@ fn visit_stmt(
         }
         StmtKind::Expr(e) => visit_expr(e, sigs, typed, rebound, mutated),
         StmtKind::Return(Some(e)) => visit_expr(e, sigs, typed, rebound, mutated),
-        StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue | StmtKind::Pass | StmtKind::Global(_) | StmtKind::Nonlocal(_) => {}
+        StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue | StmtKind::Pass | StmtKind::Global(_) | StmtKind::Nonlocal(_) | StmtKind::Declare(..) => {}
         StmtKind::If {
             branches,
             else_body,

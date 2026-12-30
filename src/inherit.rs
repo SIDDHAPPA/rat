@@ -799,7 +799,7 @@ pub fn clone_stmt_fresh(s: &Stmt, next_id: &mut u32) -> Stmt {
         }
         StmtKind::Break => StmtKind::Break,
         StmtKind::Continue => StmtKind::Continue,
-        StmtKind::Pass | StmtKind::Global(_) | StmtKind::Nonlocal(_) => s.kind.clone(),
+        StmtKind::Pass | StmtKind::Global(_) | StmtKind::Nonlocal(_) | StmtKind::Declare(..) => s.kind.clone(),
         StmtKind::With {
             ctx_expr,
             var,

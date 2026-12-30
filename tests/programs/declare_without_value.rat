@@ -1,0 +1,70 @@
+from collections.abc import Callable, Iterator, Sequence, Iterable, Generator, Mapping
+import collections.abc
+prime: int
+for prime in range(3):
+    pass
+print(prime)
+total: float
+total = 1.5
+print(total)
+names: list[str]
+names = []
+names.append("a")
+print(names)
+maybe: int | None
+maybe = None
+print(maybe)
+class P:
+    x: int
+    def __init__(self) -> None:
+        y: int
+        y = 4
+        self.x = y
+def f(n: int) -> str:
+    out: str
+    if n > 1:
+        out = "big"
+    else:
+        out = "small"
+    return out
+def g(n: int) -> float:
+    idx: int
+    best: float
+    best = 0
+    for idx in range(n):
+        half: float
+        half = idx / 2
+        best = max(best, half)
+    return best
+print(f(1), f(3), g(4), P().x)
+def apply(fn: Callable[[int], int], xs: Sequence[int]) -> Iterator[int]:
+    for x in xs:
+        yield fn(x)
+def k(xs: Iterable[int], m: Mapping[str, int]) -> collections.abc.Generator[int, None, None]:
+    for x in xs:
+        yield x + m["a"]
+print(list(apply(lambda x: x * 2, [1, 2])), list(k([1], {"a": 5})))
+count: int = 0
+def bump() -> None:
+    global count
+    count += 1
+bump()
+print(count)
+later: int
+def setit() -> None:
+    global later
+    later = 9
+setit()
+print(later)
+def outer() -> None:
+    n: int
+    def inner() -> None:
+        nonlocal n
+        n = 4
+    inner()
+    print(n)
+outer()
+def foo() -> int:
+    return 1
+foo: int
+print(foo())

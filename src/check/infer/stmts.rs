@@ -672,6 +672,10 @@ impl<'a> Checker<'a> {
                 }
                 self.cur_narrowed.extend(copied);
             }
+            StmtKind::Declare(name, ann, span) => {
+                let ty = self.resolve_type_ann(ann);
+                self.bind_var(name, ty, *span, false);
+            }
             StmtKind::AugAssign { target, op, value } => {
                 self.check_frozen(target);
                 if self.check_subscript_change(stmt, target, *op, value) {

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `x: int` without a value gives a variable its type before it gets a value. Reading it too early is an error.
+- `collections.abc` can be imported, for types such as `Callable`, `Iterator` and `Sequence`. Types can also be written with their module: `typing.Sequence[int]`.
+- `itertools.permutations(items)` works without a length, and the length for `permutations`, `combinations` and `combinations_with_replacement` can be any number, also one from a variable.
+- `", ".join(d)` and `a, b = d` work for a `deque` and other objects with an `__iter__`.
 - `list`, `set`, `dict`, `tuple`, `deque`, `Counter` and `defaultdict` can be written without item types where the program shows what they hold, such as in `def positive(numbers: list) -> list:`.
 - `a, b = (1, 2) if c else (3, 4)` works for new variables. Before, Rat stopped with an internal error.
 - The same for reading a `defaultdict` in a global variable from a function, and for using a `range` in a variable more than once.

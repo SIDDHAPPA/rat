@@ -318,7 +318,7 @@ pub fn types_in(ann: &mut TypeAnn, f: &mut dyn FnMut(&mut TypeAnn)) {
 pub fn types(item: &mut TopItem, f: &mut dyn FnMut(&mut TypeAnn)) {
     fn in_block(stmts: &mut [Stmt], f: &mut dyn FnMut(&mut TypeAnn)) {
         for s in stmts {
-            if let StmtKind::Assign { ann: Some(ann), .. } = &mut s.kind {
+            if let StmtKind::Assign { ann: Some(ann), .. } | StmtKind::Declare(_, ann, _) = &mut s.kind {
                 types_in(ann, f);
             }
             s.blocks_mut().into_iter().for_each(|b| in_block(b, f));

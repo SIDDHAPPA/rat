@@ -426,7 +426,7 @@ impl<'a> Walk<'a> {
                 self.at_continue |= self.now;
                 self.now = 0;
             }
-            StmtKind::Pass | StmtKind::Global(_) | StmtKind::Nonlocal(_) => {}
+            StmtKind::Pass | StmtKind::Global(_) | StmtKind::Nonlocal(_) | StmtKind::Declare(..) => {}
         }
     }
 

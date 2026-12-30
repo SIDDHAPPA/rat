@@ -297,7 +297,7 @@ impl<'a> Codegen<'a> {
             }
         }
         match &stmt.kind {
-            StmtKind::Pass | StmtKind::Global(_) | StmtKind::Nonlocal(_) => {}
+            StmtKind::Pass | StmtKind::Global(_) | StmtKind::Nonlocal(_) | StmtKind::Declare(..) => {}
             StmtKind::Break => self.emit_break(),
             StmtKind::Continue => self.emit_continue(),
             StmtKind::Expr(e) => {

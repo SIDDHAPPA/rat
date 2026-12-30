@@ -258,6 +258,7 @@ impl<'a> Checker<'a> {
                 return Type::Tuple(parts.map(|((t, v), ty)| self.unpack_value(t, v, ty.clone())).collect());
             }
         }
+        let is_object = self.has_items(&ty);
         if let Some(values) = self.values_of_row(value, &ty) {
             let span = value.span;
             let count = self.new_expr(ExprKind::Int(count as i64), span);
@@ -269,7 +270,7 @@ impl<'a> Checker<'a> {
         let ty = self.as_iterable(value, ty);
         let found = self.store.deep_resolve(&ty);
         let is_list = matches!(found, Type::List(_));
-        if !is_list && !can_unpack(&found) {
+        if !is_list && !is_object && !can_unpack(&found) {
             return ty;
         }
         let copy = self.copy_expr(value);
@@ -279,6 +280,11 @@ impl<'a> Checker<'a> {
         let ty = self.check_expr(&call, None, false);
         self.typed.operator_calls.insert(value.id, call);
         ty
+    }
+
+    /// Is it an object with an `__iter__`?
+    fn has_items(&self, ty: &Type) -> bool {
+        self.has_special(&self.store.deep_resolve(ty), "__iter__")
     }
 
     /// Does `for` give one of its variables, which has a type like `int | str` or `int | None`
@@ -300,7 +306,7 @@ impl<'a> Checker<'a> {
         let StmtKind::For { target, iter, body } = &stmt.kind else { return None };
         let item = self.store.deep_resolve(items).iter_item_type()?;
         let item = self.store.deep_resolve(&item);
-        let has_items = matches!(item, Type::List(_)) || can_unpack(&item) || self.is_row(&item);
+        let has_items = matches!(item, Type::List(_)) || can_unpack(&item) || self.is_row(&item) || self.has_items(&item);
         if !(has_items && matches!(target, ForTarget::Tuple(_))) && !self.widens(target, &item) {
             return None;
         }
@@ -329,7 +335,7 @@ impl<'a> Checker<'a> {
         let Some(item) = found.iter_item_type().map(|t| self.store.deep_resolve(&t)) else { return ty };
         let is_list = matches!(item, Type::List(_));
         let is_row = self.is_row(&item);
-        if !is_list && !can_unpack(&item) && !is_row {
+        if !is_list && !can_unpack(&item) && !is_row && !self.has_items(&item) {
             return ty;
         }
         let copy = self.copy_expr(iter);

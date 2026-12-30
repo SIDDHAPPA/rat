@@ -741,7 +741,7 @@ fn find_in_stmt(stmt: &Stmt, offset: usize) -> Option<&Expr> {
         StmtKind::Return(None)
         | StmtKind::Break
         | StmtKind::Continue
-        | StmtKind::Pass | StmtKind::Global(_) | StmtKind::Nonlocal(_) => None,
+        | StmtKind::Pass | StmtKind::Global(_) | StmtKind::Nonlocal(_) | StmtKind::Declare(..) => None,
     }
 }
 
@@ -961,6 +961,7 @@ fn hover_markdown(md: &str) -> Json {
 fn find_first_assign_span(stmts: &[Stmt], name: &str) -> Option<Span> {
     for s in stmts {
         match &s.kind {
+            StmtKind::Declare(n, _, span) if n == name => return Some(*span),
             StmtKind::Assign { target, .. } => {
                 if let ExprKind::Name(n) = &target.kind {
                     if n == name {

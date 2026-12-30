@@ -267,6 +267,7 @@ impl<'a> Checker<'a> {
             Type::Str => {
                 if ok && method == "join" {
                     let at = self.check_expr(&args[0].value, None, false);
+                    let at = self.as_iterable(&args[0].value, at);
                     let span = args[0].value.span;
                     let item = match self.store.deep_resolve(&at) {
                         Type::Tuple(ts) => self.tuple_as_items(&ts, span),

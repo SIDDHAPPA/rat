@@ -1244,7 +1244,7 @@ impl Finder<'_> {
                 self.exprs(arms.iter().filter_map(|a| a.guard.as_ref()));
                 self.branches(arms.iter().map(|a| a.body.as_slice()), true);
             }
-            StmtKind::Break | StmtKind::Continue | StmtKind::Pass | StmtKind::Global(_) | StmtKind::Nonlocal(_) => {}
+            StmtKind::Break | StmtKind::Continue | StmtKind::Pass | StmtKind::Global(_) | StmtKind::Nonlocal(_) | StmtKind::Declare(..) => {}
         }
     }
 

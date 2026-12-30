@@ -70,7 +70,7 @@ fn find_in_fn(f: &FnDef, classes: &Classes, keys: &mut HashSet<String>) {
 
 fn find_in_block(stmts: &[Stmt], classes: &Classes, keys: &mut HashSet<String>) {
     for s in stmts {
-        if let StmtKind::Assign { ann: Some(a), .. } = &s.kind {
+        if let StmtKind::Assign { ann: Some(a), .. } | StmtKind::Declare(_, a, _) = &s.kind {
             find(a, classes, keys);
         }
         s.blocks().into_iter().for_each(|b| find_in_block(b, classes, keys));

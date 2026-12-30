@@ -2715,6 +2715,12 @@ impl Parser {
                 if matches!(self.peek_kind(), TokenKind::Colon) {
                     self.advance();
                     let ann = self.parse_type_ann()?;
+                    if let (ExprKind::Name(name), false) = (&target.kind, matches!(self.peek_kind(), TokenKind::Eq)) {
+                        self.expect_stmt_end()?;
+                        let span = target.span.merge(ann.span);
+                        let kind = StmtKind::Declare(name.clone(), ann, target.span);
+                        return Ok(Stmt { id: self.fresh_id(), kind, span });
+                    }
                     self.expect(&TokenKind::Eq, "`=` after type annotation")?;
                     let value = self.parse_expr_or_tuple()?;
                     let span = target.span.merge(value.span);

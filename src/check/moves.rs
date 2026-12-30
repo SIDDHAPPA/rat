@@ -351,7 +351,7 @@ fn liveness_stmt(
     stmt_live_after: &mut HashMap<NodeId, HashSet<String>>,
 ) -> HashSet<String> {
     match &stmt.kind {
-        StmtKind::Pass | StmtKind::Global(_) | StmtKind::Nonlocal(_) => live_after.clone(),
+        StmtKind::Pass | StmtKind::Global(_) | StmtKind::Nonlocal(_) | StmtKind::Declare(..) => live_after.clone(),
         StmtKind::Break => break_live.clone(),
         StmtKind::Continue => continue_live.clone(),
         StmtKind::Return(opt) => {
@@ -614,7 +614,7 @@ fn mark_block(
             StmtKind::Try { .. }
             | StmtKind::With { .. }
             | StmtKind::Delete(_)
-            | StmtKind::Pass | StmtKind::Global(_) | StmtKind::Nonlocal(_)
+            | StmtKind::Pass | StmtKind::Global(_) | StmtKind::Nonlocal(_) | StmtKind::Declare(..)
             | StmtKind::Break
             | StmtKind::Continue
             | StmtKind::Return(None)

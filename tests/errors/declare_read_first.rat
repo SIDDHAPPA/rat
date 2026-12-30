@@ -1,0 +1,6 @@
+def f() -> int:
+    total: int
+    return total
+
+
+print(f())

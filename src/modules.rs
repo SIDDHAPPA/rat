@@ -62,6 +62,9 @@ pub fn load_project_as(
                     alias,
                     span,
                 } => {
+                    if module == TYPING {
+                        main_aliases.insert(alias.clone().unwrap_or_else(|| module.clone()), module.clone());
+                    }
                     if matches!(module.as_str(), "math" | "typing" | "os" | "sys") {
                         kept_main_items.push(TopItem::Import(imp));
                     } else {
@@ -290,6 +293,9 @@ fn module_to_path(base_dir: &Path, module: &str) -> PathBuf {
 pub fn show_module_names(text: &str) -> String {
     let mut out = text.to_string();
     let hidden = [(MORE_MATH, "math"), (MORE_OS, "os"), (MORE_SYS, "sys"), (OS_PATH, "os.path")];
+    for name in ["permutations", "combinations", "combinations_with_replacement"] {
+        out = out.replace(&format!("`itertools__{}_any`", name), &format!("`itertools.{}`", name));
+    }
     for (module, shown) in hidden.into_iter().chain(BUNDLED.into_iter().map(|m| (m, m))) {
         for joint in ["__", "."] {
             let name = format!("`{}{}", module, joint);
@@ -375,11 +381,27 @@ fn is_builtin_math(name: &str) -> bool {
     MATH_FUNCTIONS.contains(&name) || MATH_CONSTANTS.contains(&name)
 }
 
+const TYPING: &str = "typing";
+/// Python has the types of `typing` in this module too.
+const COLLECTIONS_ABC: &str = "collections.abc";
+
+fn is_abc(item: &TopItem) -> bool {
+    let TopItem::Import(ImportStmt::Import { module, .. } | ImportStmt::FromImport { module, .. }) = item else { return false };
+    module == COLLECTIONS_ABC
+}
+
 /// Adds imports of `MORE_MATH`, `MORE_OS` and `OS_PATH` to each import of `math` and `os`.
 fn split_std_imports(items: Vec<TopItem>) -> Vec<TopItem> {
     let mut out = Vec::new();
     for item in items {
         match item {
+            TopItem::Import(ImportStmt::Import { alias, span, .. }) if is_abc(&item) => {
+                let alias = alias.clone().or(Some(COLLECTIONS_ABC.to_string()));
+                out.push(TopItem::Import(ImportStmt::Import { module: TYPING.to_string(), alias, span }));
+            }
+            TopItem::Import(ImportStmt::FromImport { names, span, .. }) if is_abc(&item) => {
+                out.push(TopItem::Import(ImportStmt::FromImport { module: TYPING.to_string(), names, span }));
+            }
             TopItem::Import(ImportStmt::Import { module, alias, span }) if module == "math" => {
                 let local = Some(alias.clone().unwrap_or_else(|| module.clone()));
                 let more = ImportStmt::Import { module: MORE_MATH.to_string(), alias: local, span };
@@ -468,7 +490,7 @@ fn pick_variant(name: &str, args: &mut Vec<CallArg>, fresh: &mut dyn FnMut() -> 
             args.pop();
             Some(format!("{}{}", name, n))
         }
-        _ => None,
+        _ => Some(format!("{}_any", name)),
     };
     let is_plain = args.iter().all(|a| a.name.is_none());
     match name {
@@ -717,6 +739,9 @@ fn load_module(
                     alias,
                     span,
                 } => {
+                    if sub == TYPING {
+                        mod_aliases.insert(alias.clone().unwrap_or_else(|| sub.clone()), sub.clone());
+                    }
                     if matches!(sub.as_str(), "math" | "typing" | "os" | "sys") {
                         own_items.push(TopItem::Import(imp));
                     } else {
@@ -850,6 +875,11 @@ fn load_module(
                     }
                 }
             }
+            TopItem::Stmt(Stmt { kind: StmtKind::Declare(n, ..), .. }) => {
+                if let Some(mangled) = own_names.get(n) {
+                    *n = mangled.clone();
+                }
+            }
             _ => {}
         }
     }
@@ -867,7 +897,11 @@ fn rewrite_type_name(
     aliases: &HashMap<String, String>,
 ) -> String {
     if let Some((prefix, rest)) = split_module(name, aliases) {
-        return format!("{}__{}", prefix, rest.replace('.', "__"));
+        return match prefix == TYPING {
+            // These names are built in.
+            true => rest.to_string(),
+            false => format!("{}__{}", prefix, rest.replace('.', "__")),
+        };
     }
     if let Some(m) = from.get(name) {
         return if m == "collections__OrderedDict" { "dict".to_string() } else { m.clone() };
@@ -1038,6 +1072,9 @@ pub fn rewrite_fn(
 fn collect_assigned_names_stmt(s: &Stmt, out: &mut HashSet<String>) {
     match &s.kind {
         StmtKind::Assign { target, .. } => collect_target_names(target, out),
+        StmtKind::Declare(name, ..) => {
+            out.insert(name.clone());
+        }
         StmtKind::If {
             branches,
             else_body,
@@ -1152,6 +1189,7 @@ fn rewrite_stmt(
                 rewrite_expr(target, shadowed, own, from, aliases);
             }
         }
+        StmtKind::Declare(_, ann, _) => rewrite_type_ann(ann, own, from, aliases),
         StmtKind::AugAssign { target, value, .. } => {
             rewrite_expr(target, shadowed, own, from, aliases);
             rewrite_expr(value, shadowed, own, from, aliases);

@@ -1,0 +1,49 @@
+import itertools
+from itertools import permutations, combinations, combinations_with_replacement
+from collections import deque
+for p in permutations([1, 2, 3]):
+    print(p, p[0], p[-1], len(p), 2 in p, list(p), sum(p), max(p))
+print(list(permutations("ab")), list(permutations([7])), list(permutations([1][:0])))
+print(["".join(p) for p in permutations("abc")])
+print(list(map("".join, permutations("abc"))))
+print(sorted("".join(p) for p in permutations("0123456789"[:4]))[5])
+for r in range(5):
+    print(r, list(permutations([1, 2, 3], r)))
+    print(r, list(combinations([1, 2, 3, 4], r)))
+    print(r, list(combinations_with_replacement(["x", "y"], r)))
+print(list(itertools.combinations(range(6), 4)))
+print(list(permutations([1, 2, 3], 2))[0], list(permutations([1, 2, 3], 1)), len(list(permutations(range(6), 6))))
+for a, b, c in permutations([1, 2, 3]):
+    print(a * 100 + b * 10 + c)
+x, y = next(permutations(["p", "q"]))
+print(x, y)
+print([a + b for a, b in permutations([1, 2])])
+for i, q in enumerate(permutations([1.5, 2.5])):
+    print(i, q, f"{q}", str(q))
+    for j, v in enumerate(q):
+        print(j, v)
+    print([u + w for u, w in zip(q, q)], [0.5, *q, 1.0], sorted(q, reverse=True))
+best = min(permutations([3, 1, 2]), key=lambda p: p[0] * 100 + p[1] * 10 + p[2])
+print(best, best == list(permutations([1, 2, 3]))[0], best.index(2), best.count(1))
+seen = []
+for p in permutations([1, 1]):
+    if p not in seen:
+        seen.append(p)
+print(seen)
+k = 3
+print(sum(1 for _ in combinations([1, 2, 3, 4], k)))
+d = deque(["a", "b"])
+print("-".join(d))
+s, t = d
+print(s, t)
+def g(xs: list[int]) -> int:
+    count = 0
+    for p in permutations(xs):
+        if all(p[i] < p[i + 1] for i in range(len(p) - 1)):
+            count += 1
+    return count
+print(g([3, 1, 2]))
+print(next(permutations(range(30))))
+if best:
+    print("yes")
+print([n for p in permutations([1, 2]) for n in p], any(x > 2 for x in best), set(best))

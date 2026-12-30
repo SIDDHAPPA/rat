@@ -1,0 +1,9 @@
+from itertools import permutations
+
+
+def total(xs: list[int]) -> int:
+    return sum(xs)
+
+
+for p in permutations([1, 2]):
+    print(total(p))

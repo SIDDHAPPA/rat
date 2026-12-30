@@ -803,8 +803,6 @@ impl<'a> Checker<'a> {
             d = d.with_help("write `import sys` and `sys.exit(...)`");
         } else if name.starts_with("itertools__") && name.ends_with("product") {
             d = d.with_help("it takes two or three lists, or one list and `repeat=2`");
-        } else if name.starts_with("itertools__") && (name.contains("comb") || name.contains("perm")) {
-            d = d.with_help("the number of items must be `2` or `3`, as it decides the type");
         } else if name == "bytearray" || name == "memoryview" {
             d = d.with_help("use `bytes`, where `data += more` is fast, or a `list[int]` to change single bytes");
         } else if let Some(help) = name.strip_prefix("requests__").and_then(requests_help) {

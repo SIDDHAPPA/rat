@@ -276,7 +276,7 @@ impl Renamer {
                 msg.iter_mut().for_each(|m| self.expr(m));
             }
             StmtKind::Delete(targets) => targets.iter_mut().for_each(|t| self.expr(t)),
-            StmtKind::Break | StmtKind::Continue | StmtKind::Pass | StmtKind::Global(_) | StmtKind::Nonlocal(_) => {}
+            StmtKind::Break | StmtKind::Continue | StmtKind::Pass | StmtKind::Global(_) | StmtKind::Nonlocal(_) | StmtKind::Declare(..) => {}
         }
     }
 

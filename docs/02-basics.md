@@ -59,6 +59,27 @@ error: `text` might not be set here (it's only assigned inside an `if`)
    = help: give `text` a value before that
 ```
 
+To write the type before there is a value, leave the value out:
+
+```python
+def sign(n: int) -> str:
+    text: str
+    if n < 0:
+        text = "negative"
+    else:
+        text = "not negative"
+    return text
+
+
+print(sign(1))
+```
+
+```text
+not negative
+```
+
+This only sets the type. Reading `text` before it has a value is still an error.
+
 ## Basic types
 
 | Type | Values | Notes |

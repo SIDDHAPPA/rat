@@ -207,6 +207,7 @@ pub fn check_modules(program: &Program) -> Result<(), Vec<Diagnostic>> {
                 let reason = found.not_constant.get(n).map_or("", |r| r.as_str());
                 format!("`{}` isn't a constant: {}", unmangle_display(n), reason)
             }
+            None if matches!(s.kind, StmtKind::Declare(..)) => "write the type and the value on one line: `x: int = 1`".to_string(),
             None => "put this code in a function".to_string(),
         };
         let message = "modules can only contain `def`, `class`, `import` and constants";
@@ -243,6 +244,7 @@ pub fn pattern_names(pattern: &Pattern, add: &mut dyn FnMut(&str)) {
 /// Every name that running `s` can give a value.
 pub fn assigned_names(s: &Stmt, add: &mut dyn FnMut(&str)) {
     match &s.kind {
+        StmtKind::Declare(name, ..) => add(name),
         StmtKind::Assign { target, .. } | StmtKind::AugAssign { target, .. } => {
             target_names(target, add);
         }

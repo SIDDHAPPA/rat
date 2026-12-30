@@ -538,7 +538,7 @@ impl LostChanges<'_, '_> {
             StmtKind::Return(None)
             | StmtKind::Break
             | StmtKind::Continue
-            | StmtKind::Pass | StmtKind::Global(_) | StmtKind::Nonlocal(_) => {}
+            | StmtKind::Pass | StmtKind::Global(_) | StmtKind::Nonlocal(_) | StmtKind::Declare(..) => {}
         }
     }
 }

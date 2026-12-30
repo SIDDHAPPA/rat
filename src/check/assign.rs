@@ -7,6 +7,9 @@ use std::collections::{HashMap, HashSet};
 type Maybe = HashMap<String, &'static str>;
 type Names = HashSet<String>;
 
+/// The place of a variable that has only a type so far: `x: int`.
+const DECLARED: &str = "";
+
 #[derive(Clone)]
 struct Flow {
     assigned: Names,
@@ -70,7 +73,10 @@ fn note_maybe(stmts: &[Stmt], after: &Names, place: &'static str, maybe: &mut Ma
 fn note_names(names: Names, after: &Names, place: &'static str, maybe: &mut Maybe) {
     for n in names {
         if !after.contains(&n) {
-            maybe.entry(n).or_insert(place);
+            let known = maybe.entry(n).or_insert(place);
+            if *known == DECLARED {
+                *known = place;
+            }
         }
     }
 }
@@ -282,6 +288,12 @@ fn check_stmt(
             flow
         }
         StmtKind::Pass | StmtKind::Global(_) | StmtKind::Nonlocal(_) => flow,
+        StmtKind::Declare(name, ..) => {
+            if !flow.assigned.contains(name) {
+                maybe.entry(name.clone()).or_insert(DECLARED);
+            }
+            flow
+        }
         StmtKind::If { branches, else_body } => {
             // Special case: `if __name__ == "__main__":` is always true.
             if branches.len() == 1 && else_body.is_none() && is_name_main_guard(&branches[0].0) {
@@ -559,11 +571,12 @@ fn check_name(
         return;
     }
     if let Some(place) = maybe.get(name) {
+        let message = match *place {
+            DECLARED => format!("`{}` has a type, but no value yet", name),
+            _ => format!("`{}` might not be set here (it's only assigned inside {})", name, place),
+        };
         diags.push(
-            Diagnostic::new(
-                format!("`{}` might not be set here (it's only assigned inside {})", name, place),
-                span,
-            )
+            Diagnostic::new(message, span)
             .with_help(format!("give `{}` a value before that", name)),
         );
     }

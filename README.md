@@ -351,7 +351,7 @@ Uncaught exceptions print `RatError: Kind: message` followed by `  --> file:line
 - **`statistics.mean`** always gives a `float`.
 - **`re`:** has groups, named groups, look-ahead and flags; patterns are checked when the program runs. `re.search` and `re.match` can give `None`, so check that before using `.group()`. A program that spends most of its time in many small matches can be slower than Python, whose regex engine is written in C.
 - **`datetime`:** has `date`, `datetime` and `timedelta`, without time zones.
-- **`itertools.combinations` and `permutations`:** the number of items must be written as `2` or `3`, as it decides the type. `product` takes two or three lists, or one with `repeat=2`.
+- **`itertools.combinations` and `permutations`:** they give tuples if the number of items is written as `2` or `3`. Any other number gives objects that look like tuples, but can't be sliced, added or used as a key. `product` takes two or three lists, or one with `repeat=2`.
 - **`pathlib`:** `path.parts` is a list, not a tuple.
 - **`argparse`:** the names of the arguments have to be written out, not made in a loop. There are no own `Action` classes and no `FileType`.
 - **`subprocess`:** `text=` has to be `True` or `False`, not a variable, and only a captured output can be read.

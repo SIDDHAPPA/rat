@@ -250,6 +250,8 @@ pub enum StmtKind {
         ann: Option<TypeAnn>,
         value: Expr,
     },
+    /// `x: int` without a value. It only gives `x` its type.
+    Declare(String, TypeAnn, Span),
     AugAssign {
         target: Expr,
         op: AugOp,
@@ -570,7 +572,7 @@ impl Stmt {
             StmtKind::With { ctx_expr, .. } => vec![ctx_expr],
             StmtKind::Assert { cond, msg } => std::iter::once(cond).chain(msg).collect(),
             StmtKind::Delete(targets) => targets.iter().collect(),
-            StmtKind::Try { .. } | StmtKind::Break | StmtKind::Continue | StmtKind::Pass | StmtKind::Global(_) | StmtKind::Nonlocal(_) => Vec::new(),
+            StmtKind::Try { .. } | StmtKind::Break | StmtKind::Continue | StmtKind::Pass | StmtKind::Global(_) | StmtKind::Nonlocal(_) | StmtKind::Declare(..) => Vec::new(),
         }
     }
     /// The expressions directly in this statement, not in its blocks.
@@ -591,7 +593,7 @@ impl Stmt {
             StmtKind::With { ctx_expr, .. } => vec![ctx_expr],
             StmtKind::Assert { cond, msg } => std::iter::once(cond).chain(msg).collect(),
             StmtKind::Delete(targets) => targets.iter_mut().collect(),
-            StmtKind::Try { .. } | StmtKind::Break | StmtKind::Continue | StmtKind::Pass | StmtKind::Global(_) | StmtKind::Nonlocal(_) => Vec::new(),
+            StmtKind::Try { .. } | StmtKind::Break | StmtKind::Continue | StmtKind::Pass | StmtKind::Global(_) | StmtKind::Nonlocal(_) | StmtKind::Declare(..) => Vec::new(),
         }
     }
 }
@@ -756,6 +758,7 @@ pub fn rename_vars(stmts: &mut [Stmt], names: &HashMap<String, String>) {
                 }
             }
             StmtKind::Match { arms, .. } => arms.iter_mut().for_each(|a| rename_pattern(&mut a.pattern, names)),
+            StmtKind::Declare(n, ..) => rename(n, names),
             StmtKind::Global(vars) | StmtKind::Nonlocal(vars) => vars.iter_mut().for_each(|(n, _)| rename(n, names)),
             _ => {}
         }
@@ -877,7 +880,7 @@ pub fn walk_stmts<'a>(stmts: &'a [Stmt], f: &mut dyn FnMut(&'a Expr)) {
                     t.walk(f);
                 }
             }
-            StmtKind::Break | StmtKind::Continue | StmtKind::Pass | StmtKind::Global(_) | StmtKind::Nonlocal(_) => {}
+            StmtKind::Break | StmtKind::Continue | StmtKind::Pass | StmtKind::Global(_) | StmtKind::Nonlocal(_) | StmtKind::Declare(..) => {}
         }
     }
 }
