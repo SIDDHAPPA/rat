@@ -9,7 +9,17 @@ if sys.path and sys.path[0] == "":
 link = socket.create_connection(("127.0.0.1", int(port)))
 link.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
 link.sendall(token.encode())
-read = link.makefile("rb", 1 << 16).read
+from_rat = link.makefile("rb", 1 << 16)
+
+
+def read(size):
+    """The next bytes from the Rat program. Fewer means that it has ended: Windows then cuts the
+    connection, which is an error here and not an empty answer."""
+    try:
+        return from_rat.read(size)
+    except ConnectionError:
+        return b""
+
 
 held, count = {}, 0  # the objects that Rat has, by number
 MIN, MAX = -(1 << 63), (1 << 63) - 1
@@ -380,7 +390,10 @@ while True:
     head = read(8)
     if len(head) < 8:
         break
-    data = read(struct.unpack("<Q", head)[0])
+    size = struct.unpack("<Q", head)[0]
+    data = read(size)
+    if len(data) < size:
+        break
     try:
         out = run(data)
     except SystemExit as e:
@@ -397,4 +410,7 @@ while True:
         except (OSError, ValueError, AttributeError):
             pass
     out = b"".join(out)
-    link.sendall(struct.pack("<Q", len(out)) + out)
+    try:
+        link.sendall(struct.pack("<Q", len(out)) + out)
+    except ConnectionError:
+        break
