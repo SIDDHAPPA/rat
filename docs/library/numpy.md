@@ -2,7 +2,7 @@
 
 Arrays: calculate with many numbers at once, as with the NumPy of Python. Rat has its own `numpy`, written for Rat. It needs no Python and no installation, and a program made with `rat build` contains it.
 
-> **Note:** this needs a Rat newer than 1.0.6. `rat --version` shows yours.
+> **Note:** this needs Rat 1.1.0 or newer. `rat --version` shows yours.
 
 ```python
 import numpy as np

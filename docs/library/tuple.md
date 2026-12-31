@@ -45,7 +45,7 @@ A tuple with one value needs a comma: `(5,)`.
 
 ## Any number of values
 
-`tuple[int, ...]` has any number of values of one type. `tuple(xs)` makes one from a list. It works like a list that can't be changed, and can be the key of a dict:
+`tuple[int, ...]` has any number of values of one type. It needs Rat 1.1.0 or newer. `tuple(xs)` makes one from a list. It works like a list that can't be changed, and can be the key of a dict:
 
 ```python
 def total(xs: tuple[int, ...]) -> int:

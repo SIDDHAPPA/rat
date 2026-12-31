@@ -8,7 +8,7 @@ Support for [Rat](https://github.com/SIDDHAPPA/rat), a compiled language with Py
 - Completion, go to definition (also in other files) and the outline
 - Formatting with `rat fmt`: use **Format Document**
 - A run button ▷ at the top right of the editor
-- A debugger: click left of a line number to set a breakpoint, and press F5
+- A debugger: click left of a line number to set a breakpoint, and press F5 (needs Rat 1.1.0 or newer)
 
 ## Before you start
 
@@ -21,7 +21,7 @@ If `rat` isn't in your `PATH` or in `~/.cargo/bin`, set `rat.path` in the settin
 | Setting | What it does |
 |---|---|
 | `rat.path` | where the `rat` program is |
-| `rat.bigInts` | allows [whole numbers of any size](https://ratlang.github.io/library/numbers.html#whole-numbers-of-any-size): the run button uses `rat run --big-ints`, and large numbers in the code are no error |
+| `rat.bigInts` | allows [whole numbers of any size](https://ratlang.github.io/library/numbers.html#whole-numbers-of-any-size): the run button uses `rat run --big-ints`, and large numbers in the code are no error. Needs Rat 1.1.0 or newer |
 
 ## Commands
 

@@ -1,6 +1,6 @@
 [package]
 name = "rat-lang"
-version = "1.0.6"
+version = "1.1.0"
 edition = "2021"
 description = "Rat: a compiled language with Python-like syntax and Rust speed and safety"
 license = "MIT"

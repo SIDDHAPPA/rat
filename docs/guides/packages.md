@@ -2,6 +2,8 @@
 
 A package is a folder or a git repository with `.rat` files. Rat has no central place for packages: you name the address of the repository.
 
+> **Note:** this needs Rat 1.1.0 or newer. `rat --version` shows yours.
+
 ## Start a program
 
 ```bash

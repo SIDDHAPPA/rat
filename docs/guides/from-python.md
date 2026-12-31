@@ -102,12 +102,10 @@ In Python, `b = a` gives a list a second name. In Rat, `b` is a copy. Where your
 | Python | In Rat |
 |---|---|
 | `threading`, `multiprocessing` | [`spawn` and `Mutex`](../library/threads.md) |
-| `argparse` | [`sys.argv`](command-line.md) |
 | `requests`, `urllib.request` | [`requests`](../library/requests.md) |
 | `numpy` | [`numpy`](../library/numpy.md), without Python |
 | other packages | `rat add --python pandas`; see [Use Python packages](python-packages.md) |
-| numbers beyond 64 bits | `float`, or `pow(a, b, mod)` |
-| several base classes | one base class, and [protocols](../09-types.md) |
+| numbers beyond 64 bits | [`rat run --big-ints`](../library/numbers.md#whole-numbers-of-any-size) |
 
 ## 7. Compare the results
 

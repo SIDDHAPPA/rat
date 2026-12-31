@@ -2,6 +2,8 @@
 
 A Rat program can import packages of the Python on your computer, and your own `.py` files.
 
+> **Note:** this needs Rat 1.1.0 or newer. `rat --version` shows yours.
+
 > **For NumPy, you may not need this.** Rat has [its own `numpy`](../library/numpy.md), which works without Python and is faster for small steps. Use the NumPy of Python for functions that Rat's own doesn't have, and together with other packages. The examples here use it because it is well known.
 
 ```bash

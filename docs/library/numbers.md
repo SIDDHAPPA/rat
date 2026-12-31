@@ -77,7 +77,7 @@ rat run --big-ints example.rat
 1234567890123456789012345678900
 ```
 
-With `--big-ints`, every `int` in the program can have any size, as in Python. Nothing in the program changes. The option goes before the file, and `rat build`, `rat check`, `rat test` and `rat emit` have it too. A program made with `rat build --big-ints` needs no option when it runs.
+With `--big-ints`, every `int` in the program can have any size, as in Python. This needs Rat 1.1.0 or newer. Nothing in the program changes. The option goes before the file, and `rat build`, `rat check`, `rat test` and `rat emit` have it too. A program made with `rat build --big-ints` needs no option when it runs.
 
 - **Speed:** the [ten benchmarks](https://github.com/SIDDHAPPA/rat/tree/main/benchmarks) take between the same time and 1.8 times as long. They are still 3 to 33 times as fast as in Python. Without the option, programs are as fast as before.
 - **Still 64 bits:** numbers in SQLite, as in Python, and numbers for Rust functions (`extern def`). A larger one raises `OverflowError`. To keep a larger number in a database, store it as text: `str(n)`, and `int(text)` to get it back.

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.0
 
 - Rat has its own [`numpy`](https://ratlang.github.io/library/numpy.html), which needs no Python: arrays, matrices, statistics and random numbers, with the names and results of NumPy. A program made with `rat build` contains it.
 - Programs can use Python packages such as pandas: `rat add --python pandas`, then `import pandas as pd`. The package runs in the Python on your computer. There is a [guide](https://ratlang.github.io/guides/python-packages.html).
@@ -23,6 +23,10 @@
 - `list`, `set`, `dict`, `tuple`, `deque`, `Counter` and `defaultdict` can be written without item types where the program shows what they hold, such as in `def positive(numbers: list) -> list:`.
 - `a, b = (1, 2) if c else (3, 4)` works for new variables. Before, Rat stopped with an internal error.
 - The same for reading a `defaultdict` in a global variable from a function, and for using a `range` in a variable more than once.
+
+Some programs that ran with 1.0.6 now stop with an error, because a change in them got lost without a word. The message says what to write instead.
+
+To install or update Rat, see the [install steps](https://ratlang.github.io/01-getting-started.html).
 
 ## 1.0.6
 

@@ -2,6 +2,8 @@
 
 `rat debug` runs a program line by line and shows its variables. Save this as `prices.rat`:
 
+> **Note:** this needs Rat 1.1.0 or newer. `rat --version` shows yours.
+
 ```python
 def total(prices: list[int], discount: int) -> int:
     result = 0

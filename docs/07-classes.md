@@ -268,7 +268,7 @@ print(sum([s.area() for s in shapes]))
 
 ### Several base classes
 
-A class can have more than one base class. As in Python, a method is looked for in the class itself, then in its base classes from left to right, and `super()` goes on to the next one in that order.
+A class can have more than one base class. As in Python, a method is looked for in the class itself, then in its base classes from left to right, and `super()` goes on to the next one in that order. This needs Rat 1.1.0 or newer.
 
 ```python
 class Animal:
@@ -384,7 +384,7 @@ smallest: 1
 
 ## Limits
 
-- One base class. No class inside another class.
+- No class inside another class.
 - Names of fields and methods are defined once, and a subclass can't declare a field again.
 - Classes inside functions work, but their methods can't use the variables of the function.
 

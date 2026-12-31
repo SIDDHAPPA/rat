@@ -90,7 +90,7 @@ Printing, `==`, `in`, `str(x)`, `int(x)` and `float(x)` work without a check. A 
 
 ## Any
 
-`Any` stands for every type, as in Python. Rat then checks the value while the program runs, not before. Use it for data whose form you don't know beforehand, such as JSON:
+`Any` stands for every type, as in Python. It needs Rat 1.1.0 or newer. Rat then checks the value while the program runs, not before. Use it for data whose form you don't know beforehand, such as JSON:
 
 ```python
 import json
