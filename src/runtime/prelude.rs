@@ -721,16 +721,6 @@ fn rat_repr_str(s: &str) -> String {
     out
 }
 
-/// Can a text show `c`, unlike an invisible character?
-fn rat_is_printable(c: char) -> bool {
-    // After another character, Rust only escapes those that can't be seen.
-    let text: String = ['a', c].iter().collect();
-    let is_plain = matches!(c, '\'' | '"' | '\\' | '\u{34f}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
-        | '\u{180b}'..='\u{180d}' | '\u{180f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{ffa0}'
-        | '\u{e0100}'..='\u{e01ef}');
-    is_plain || text.escape_debug().count() == 2
-}
-
 /// `dict_keys([1, 2])` and the like.
 fn rat_show_view<T: RatShow>(name: &str, items: &T) -> String {
     format!("{}({})", name, items.rat_repr())

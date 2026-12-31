@@ -24,7 +24,7 @@ use crate::check::shared::Writes;
 /// The end of the name of the struct that a shared object is.
 pub const SHARED_OBJECT: &str = "__rat_obj";
 
-const PRELUDE: &str = include_str!("../runtime/prelude.rs");
+const PRELUDE: &str = concat!(include_str!("../runtime/prelude.rs"), include_str!("../runtime/printable.rs"));
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Frame {
