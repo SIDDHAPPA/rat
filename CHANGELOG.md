@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.1.2
 
-- Default values of parameters work as in Python: any expression is allowed, it is worked out once, and all calls share it. Before, `def f(x, seen=[])` started with a new list in every call.
+- Default values of parameters work as in Python: any expression is allowed (only constants in a function inside another function), it is worked out once, and all calls share it. Before, `def f(x, seen=[])` started with a new list in every call.
 - A name for a part of something, such as `row = grid[i]`, no longer copies it if it is only read, and neither does a method that only does `return self.items`. Some programs are much faster.
 - Changes that got lost without a word are errors now: to a global variable through a second name in a function, to a parameter by an inner function that is stored or returned, to a list that was saved in another list before, and to a list or dict after `it = iter(xs)` or `zip(xs, ys)`. Where Rat can follow the change, as for `keys = d.keys()`, it does what Python does.
 - `print` shows `dict_keys(['a'])`, `dict_values([1])` and `dict_items([('a', 1)])`. `m.groups()` of a match and `parts` of a `Path` are tuples.
@@ -10,6 +10,10 @@
 - The constructor of a dataclass with `__post_init__` takes the fields of its base classes too. Before, `B(5)` could set the wrong field.
 - `x in keys` works for `keys = d.keys()`.
 - `"\N{BULLET}"` is an error instead of a text with a backslash.
+
+Some programs that ran with 1.1.1 now stop with an error, because a change in them got lost without a word. The message says what to write instead.
+
+To install or update Rat, see the [install steps](https://ratlang.github.io/01-getting-started.html).
 
 ## 1.1.1
 

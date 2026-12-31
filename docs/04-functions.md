@@ -61,7 +61,7 @@ print(order(count=3, item="cake"))
 3 x cake
 ```
 
-A default value is made once, when the program reaches the `def`. As in Python, all calls share it, so a list that the function changes keeps its items:
+A default value is made once, when the program reaches the `def`. As in Python, all calls share it, so a list that the function changes keeps its items. This needs Rat 1.1.2 or newer:
 
 ```python
 def note(word: str, seen: list[str] = []) -> int:
