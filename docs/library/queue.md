@@ -1,6 +1,6 @@
 # queue
 
-Waiting lines: put values in at one end and take them out at the other. This module needs a Rat newer than 1.1.0.
+Waiting lines: put values in at one end and take them out at the other. This module needs Rat 1.1.1 or newer.
 
 ```python
 from queue import PriorityQueue, Queue

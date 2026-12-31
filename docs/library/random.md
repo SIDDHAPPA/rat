@@ -96,7 +96,7 @@ True 5 2
 
 ### `Random(seed: int = None)`
 
-A generator of its own, with all the methods above. Others don't change its numbers, and for the same seed, they are the same as in Python. It needs a Rat newer than 1.1.0.
+A generator of its own, with all the methods above. Others don't change its numbers, and for the same seed, they are the same as in Python. It needs Rat 1.1.1 or newer.
 
 ```python
 from random import Random

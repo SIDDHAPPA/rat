@@ -1,6 +1,6 @@
 # fractions
 
-Exact fractions, such as one third. A `float` can only come close to it. This module needs a Rat newer than 1.1.0.
+Exact fractions, such as one third. A `float` can only come close to it. This module needs Rat 1.1.1 or newer.
 
 ```python
 from fractions import Fraction

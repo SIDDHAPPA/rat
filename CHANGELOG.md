@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.1
 
 - Arithmetic with `int | float` values and with `bool`s, as in Python: `total += x`, `count += name in seen`, `sum(prices)`, `round(x, 2)`, `f"{x:.2f}"`.
 - `statistics.mean`, `median`, `variance` and `pvariance` of whole numbers give an `int` if the result is whole, as in Python. Before, `mean([1, 3])` gave `2.0`. `fmean`, `stdev` and `pstdev` take whole numbers too.
@@ -15,6 +15,10 @@
 - `tuple` alone as the type of a parameter works if calls pass tuples of different lengths.
 - A protocol that only compares, such as one with `__lt__`, accepts numbers and texts.
 - In an editor, the debugger shows all output of a program before it says that the program has ended. Before, the last lines, such as the error message, could come too late.
+
+Some programs that ran with 1.1.0 now stop with an error, because a change in them got lost without a word. The message says what to write instead.
+
+To install or update Rat, see the [install steps](https://ratlang.github.io/01-getting-started.html).
 
 ## 1.1.0
 

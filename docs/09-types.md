@@ -105,7 +105,7 @@ print(total([1, 2]), total([1, 2.5]), total([1, 2]) * 2 + 1)
 3 3.5 7
 ```
 
-This needs a Rat newer than 1.1.0. Calculations with `int` or `float` alone are faster.
+This needs Rat 1.1.1 or newer. Calculations with `int` or `float` alone are faster.
 
 ## Any
 
