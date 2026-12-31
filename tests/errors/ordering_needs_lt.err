@@ -1,0 +1,2 @@
+`N` does not implement protocol `Cmp` (missing method `__lt__`)
+9:7

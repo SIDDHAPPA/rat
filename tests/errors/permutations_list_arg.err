@@ -1,2 +1,2 @@
-expected `list[int]`, got `itertools.Selection[int]`
+expected `list[int]`, got `tuple[int, ...]`
 9:17

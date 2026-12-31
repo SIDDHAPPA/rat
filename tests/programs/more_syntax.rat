@@ -1,0 +1,48 @@
+from itertools import product, combinations
+import re, typing
+from collections import Counter
+from typing import Any, Protocol
+
+def f(a: int, /, b: int = 2, *, c: int = 3) -> int:
+    return a + b + c
+def g(a: int, /) -> int:
+    import math
+    from bisect import bisect_left
+    return a + math.floor(2.5) + bisect_left([1, 2, 3], 3)
+def h(s: str) -> int:
+    try:
+        return int(s)
+    except ValueError, TypeError:
+        return -1
+def cnt(xs: list[int]) -> typing.Counter[int]:
+    c: typing.Counter[int] = Counter()
+    for x in xs:
+        c[x] += 1
+    return c
+def d() -> int:
+    big = [1, 2, 3]
+    n = len(big)
+    del big
+    big = [5]
+    return n + big[0]
+print(f(1), f(1, 2, c=5), g(1), h("x"), h("12"))
+print(cnt([1, 1, 2]), d())
+print(list(product([1, 2], repeat=2)), len(list(product("ab", repeat=3))))
+n = 4
+t = list(product([0, 1], repeat=n))
+print(len(t), t[5], sum(t[7]), t[3] == (0, 0, 1, 1))
+print(list(product([1, 2], [3], [4, 5], [6])))
+ls = [[1, 2], [3, 4]]
+print(list(product(*ls)), list(product(*ls, repeat=2))[5])
+print(list(product([1], repeat=0)), list(product([], repeat=2)), list(product(range(2), range(2))))
+P = re.compile(r"^(\+91)?\d{3}$")
+def ok(s: str) -> bool:
+    if m := re.search(P, s):
+        return m.string == s
+    return False
+print(ok("123"), ok("+91123"), ok("12"), re.sub(P, "x", "123"), re.findall(re.compile("a"), "banana"))
+for c in combinations([1, 2, 3, 4], n):
+    print(c, len(c))
+for a in combinations(product(range(2), repeat=2), 2):
+    print(a, end=" ")
+print()

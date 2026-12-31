@@ -88,6 +88,25 @@ print(sum([x for x in mixed if isinstance(x, int)]))
 
 Printing, `==`, `in`, `str(x)`, `int(x)` and `float(x)` work without a check. A union can't contain two kinds of list, dict, set or tuple, or a type parameter, and can't be a dict key or set item.
 
+A value of `int | float` can be used in calculations, and the result is an `int` or a `float` as in Python:
+
+```python
+def total(prices: list[int | float]) -> int | float:
+    result: int | float = 0
+    for p in prices:
+        result += p
+    return result
+
+
+print(total([1, 2]), total([1, 2.5]), total([1, 2]) * 2 + 1)
+```
+
+```text
+3 3.5 7
+```
+
+This needs a Rat newer than 1.1.0. Calculations with `int` or `float` alone are faster.
+
 ## Any
 
 `Any` stands for every type, as in Python. It needs Rat 1.1.0 or newer. Rat then checks the value while the program runs, not before. Use it for data whose form you don't know beforehand, such as JSON:

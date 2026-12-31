@@ -1,0 +1,48 @@
+def f(a: int | float, b: int | float) -> None:
+    print(a + b, a - b, a * b, a / b, a // b, a % b, a ** 2, a + 1, 1.5 * a, a - True, -a, abs(a), +a)
+    print(round(a), round(a, 1), a < b, a == b, a > 2, max(a, b), f"{a:.2f} {b}", int(a), float(b), sum([a, b, a]), sum([a, b], 0.5))
+f(7, 2); f(7.5, 2); f(-7, 2.0); f(0.1, 0.2)
+xs: list[int | float] = [1, 2.5, 3]
+xs[0] += 1
+xs[1] *= 2
+xs[2] /= 4
+xs.append(xs[0] ** -1)
+print(xs, sum(xs))
+t = 0.0
+for x in xs:
+    t += x
+print(t, sum([0.1] * 10), sum(x for x in xs))
+def g(xs: list[int]) -> int:
+    n = 0
+    for x in xs:
+        n += x == 7
+        n -= (x > 100)
+    return n + (len(xs) > 3) + True
+print(g([7, 7, 1, 101]))
+b = True
+print(b + b, b * 3, b + 1.5, -b, 5 // b, b - 1, 6 & b, 1 << b, b / 2, 2 ** b, b % 2)
+total: int | float = 0
+for i in range(4):
+    total += i * 0.5
+print(total, total * 2, type(total))
+try:
+    print(xs[0] / (xs[0] - 2))
+except ZeroDivisionError as e:
+    print(e)
+def h(a: float) -> int | float:
+    return a if a > 1 else 0
+print(h(3.0) + h(0.5), h(0.2) - 1)
+class Acc:
+    def __init__(self) -> None:
+        self.v: int | float = 0
+    def add(self, x: float) -> None:
+        self.v += x
+a = Acc()
+a.add(1.5); a.add(2)
+print(a.v)
+n: int | float = 4
+n /= 2
+print(n)
+n = 4
+n += 1
+print([10, 20, 30, 40, 50, 60][n])

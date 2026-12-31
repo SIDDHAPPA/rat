@@ -1,0 +1,193 @@
+from collections import deque
+from heapq import heappush, heappop
+
+
+class Empty(Exception):
+    pass
+
+
+class Full(Exception):
+    pass
+
+
+# Waits for no other thread: a `get` that would wait forever is an error.
+def no_item(block: bool, timeout: float | None) -> None:
+    if block and timeout is None:
+        raise RuntimeError("get() on an empty queue would wait forever")
+
+
+def no_room(block: bool, timeout: float | None) -> None:
+    if block and timeout is None:
+        raise RuntimeError("put() on a full queue would wait forever")
+
+
+class Queue[T]:
+    maxsize: int
+    inside: deque[T]
+    open_tasks: int
+
+    def __init__(self, maxsize: int = 0) -> None:
+        self.maxsize = maxsize
+        self.inside = deque()
+        self.open_tasks = 0
+
+    def qsize(self) -> int:
+        return len(self.inside)
+
+    def empty(self) -> bool:
+        return len(self.inside) == 0
+
+    def full(self) -> bool:
+        return self.maxsize > 0 and len(self.inside) >= self.maxsize
+
+    def put(self, item: T, block: bool = True, timeout: float | None = None) -> None:
+        if self.full():
+            no_room(block, timeout)
+            raise Full()
+        self.inside.append(item)
+        self.open_tasks += 1
+
+    def get(self, block: bool = True, timeout: float | None = None) -> T:
+        if len(self.inside) == 0:
+            no_item(block, timeout)
+            raise Empty()
+        return self.inside.popleft()
+
+    def put_nowait(self, item: T) -> None:
+        self.put(item, False)
+
+    def get_nowait(self) -> T:
+        return self.get(False)
+
+    def task_done(self) -> None:
+        if self.open_tasks == 0:
+            raise ValueError("task_done() called too many times")
+        self.open_tasks -= 1
+
+    def join(self) -> None:
+        if self.open_tasks > 0:
+            raise RuntimeError("join() would wait forever")
+
+
+class LifoQueue[T]:
+    maxsize: int
+    inside: list[T]
+    open_tasks: int
+
+    def __init__(self, maxsize: int = 0) -> None:
+        self.maxsize = maxsize
+        self.inside = []
+        self.open_tasks = 0
+
+    def qsize(self) -> int:
+        return len(self.inside)
+
+    def empty(self) -> bool:
+        return len(self.inside) == 0
+
+    def full(self) -> bool:
+        return self.maxsize > 0 and len(self.inside) >= self.maxsize
+
+    def put(self, item: T, block: bool = True, timeout: float | None = None) -> None:
+        if self.full():
+            no_room(block, timeout)
+            raise Full()
+        self.inside.append(item)
+        self.open_tasks += 1
+
+    def get(self, block: bool = True, timeout: float | None = None) -> T:
+        if len(self.inside) == 0:
+            no_item(block, timeout)
+            raise Empty()
+        return self.inside.pop()
+
+    def put_nowait(self, item: T) -> None:
+        self.put(item, False)
+
+    def get_nowait(self) -> T:
+        return self.get(False)
+
+    def task_done(self) -> None:
+        if self.open_tasks == 0:
+            raise ValueError("task_done() called too many times")
+        self.open_tasks -= 1
+
+    def join(self) -> None:
+        if self.open_tasks > 0:
+            raise RuntimeError("join() would wait forever")
+
+
+class PriorityQueue[T]:
+    maxsize: int
+    inside: list[T]
+    open_tasks: int
+
+    def __init__(self, maxsize: int = 0) -> None:
+        self.maxsize = maxsize
+        self.inside = []
+        self.open_tasks = 0
+
+    def qsize(self) -> int:
+        return len(self.inside)
+
+    def empty(self) -> bool:
+        return len(self.inside) == 0
+
+    def full(self) -> bool:
+        return self.maxsize > 0 and len(self.inside) >= self.maxsize
+
+    def put(self, item: T, block: bool = True, timeout: float | None = None) -> None:
+        if self.full():
+            no_room(block, timeout)
+            raise Full()
+        heappush(self.inside, item)
+        self.open_tasks += 1
+
+    def get(self, block: bool = True, timeout: float | None = None) -> T:
+        if len(self.inside) == 0:
+            no_item(block, timeout)
+            raise Empty()
+        return heappop(self.inside)
+
+    def put_nowait(self, item: T) -> None:
+        self.put(item, False)
+
+    def get_nowait(self) -> T:
+        return self.get(False)
+
+    def task_done(self) -> None:
+        if self.open_tasks == 0:
+            raise ValueError("task_done() called too many times")
+        self.open_tasks -= 1
+
+    def join(self) -> None:
+        if self.open_tasks > 0:
+            raise RuntimeError("join() would wait forever")
+
+
+class SimpleQueue[T]:
+    inside: deque[T]
+
+    def __init__(self) -> None:
+        self.inside = deque()
+
+    def qsize(self) -> int:
+        return len(self.inside)
+
+    def empty(self) -> bool:
+        return len(self.inside) == 0
+
+    def put(self, item: T, block: bool = True, timeout: float | None = None) -> None:
+        self.inside.append(item)
+
+    def get(self, block: bool = True, timeout: float | None = None) -> T:
+        if len(self.inside) == 0:
+            no_item(block, timeout)
+            raise Empty()
+        return self.inside.popleft()
+
+    def put_nowait(self, item: T) -> None:
+        self.put(item, False)
+
+    def get_nowait(self) -> T:
+        return self.get(False)

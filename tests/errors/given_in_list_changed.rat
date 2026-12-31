@@ -1,0 +1,6 @@
+from typing import Iterator
+a = [[1], [2]]
+def f(ls: list[list[list[int]]]) -> list[int]:
+    return ls[0][0]
+f([a]).append(9)
+print(a)

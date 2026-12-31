@@ -3,6 +3,12 @@
 use super::*;
 
 impl<'a> Checker<'a> {
+    /// Has a `return` above told the type already?
+    fn is_known(&self, ret: &Type) -> bool {
+        let ret = self.store.deep_resolve(ret);
+        !ret.has_unresolved_var() && !matches!(ret, Type::None | Type::Unknown)
+    }
+
     pub(super) fn ensure_checked(&mut self, key: &str, call_span: Span) {
         let state = self
             .fn_state
@@ -18,7 +24,7 @@ impl<'a> Checker<'a> {
             if !sig.ret_annotated && !gives_value {
                 let ret = sig.ret.clone();
                 let _ = self.store.unify(&ret, &Type::None);
-            } else if !sig.ret_annotated {
+            } else if !sig.ret_annotated && !self.is_known(&sig.ret) {
                 let param_str = sig
                     .params
                     .iter()

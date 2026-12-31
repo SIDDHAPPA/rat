@@ -118,6 +118,42 @@ def product3[A, B, C](a: list[A], b: list[B], c: list[C]) -> Iterator[tuple[A, B
                 yield (x, y, z)
 
 
+def product_twice[T](a: list[T]) -> Iterator[tuple[T, T]]:
+    for x in a:
+        for y in a:
+            yield (x, y)
+
+
+def product_thrice[T](a: list[T]) -> Iterator[tuple[T, T, T]]:
+    for x in a:
+        for y in a:
+            for z in a:
+                yield (x, y, z)
+
+
+# `product` of any number of lists: `product(xs, repeat=n)` and `product(*lists)`.
+def product_any[T](lists: list[list[T]], repeat: int = 1) -> Iterator[tuple[T, ...]]:
+    if repeat < 0:
+        raise ValueError("repeat argument cannot be negative")
+    count = len(lists)
+    size = count * repeat
+    for xs in lists:
+        if len(xs) == 0 and size > 0:
+            return
+    places = [0] * size
+    while True:
+        yield tuple([lists[i % count][places[i]] for i in range(size)])
+        at = size - 1
+        while at >= 0:
+            places[at] += 1
+            if places[at] < len(lists[at % count]):
+                break
+            places[at] = 0
+            at -= 1
+        if at < 0:
+            return
+
+
 def combinations2[T](iterable: list[T]) -> Iterator[tuple[T, T]]:
     n = len(iterable)
     for i in range(n):
@@ -158,45 +194,8 @@ def permutations3[T](iterable: list[T]) -> Iterator[tuple[T, T, T]]:
                         yield (iterable[i], iterable[j], iterable[k])
 
 
-# What `permutations` and `combinations` give if the length isn't written as 2 or 3. It looks and
-# works like the tuple that Python gives: a tuple in Rat has a fixed length.
-class Selection[T]:
-    items: list[T]
-
-    def __len__(self) -> int:
-        return len(self.items)
-
-    def __iter__(self) -> Iterator[T]:
-        for x in self.items:
-            yield x
-
-    def __getitem__(self, i: int) -> T:
-        if i < -len(self.items) or i >= len(self.items):
-            raise IndexError("tuple index out of range")
-        return self.items[i]
-
-    def __contains__(self, x: T) -> bool:
-        return x in self.items
-
-    def __eq__(self, other: "Selection[T]") -> bool:
-        return self.items == other.items
-
-    def __repr__(self) -> str:
-        if len(self.items) == 1:
-            return f"({self.items[0]!r},)"
-        return "(" + repr(self.items)[1:-1] + ")"
-
-    def index(self, x: T) -> int:
-        for i, item in enumerate(self.items):
-            if item == x:
-                return i
-        raise ValueError("tuple.index(x): x not in tuple")
-
-    def count(self, x: T) -> int:
-        return self.items.count(x)
-
-
-def permutations_any[T](iterable: list[T], r: int | None = None) -> Iterator[Selection[T]]:
+# If the length isn't written as 2 or 3, they give tuples of any length.
+def permutations_any[T](iterable: list[T], r: int | None = None) -> Iterator[tuple[T, ...]]:
     n = len(iterable)
     size = n if r is None else r
     if size < 0:
@@ -205,7 +204,7 @@ def permutations_any[T](iterable: list[T], r: int | None = None) -> Iterator[Sel
         return
     places = list(range(n))
     left = [n - i for i in range(size)]
-    yield Selection([iterable[i] for i in places[:size]])
+    yield tuple([iterable[i] for i in places[:size]])
     while True:
         at = size - 1
         while at >= 0:
@@ -220,10 +219,10 @@ def permutations_any[T](iterable: list[T], r: int | None = None) -> Iterator[Sel
             return
         j = n - left[at]
         places[at], places[j] = places[j], places[at]
-        yield Selection([iterable[i] for i in places[:size]])
+        yield tuple([iterable[i] for i in places[:size]])
 
 
-def combinations_any[T](iterable: list[T], r: int) -> Iterator[Selection[T]]:
+def combinations_any[T](iterable: list[T], r: int) -> Iterator[tuple[T, ...]]:
     n = len(iterable)
     if r < 0:
         raise ValueError("r must be non-negative")
@@ -231,7 +230,7 @@ def combinations_any[T](iterable: list[T], r: int) -> Iterator[Selection[T]]:
         return
     places = list(range(r))
     while True:
-        yield Selection([iterable[i] for i in places])
+        yield tuple([iterable[i] for i in places])
         at = r - 1
         while at >= 0 and places[at] == at + n - r:
             at -= 1
@@ -242,7 +241,7 @@ def combinations_any[T](iterable: list[T], r: int) -> Iterator[Selection[T]]:
             places[j] = places[j - 1] + 1
 
 
-def combinations_with_replacement_any[T](iterable: list[T], r: int) -> Iterator[Selection[T]]:
+def combinations_with_replacement_any[T](iterable: list[T], r: int) -> Iterator[tuple[T, ...]]:
     n = len(iterable)
     if r < 0:
         raise ValueError("r must be non-negative")
@@ -250,7 +249,7 @@ def combinations_with_replacement_any[T](iterable: list[T], r: int) -> Iterator[
         return
     places = [0 for _ in range(r)]
     while True:
-        yield Selection([iterable[i] for i in places])
+        yield tuple([iterable[i] for i in places])
         at = r - 1
         while at >= 0 and places[at] == n - 1:
             at -= 1

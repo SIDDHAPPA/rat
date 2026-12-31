@@ -175,7 +175,9 @@ pub fn found_types(program: &Program, values: &[Value]) -> (HashMap<String, Type
     for (id, ty) in &checker.given_types {
         let ty = checker.store.deep_resolve(ty);
         let known = collections.given.entry(id.clone()).or_default();
-        if !ty.has_unresolved_var() && !known.contains(&ty) {
+        // A tuple of any length tells something even without the type of its items.
+        let is_open = ty.has_unresolved_var() && !matches!(&ty, Type::Items(t) if matches!(**t, Type::Var(_) | Type::Unknown));
+        if !is_open && !known.contains(&ty) {
             known.push(ty);
         }
     }

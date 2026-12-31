@@ -206,6 +206,11 @@ impl Type {
         }
     }
 
+    /// Is it `int | float`?
+    pub fn is_int_or_float(&self) -> bool {
+        matches!(self, Type::Union(ts) if ts.len() == 2 && ts.iter().all(Type::is_numeric))
+    }
+
     pub fn is_numeric(&self) -> bool {
         matches!(self, Type::Int | Type::Float)
     }

@@ -97,6 +97,24 @@ pub fn left(program: &mut Program) -> Vec<(String, Span)> {
     out
 }
 
+/// `tuple[int, ...]` for calls that pass tuples of ints with different lengths.
+fn tuple_of_any_length(types: &[Type]) -> Option<Type> {
+    let mut item: Option<&Type> = None;
+    for ty in types {
+        let items = match ty {
+            Type::Tuple(ts) => ts.as_slice(),
+            Type::Items(t) => std::slice::from_ref(&**t),
+            _ => return None,
+        };
+        for t in items.iter().filter(|t| !matches!(t, Type::Var(_) | Type::Unknown)) {
+            if **item.get_or_insert(t) != *t {
+                return None;
+            }
+        }
+    }
+    Some(Type::Items(Box::new(item?.clone())))
+}
+
 /// What was found out about these types.
 #[derive(Default)]
 pub struct Found {
@@ -108,7 +126,7 @@ pub struct Found {
 
 impl Found {
     fn is_unclear(&self, id: &str) -> bool {
-        self.given.get(id).is_some_and(|ts| ts.len() > 1)
+        self.given.get(id).is_some_and(|ts| ts.len() > 1 && tuple_of_any_length(ts).is_none())
     }
 
     /// The types to use from now on. What calls pass comes first, as that can tell the others.
@@ -126,8 +144,8 @@ impl Found {
                 .collect()
         };
         let given = pick(&|id| match self.given.get(id)?.as_slice() {
-            [ty] => Some(ty.clone()),
-            _ => None,
+            [ty] if !ty.has_unresolved_var() => Some(ty.clone()),
+            all => tuple_of_any_length(all),
         });
         if !given.is_empty() {
             return given;

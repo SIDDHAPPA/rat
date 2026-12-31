@@ -1,0 +1,5 @@
+from itertools import permutations, combinations, product
+a = [[1], [2]]
+t = tuple(a)
+t[0].append(9)
+print(a)

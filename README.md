@@ -155,7 +155,7 @@ The [language guide](docs/README.md) explains all of Rat, from the first program
 - **Modules:** multi-file local imports (`import geometry as geo`, `from geometry import add, PI`, dotted paths for subdirectories: `import pkg.util`, `from pkg import util`) with exact multi-file error spans.
 - **Expressions:** f-strings (`{expr}`, `{x!r}`, `{x!s}`, `{x:.2f}`, `{x:>10}`, `{x:<5}`, `{x:^7}`, `{n:,}`, `{n:05d}`, `{n:#x}`, `{x:.1%}` and Python's other number formats, `{{ }}`), slicing (`a[i:j:k]`), negative indexing, list, set and dict comprehensions (with several `for`s and `if`s), `a if x else b`, `a = b = 3`, `:=` (`if (n := len(xs)) > 2:`), `{**a, **b}`, `a | b` for dicts, changing slices (`xs[1:3] = [7]`, `xs[::2] = [0, 0]`, `del xs[:2]`), generators as an argument (`sum(x * x for x in xs)`), tuple and list unpacking/swap (`a, b = b, a`, `k, v = line.split("=")`, `first, *rest = xs`, `[*xs, 1]`, `for i, (k, v) in enumerate(d.items())`), chained comparisons, right-associative `**`, strings next to each other (`"a" "b"`), raw strings (`r"\d+"`), `"%d items" % n`, and numbers such as `1_000`, `.5` and `1.`.
 - **Builtins & math:** `print`, `len`, `range`, `str`, `int`, `float`, `bool`, `abs`, `min`, `max`, `sum`, `any`, `all`, `sorted`, `reversed`, `enumerate`, `zip`, `input`, `list`, `set`, `dict`, `hashdict`, `map`, `filter`, `open`, `round`, `divmod`, `pow`, `ord`, `chr`, `bin`, `oct`, `hex`, `repr`, `hash`, `format`, `isinstance`, `spawn`, `gather`, `sleep_ms`, `Mutex`, with the usual options (`sorted(xs, reverse=True)`, `key=` for `sorted`, `min`, `max` and `list.sort`, `enumerate(xs, start=1)`, `sum(xs, 10)`); common `list`/`str`/`dict`/`set` methods, including `"{} is {:.2f}".format(a, b)`.
-- **Standard library:** the common parts of `math`, `random`, `statistics`, `string`, `textwrap`, `re`, `json`, `csv`, `datetime`, `time`, `collections` (`defaultdict`, `Counter`, `deque`, `OrderedDict`), `itertools`, `functools`, `operator`, `heapq`, `bisect`, `copy`, `dataclasses`, `enum`, `os`, `os.path`, `pathlib`, `glob`, `sys`, `logging`, `asyncio`, `numpy` and `typing`. They are built into Rat, and only what a program uses ends up in it. See [Standard library limits](#standard-library-limits).
+- **Standard library:** the common parts of `math`, `random`, `statistics`, `fractions`, `string`, `textwrap`, `re`, `json`, `csv`, `datetime`, `time`, `collections` (`defaultdict`, `Counter`, `deque`, `OrderedDict`), `itertools`, `functools`, `operator`, `heapq`, `queue`, `bisect`, `copy`, `dataclasses`, `enum`, `os`, `os.path`, `pathlib`, `glob`, `sys`, `logging`, `asyncio`, `numpy` and `typing`. They are built into Rat, and only what a program uses ends up in it. See [Standard library limits](#standard-library-limits).
 
 ### Optional & Linked List
 ```python
@@ -346,15 +346,15 @@ Uncaught exceptions print `RatError: Kind: message` followed by `  --> file:line
 - **`numpy`:** Rat has its own, which needs no Python. The usual functions are there, with the same results; some are missing, and it can't call functions of your program. See [`numpy`](docs/library/numpy.md).
 - **Python packages:** `rat add --python pandas` lets a program import a package of the installed Python. It runs in Python, next to the program: every operation takes about 30 µs, lists are copied, and Python can't call functions of Rat. See [Use Python packages](docs/guides/python-packages.md).
 - **`Any`:** is checked while the program runs, and is slower than other types. It can't be used with `--big-ints`.
-- **Not yet supported:** `bytearray`, `raise SystemExit` (use `sys.exit`), default values in a `lambda`, `lambda` or `def` parameters without a type that Rat can't find out, classes inside classes, `async` methods in protocols, generic protocols, and inheritance with generic classes.
+- **Not yet supported:** `bytearray`, `except SystemExit`, default values in a `lambda`, `lambda` or `def` parameters without a type that Rat can't find out, classes inside classes, `async` methods in protocols, generic protocols, and inheritance with generic classes.
 
 ### Standard library limits
 
 - **`json`:** `json.loads` checks the type if you write one, `data: dict[str, int] = json.loads(text)`, and gives an `Any` otherwise. `json.dumps` writes built-in types, not objects.
-- **`statistics.mean`** always gives a `float`.
 - **`re`:** has groups, named groups, look-ahead and flags; patterns are checked when the program runs. `re.search` and `re.match` can give `None`, so check that before using `.group()`. A program that spends most of its time in many small matches can be slower than Python, whose regex engine is written in C.
 - **`datetime`:** has `date`, `datetime` and `timedelta`, without time zones.
-- **`itertools.combinations` and `permutations`:** they give tuples if the number of items is written as `2` or `3`. Any other number gives objects that look like tuples, but can't be sliced, added or used as a key. `product` takes two or three lists, or one with `repeat=2`.
+- **`queue`:** a queue belongs to one thread. `get` on an empty one raises an error instead of waiting.
+- **`fractions`:** a `Fraction` can be compared with another `Fraction`, not with an `int` or `float`.
 - **`pathlib`:** `path.parts` is a list, not a tuple.
 - **`argparse`:** the names of the arguments have to be written out, not made in a loop. There are no own `Action` classes and no `FileType`.
 - **`subprocess`:** `text=` has to be `True` or `False`, not a variable, and only a captured output can be read.

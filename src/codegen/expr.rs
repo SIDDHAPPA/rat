@@ -13,7 +13,7 @@ use crate::codegen::raising::RETURNS_ERR;
 use crate::codegen::{Codegen, FnCtx, SHARED_OBJECT};
 use crate::constants::constant_read;
 use crate::check::bytes_methods::{SQL_AS, SQL_ONE, SQL_PARAMS, SQL_ROWS};
-use crate::parser::{AT_LEAST, COLUMNS, EXACTLY, EXCEPTION, FOLD, FORMAT, JSON_DUMPS, JSON_LOADS, MERGE, NO_NAMES, SET_SLICE, TYPE_NAME, UNPACK};
+use crate::parser::{AT_LEAST, COLUMNS, EXACTLY, EXCEPTION, FOLD, FORMAT, JSON_DUMPS, JSON_LOADS, MERGE, NO_NAMES, NUMBER, SET_SLICE, TYPE_NAME, TYPE_SHOWN, UNPACK};
 use crate::nest::is_shared;
 use crate::parser::YIELD;
 use crate::scope::is_global;
@@ -4277,6 +4277,29 @@ impl<'a> Codegen<'a> {
                 let ty = self.node_type(&args[0].value);
                 format!("{{ let __rat_v = &{}; {} }}", value, self.type_name(&ty, "*__rat_v"))
             }
+            TYPE_SHOWN => {
+                let value = self.emit_ref(&args[0].value, ctx);
+                let ty = self.node_type(&args[0].value);
+                let is_plain = matches!(ty, Type::Int | Type::Float | Type::Bool | Type::Str | Type::Bytes | Type::None
+                    | Type::List(_) | Type::Set(_) | Type::Dict(..) | Type::Tuple(_) | Type::Items(_));
+                let mut known = Vec::new();
+                if !is_plain {
+                    for c in self.typed.classes.keys() {
+                        let shown = crate::types::unmangle_display(c);
+                        let module = if shown.contains('.') { "" } else { "__main__." };
+                        known.push(format!("({:?}, \"<class '{}{}'>\")", short_name(c), module, shown));
+                    }
+                    known.extend(self.typed.user_exceptions.iter().map(|(c, _)| {
+                        let shown = crate::types::unmangle_display(c);
+                        let module = if shown.contains('.') { "" } else { "__main__." };
+                        format!("({:?}, \"<class '{}{}'>\")", short_name(c), module, shown)
+                    }));
+                    known.extend(self.typed.enums.keys().map(|c| format!("({0:?}, \"<enum '{0}'>\")", short_name(c))));
+                    known.sort();
+                }
+                let name = self.type_name(&ty, "*__rat_v");
+                format!("{{ let __rat_v = &{}; rat_type_shown({}, &[{}]) }}", value, name, known.join(", "))
+            }
             MERGE => {
                 let first = self.emit_expr_val(&args[0].value, ctx);
                 format!("rat_merge({}, {})", first, self.emit_expr_val(&args[1].value, ctx))
@@ -4346,6 +4369,14 @@ impl<'a> Codegen<'a> {
                     args.iter().map(|a| self.emit_number(&a.value, &target, ctx)).collect();
                 self.emit_checked(call_id, function, &numbers.join(", "))
             }
+            NUMBER => {
+                let ExprKind::Str(op) = &args[0].value.kind else { return String::new() };
+                let any = Type::union(vec![Type::Int, Type::Float]);
+                let [a, b] = [1, 2].map(|i| self.emit_value_coerced(&args[i].value, Some(&any), ctx));
+                let made = format!("RatUnion::rat_number({:?}, {}, {})", op, a, b);
+                if *result == Type::Float { format!("{}.number().unwrap_or_default()", made) } else { made }
+            }
+            "abs" if result.is_int_or_float() => format!("({}).rat_abs()", self.emit_expr_val(&args[0].value, ctx)),
             "abs" => {
                 let target = if *result == Type::Float { Type::Float } else { Type::Int };
                 format!("({}).abs()", self.emit_number(&args[0].value, &target, ctx))
@@ -4451,6 +4482,16 @@ impl<'a> Codegen<'a> {
                 let a0 = &args[0].value;
                 let item = self.node_type(a0).iter_item_type().unwrap_or(Type::Unknown);
                 let it = self.emit_items(a0, ctx);
+                if item.is_int_or_float() {
+                    let any = Type::union(vec![Type::Int, Type::Float]);
+                    let start = args.get(1).and_then(|a| param(1).or(Some(a)));
+                    let start = match start {
+                        Some(a) => self.emit_value_coerced(&a.value, Some(&any), ctx),
+                        None => "RatUnion::V_int(0i64)".to_string(),
+                    };
+                    let sum = format!("RatUnion::rat_sum({}, {})", it, start);
+                    return if *result == Type::Float { format!("{}.number().unwrap_or_default()", sum) } else { sum };
+                }
                 let float = *result == Type::Float;
                 let it = match (&item, float) {
                     (Type::Float, _) | (Type::Int, false) => it,
@@ -4711,6 +4752,13 @@ impl<'a> Codegen<'a> {
                         self.emit_checked(call_id, "rat_open", &args)
                     }
                     None => self.emit_checked(call_id, "rat_open", &format!("{}, \"r\"", p)),
+                }
+            }
+            "round" if self.node_type(&args[0].value).is_int_or_float() => {
+                let x = self.emit_expr_val(&args[0].value, ctx);
+                match param(1) {
+                    Some(n) => format!("({}).rat_round_to({})", x, self.emit_expr_val(&n.value, ctx)),
+                    None => format!("({}).rat_round()", x),
                 }
             }
             "round" => {

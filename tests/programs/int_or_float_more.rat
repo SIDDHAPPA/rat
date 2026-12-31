@@ -1,0 +1,61 @@
+from dataclasses import dataclass
+def nxt(log: list[int]) -> int:
+    log.append(1)
+    return len(log)
+def main() -> None:
+    log: list[int] = []
+    xs: list[int | float] = [1, 2, 3, 4]
+    xs[1] += nxt(log)
+    print(xs, log)
+    d: dict[str, int | float] = {"a": 1}
+    d["a"] *= 1.5
+    d["b"] = 3
+    d["b"] //= 2
+    print(d, max(d.values()), sorted(d.values()), sum(d.values()))
+    n: list[int] = [0, 0]
+    n[0] += nxt(log) > 1
+    print(n, log)
+    x: int | float = 5
+    if x > 3:
+        x -= 0.5
+    while x > 1:
+        x /= 2
+    print(x)
+    y: int | float | None = None
+    if y is None:
+        y = 2
+    print(y + 1)
+    f = lambda: 2 + True
+    print(f(), sum(v > 1 for v in xs), sum([True, False, True]), sum([True], 0.5))
+    print([v * 2 for v in xs], {k: v / 2 for k, v in d.items()})
+    print(-x ** 2, (-x) ** 2, x ** 0.5, 2 ** x, 7 % x, 7 // x)
+    a, b = xs[0], xs[1]
+    print(a + b == b + a, a - b, abs(a - b), min(a, b), int(a / b * 100))
+    print(True + True, True / 2, -True, True * 1.5, 3 - False)
+    print(f"{a + b:>8.3f}|{a:>5}|{b!r}", str(a + b), "%.1f" % (a / 2))
+@dataclass
+class P:
+    v: int | float = 0
+    def bump(self, by: float) -> "P":
+        self.v += by
+        return self
+    @property
+    def twice(self) -> int | float:
+        return self.v * 2
+main()
+p = P()
+p.bump(0.5).bump(1.5)
+print(p, p.twice, p.twice + 1)
+p2 = P(3)
+p2.v += 1
+print(p2, p2.v % 3, p2.twice - 1)
+try:
+    q: int | float = 0
+    print(1 / q)
+except ZeroDivisionError as e:
+    print(e)
+for t in [[1.0, 2.5], [2.0, 3.5]]:
+    s: int | float = 0
+    for u in t:
+        s += u
+    print(s)

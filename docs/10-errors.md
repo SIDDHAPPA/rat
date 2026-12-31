@@ -30,7 +30,7 @@ done
 ```
 
 - `else` runs if nothing was raised, and `finally` always runs.
-- `except (KeyError, IndexError) as e:` catches several kinds.
+- `except (KeyError, IndexError) as e:` catches several kinds. Without `as`, the brackets can be left out.
 - `except Exception:` catches all ordinary errors, and `except:` catches everything.
 
 ## Raising

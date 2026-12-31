@@ -227,8 +227,8 @@ fn check_python_name(name: &str) -> Result<(), String> {
     if name.is_empty() || name.starts_with(|c: char| c.is_ascii_digit()) || !name.chars().all(|c| c.is_alphanumeric() || c == '_') {
         return Err(format!("`{}` isn't the name of a Python module, as it is in `import`", name));
     }
-    // Rat's own `numpy` has only the usual part.
-    if crate::modules::is_rat_module(name) && name != crate::modules::NUMPY {
+    // Rat's own `numpy` has only the usual part, and programs for Rat 1.1.0 use the others of Python.
+    if crate::modules::is_rat_module(name) && ![crate::modules::NUMPY, "fractions", "queue"].contains(&name) {
         return Err(format!("Rat has its own `{}`", name));
     }
     Ok(())

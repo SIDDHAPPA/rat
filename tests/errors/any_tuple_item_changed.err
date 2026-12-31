@@ -1,0 +1,2 @@
+this changes `t[...]`, but not `a[...]`, which has its own copy
+4:1

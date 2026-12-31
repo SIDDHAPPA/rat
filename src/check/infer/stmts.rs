@@ -371,9 +371,13 @@ impl<'a> Checker<'a> {
                                 }
                             }
                         }
+                        // The name is gone. `check::assign` finds uses after it.
+                        ExprKind::Name(n) if self.lookup_declared(n).is_some() && !crate::scope::is_global(n) => {
+                            self.check_expr(t, None, false);
+                        }
                         _ => {
                             self.diags.push(Diagnostic::new(
-                                "can only `del` list or dict items (`del xs[i]`, `del d[k]`)",
+                                "can only `del` local variables and items of a list or dict (`del xs[i]`, `del d[k]`)",
                                 t.span,
                             ));
                         }
@@ -740,6 +744,9 @@ impl<'a> Checker<'a> {
                     return;
                 }
                 if self.check_operator_assign(stmt, *op, (target, &rt), (value, &rv)) {
+                    return;
+                }
+                if self.check_number_assign(stmt, *op, (target, &rt), (value, &rv)) {
                     return;
                 }
                 match (op, &rt, &rv) {

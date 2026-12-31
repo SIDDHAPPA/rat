@@ -1,0 +1,6 @@
+x = 5
+print(x)
+del x
+def g() -> int:
+    return x
+print(g())

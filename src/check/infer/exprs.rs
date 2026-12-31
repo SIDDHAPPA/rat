@@ -242,7 +242,12 @@ impl<'a> Checker<'a> {
                     {
                         let st = self.check_expr(sub, None, false);
                         if let Some(spec) = format_spec {
-                            let ty = self.store.deep_resolve(&st);
+                            let mut ty = self.store.deep_resolve(&st);
+                            let kind = format_spec::FormatSpec::parse(spec).and_then(|s| s.kind);
+                            if ty.is_int_or_float() && matches!(kind, Some('f' | 'F' | 'e' | 'E' | 'g' | 'G' | '%')) {
+                                // Python shows an `int` as a `float` here.
+                                ty = self.use_as_float(sub);
+                            }
                             if let Err(message) = format_spec::check(spec, &ty) {
                                 let span = spec_span.unwrap_or(sub.span);
                                 self.diags.push(Diagnostic::new(message, span));
@@ -377,6 +382,15 @@ impl<'a> Checker<'a> {
                     UnaryOp::Pos | UnaryOp::BitNot if self.has_python && ri == Type::Any => {
                         let sign = if *op == UnaryOp::Pos { "pos" } else { "~" };
                         self.check_python_sign(expr, inner, sign, &ri).unwrap_or(Type::Any)
+                    }
+                    UnaryOp::Neg | UnaryOp::Pos if ri == Type::Bool || ri.is_int_or_float() => {
+                        self.known_types.insert(inner.id, ri.clone());
+                        let sign = self.new_expr(ExprKind::Int(if *op == UnaryOp::Neg { -1 } else { 1 }), expr.span);
+                        let kind = ExprKind::Binary { op: BinOp::Mul, left: inner.clone(), right: Box::new(sign) };
+                        let new = self.new_expr(kind, expr.span);
+                        let ty = self.put_instead(expr.id, new);
+                        self.known_types.remove(&inner.id);
+                        ty
                     }
                     UnaryOp::Neg | UnaryOp::Pos => {
                         if ri.is_numeric() || ri == Type::Unknown {

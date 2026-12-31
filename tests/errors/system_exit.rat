@@ -1,1 +1,4 @@
-raise SystemExit(1)
+try:
+    raise SystemExit(1)
+except SystemExit:
+    print("no")

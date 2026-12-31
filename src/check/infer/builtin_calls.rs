@@ -3,7 +3,7 @@
 use super::*;
 use crate::check::bytes_methods::{bytes_function, bytes_method, is_binary_mode, BYTES_METHODS, FROM_HEX, SEND_DATA, SEND_FILES, SQL_AS, SQL_ONE, SQL_PARAMS, SQL_ROWS};
 use crate::check::text_methods::{text_method, Arg, TextMethod, TEXT_METHODS};
-use crate::parser::{AT_LEAST, COLUMNS, EXACTLY, FORMAT, JSON_DUMPS, JSON_LOADS, MERGE, NO_NAMES, SET_SLICE, SHOW_REPR, SHOW_STR, TYPE_NAME, UNPACK};
+use crate::parser::{AT_LEAST, COLUMNS, EXACTLY, FORMAT, JSON_DUMPS, JSON_LOADS, MERGE, NO_NAMES, NUMBER, SET_SLICE, SHOW_REPR, SHOW_STR, TYPE_NAME, TYPE_SHOWN, UNPACK};
 
 /// Rust can compare and copy tuples of up to 12 items.
 const MOST_ZIPPED: usize = 12;
@@ -867,6 +867,8 @@ impl<'a> Checker<'a> {
             "pow" => (&["", "", ""], 2),
             "divmod" | AT_LEAST | EXACTLY | MERGE | UNPACK => (&["", ""], 2),
             NO_NAMES => (&["", "", ""], 3),
+            NUMBER => (&["", "", ""], 3),
+            TYPE_NAME | TYPE_SHOWN => (&[""], 1),
             "open" => (&["file", "mode"], 1),
             _ => return Type::Unknown,
         };
@@ -1008,6 +1010,7 @@ impl<'a> Checker<'a> {
                 match t {
                     Type::Float => Type::Float,
                     Type::Int | Type::Bool => Type::Int,
+                    t if t.is_int_or_float() => t,
                     Type::Unknown => Type::Unknown,
                     Type::Var(_) => {
                         let _ = self.store.unify(&t, &Type::Int);
@@ -1077,6 +1080,7 @@ impl<'a> Checker<'a> {
                     Type::Float => Type::Float,
                     Type::Int | Type::Bool if float_start => Type::Float,
                     Type::Int | Type::Bool => Type::Int,
+                    t if t.is_int_or_float() => if float_start { Type::Float } else { t },
                     Type::Unknown => Type::Unknown,
                     Type::Var(_) => {
                         self.pending_numbers.push((self.cur_fn_id, item.clone(), a.value.span));
@@ -1280,6 +1284,29 @@ impl<'a> Checker<'a> {
                 _ => Type::Unknown,
             },
             TYPE_NAME => Type::Str,
+            NUMBER => match &args[0].value.kind {
+                ExprKind::Str(op) if op != "/" && !tys[1..].contains(&Type::Float) => Type::union(vec![Type::Int, Type::Float]),
+                _ => Type::Float,
+            },
+            TYPE_SHOWN => {
+                let ty = self.store.deep_resolve(&tys[0]);
+                let inner = if let Type::Optional(t) = &ty { t } else { &ty };
+                let is_known = match inner {
+                    Type::Class(c) | Type::GenericClass(c, _) => {
+                        const SAME: [&str; 7] = ["collections__Counter", "collections__deque", "collections__defaultdict",
+                            "datetime__datetime", "datetime__date", "datetime__timedelta", "datetime__time"];
+                        let module = c.rsplit_once("__").map_or("", |(m, _)| m);
+                        !crate::modules::is_rat_module(module) || SAME.contains(&c.as_str())
+                    }
+                    Type::File | Type::BinaryFile => false,
+                    _ => true,
+                };
+                if !is_known {
+                    let message = format!("can't show the type of a `{}`", inner.display());
+                    self.diags.push(Diagnostic::new(message, args[0].value.span));
+                }
+                Type::Str
+            }
             MERGE => self.merged_dict((args[0].value.span, &tys[0]), (args[1].value.span, &tys[1])),
             "ord" => {
                 self.check_arg_type("`ord` argument", args.first().unwrap(), &tys[0], Type::Str);
@@ -1318,6 +1345,7 @@ impl<'a> Checker<'a> {
                 match t {
                     Type::Float if digits.is_some() => Type::Float,
                     Type::Float | Type::Int | Type::Bool => Type::Int,
+                    t if t.is_int_or_float() => if digits.is_some() { t } else { Type::Int },
                     Type::Unknown | Type::Var(_) => Type::Unknown,
                     _ => {
                         bad_type(self, "a number", a, &t);

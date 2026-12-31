@@ -156,6 +156,7 @@ pub fn load_project_as(
         return Err((diags, map));
     }
     pick_variants(&mut program, main_name);
+    mark_order_bounds(&mut program);
     drop_unused(&mut program, &map);
     if let Err(diags) = crate::bases::put_in_line(&mut program) {
         return Err((diags, map));
@@ -196,6 +197,9 @@ fn drop_unused(program: &mut Program, map: &SourceMap) {
         // The checker chooses between them.
         if names.iter().any(|n| n == PROD) {
             names.push(PROD_FLOAT.to_string());
+        }
+        for name in WHOLE_STATISTICS.iter().filter(|n| names.iter().any(|m| m == *n)).map(|n| format!("{}_whole", n)).collect::<Vec<_>>() {
+            names.push(name);
         }
         if names.iter().any(|n| n == crate::argparse::NAMESPACE) {
             names.push(crate::argparse::KNOWN.to_string());
@@ -264,6 +268,8 @@ fn bundled_module(name: &str) -> Option<&'static str> {
         "glob" => include_str!("std/glob.rat"),
         "hashlib" => include_str!("std/hashlib.rat"),
         "heapq" => include_str!("std/heapq.rat"),
+        "fractions" => include_str!("std/fractions.rat"),
+        "queue" => include_str!("std/queue.rat"),
         "hmac" => include_str!("std/hmac.rat"),
         "itertools" => include_str!("std/itertools.rat"),
         "json" => include_str!("std/json.rat"),
@@ -321,9 +327,9 @@ pub fn show_module_names(text: &str) -> String {
     out
 }
 
-const BUNDLED: [&str; 36] = [
-    "argparse", "asyncio", "bisect", "collections", "copy", "csv", "dataclasses", "datetime", "enum", "functools", "glob", "heapq",
-    "itertools", "json", "logging", "math", "operator", "os", "pathlib", "random", "re", "statistics", "string", "sys", "textwrap",
+const BUNDLED: [&str; 38] = [
+    "argparse", "asyncio", "bisect", "collections", "copy", "csv", "dataclasses", "datetime", "enum", "fractions", "functools", "glob", "heapq",
+    "itertools", "json", "logging", "math", "operator", "os", "pathlib", "queue", "random", "re", "statistics", "string", "sys", "textwrap",
     "time", "typing", "abc", "web", "requests", "base64", "hashlib", "hmac", "sqlite3", "subprocess", "numpy",
 ];
 
@@ -377,6 +383,9 @@ const MORE_MATH: &str = "_math";
 /// `math.prod` for ints and for floats.
 pub const PROD: &str = "_math__prod";
 pub const PROD_FLOAT: &str = "_math__prod_float";
+/// Functions of `statistics` with another one for ints, called `..._whole`.
+pub const WHOLE_STATISTICS: [&str; 4] =
+    ["statistics__mean", "statistics__median", "statistics__variance", "statistics__pvariance"];
 /// The same for `os`, and the module `os.path`.
 const MORE_OS: &str = "_os";
 const OS_PATH: &str = "_ospath";
@@ -512,23 +521,42 @@ fn pick_variant(name: &str, args: &mut Vec<CallArg>, fresh: &mut dyn FnMut() -> 
         _ => Some(format!("{}_any", name)),
     };
     let is_plain = args.iter().all(|a| a.name.is_none());
+    let is_star = |a: &CallArg| match &a.value.kind {
+        ExprKind::Call { callee, .. } => matches!(&callee.kind, ExprKind::Name(n) if n == crate::parser::STAR),
+        _ => false,
+    };
+    let has_star = args.iter().any(is_star);
     match name {
         "itertools__combinations" | "itertools__permutations" | "itertools__combinations_with_replacement" => by_size(args),
         "itertools__product" => match args.as_mut_slice() {
-            [xs, CallArg { name: Some(n), value: Expr { kind: ExprKind::Int(2), .. }, .. }] if n == "repeat" => {
-                let mut again = xs.clone();
-                fn refresh(e: &mut Expr, fresh: &mut dyn FnMut() -> NodeId, is_plain: &mut bool) {
-                    e.id = fresh();
-                    *is_plain &= matches!(e.kind, ExprKind::Name(_) | ExprKind::Int(_) | ExprKind::Str(_) | ExprKind::Bool(_)
-                        | ExprKind::Float(_) | ExprKind::List(_) | ExprKind::Tuple(_) | ExprKind::Unary { .. });
-                    e.children_mut().into_iter().for_each(|c| refresh(c, fresh, is_plain));
-                }
-                let mut is_plain = true;
-                refresh(&mut again.value, fresh, &mut is_plain);
-                is_plain.then(|| args[1] = again).map(|()| "itertools__product2".to_string())
+            [_, CallArg { name: Some(n), value: Expr { kind: ExprKind::Int(times @ (2 | 3)), .. }, .. }] if n == "repeat" && !has_star => {
+                let variant = if *times == 2 { "itertools__product_twice" } else { "itertools__product_thrice" };
+                args.pop();
+                Some(variant.to_string())
             }
-            [_, _] | [_, _, _] if is_plain => Some(format!("{}{}", name, args.len())),
-            _ => None,
+            [_, _] | [_, _, _] if is_plain && !has_star => {
+                Some(format!("{}{}", name, args.len()))
+            }
+            // `product(*lists)`
+            [first] | [first, CallArg { name: Some(_), .. }] if is_star(first) => {
+                if let ExprKind::Call { args: inner, .. } = &mut first.value.kind {
+                    first.value = inner.remove(0).value;
+                }
+                Some("itertools__product_any".to_string())
+            }
+            _ if has_star => None,
+            _ => {
+                let repeat = args.iter().position(|a| a.name.as_deref() == Some("repeat")).map(|i| args.remove(i));
+                let span = args.first()?.span;
+                let lists = std::mem::take(args).into_iter().map(|a| {
+                    let callee = Box::new(Expr { id: fresh(), kind: ExprKind::Name("list".to_string()), span });
+                    Expr { id: fresh(), kind: ExprKind::Call { callee, args: vec![a] }, span }
+                });
+                let lists = ExprKind::List(lists.collect());
+                args.push(CallArg { name: None, value: Expr { id: fresh(), kind: lists, span }, span });
+                args.extend(repeat);
+                Some("itertools__product_any".to_string())
+            }
         },
         "collections__defaultdict" => {
             let [first, rest @ ..] = args.as_slice() else { return None };
@@ -563,6 +591,57 @@ fn pick_variant(name: &str, args: &mut Vec<CallArg>, fresh: &mut dyn FnMut() -> 
         "itertools__chain__from_iterable" => Some("itertools__chain_from_iterable".to_string()),
         "functools__reduce" if args.len() == 3 => Some("functools__reduce_from".to_string()),
         _ => None,
+    }
+}
+
+/// Stands in front of the name of a protocol that only asks for comparisons.
+pub const ORDER: &str = "__rat_order ";
+
+/// Marks the `Comparable` of `[T: Comparable]` if that protocol only asks for comparisons, which
+/// numbers and texts have too.
+fn mark_order_bounds(program: &mut Program) {
+    let order = ["__lt__", "__gt__", "__le__", "__ge__", "__eq__"];
+    let is_order = |c: &ClassDef| {
+        let is_protocol = c.base.as_ref().is_some_and(|(b, _)| b == "Protocol");
+        is_protocol && c.fields.is_empty() && !c.methods.is_empty() && c.methods.iter().all(|m| order.contains(&m.name.as_str()))
+    };
+    let names: HashSet<String> = program.items.iter().filter_map(|item| match item {
+        TopItem::Class(c) if is_order(c) => Some(c.name.clone()),
+        _ => None,
+    }).collect();
+    fn calls_order(e: &Expr, order: &[&str]) -> bool {
+        matches!(&e.kind, ExprKind::Attr { name, .. } if order.contains(&name.as_str())) || e.children().into_iter().any(|c| calls_order(c, order))
+    }
+    fn uses_order(stmts: &[Stmt], order: &[&str]) -> bool {
+        stmts.iter().any(|s| {
+            s.own_exprs().into_iter().any(|e| calls_order(e, order)) || s.blocks().into_iter().any(|b| uses_order(b, order))
+        })
+    }
+    // `a.__lt__(b)` needs the protocol itself.
+    let is_used = program.items.iter().any(|item| match item {
+        TopItem::Func(f) => uses_order(&f.body, &order),
+        TopItem::Class(c) => c.methods.iter().any(|m| uses_order(&m.body, &order)),
+        _ => false,
+    });
+    if is_used {
+        return;
+    }
+    let mark = |params: &mut Vec<TypeParam>| {
+        for (bound, _) in params.iter_mut().filter_map(|p| p.bound.as_mut()) {
+            if names.contains(bound) {
+                *bound = format!("{}{}", ORDER, bound);
+            }
+        }
+    };
+    for item in &mut program.items {
+        match item {
+            TopItem::Func(f) => mark(&mut f.type_params),
+            TopItem::Class(c) => {
+                mark(&mut c.type_params);
+                c.methods.iter_mut().for_each(|m| mark(&mut m.type_params));
+            }
+            _ => {}
+        }
     }
 }
 
@@ -612,7 +691,9 @@ fn pick_variants(program: &mut Program, main_name: &str) {
     }
     fn in_fn(f: &mut FnDef, known: &Known, fresh: &mut dyn FnMut() -> NodeId) {
         f.params.iter_mut().filter_map(|p| p.default.as_mut()).for_each(|d| in_expr(d, known, fresh));
+        known.enter(f);
         in_block(&mut f.body, known, fresh);
+        known.leave();
     }
     let known = Known::new(program, main_name);
     let mut next_id = program.next_id;

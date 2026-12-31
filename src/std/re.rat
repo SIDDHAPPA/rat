@@ -26,10 +26,17 @@ class error(Exception):
 
 
 class Match:
-    def __init__(self, ends: list[int], texts: list[str], names: list[tuple[str, int]]) -> None:
+    def __init__(self, ends: list[int], texts: list[str], names: list[tuple[str, int]], whole: Optional[str] = None) -> None:
         self.ends = ends
         self.texts = texts
         self.names = names
+        self.whole = whole
+
+    @property
+    def string(self) -> str:
+        if self.whole is None:
+            raise ValueError("`string` is only there for a match of `search`, `match` and `fullmatch`")
+        return self.whole
 
     def number(self, which: int | str) -> int:
         if isinstance(which, int):
@@ -86,8 +93,8 @@ def matches(pattern: str, flags: int, text: str, how: int, most: int) -> list[Ma
 
 
 def first(pattern: str, flags: int, text: str, how: int) -> Optional[Match]:
-    for m in matches(pattern, flags, text, how, 1):
-        return m
+    for ends, texts in find(pattern, flags, text, how, 1):
+        return Match(ends, texts, names_of(pattern, flags), text)
     return None
 
 

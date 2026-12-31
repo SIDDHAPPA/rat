@@ -1,0 +1,14 @@
+a = [[1], [2]]
+def f(ls: list[list[list[int]]]) -> list[list[int]]:
+    return ls[0]
+b = f([a[:]])
+b.append([5])
+c = f([[[1]], a])
+c[0].append(3)
+print(a, b, c)
+def g(x: list[int], n: int) -> list[int]:
+    return x
+g([1, 2], 3).append(4)
+d = g([7], 1)
+d.append(8)
+print(d)

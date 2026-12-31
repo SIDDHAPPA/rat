@@ -1,0 +1,9 @@
+from typing import Any, Protocol
+class Cmp(Protocol):
+    def __lt__(self, other: Any, /) -> bool: ...
+class N:
+    pass
+def low[T: Cmp](a: T, b: T) -> T:
+    return b if b < a else a
+print(low(1, 2))
+print(low(N(), N()))

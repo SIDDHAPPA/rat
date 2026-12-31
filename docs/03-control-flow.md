@@ -177,7 +177,7 @@ inside main
 ## `pass`, `del` and `assert`
 
 - `pass` does nothing, where a block needs a statement.
-- `del xs[0]`, `del d["key"]` and `del xs[1:3]` remove items.
+- `del xs[0]`, `del d["key"]` and `del xs[1:3]` remove items. In a function, `del x` ends the use of a variable: reading it after that is an error, until it gets a new value.
 - `assert condition, "message"` raises `AssertionError` if the condition is false.
 
 Next: [Functions](04-functions.md)

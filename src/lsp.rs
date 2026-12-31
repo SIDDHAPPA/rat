@@ -1259,6 +1259,7 @@ const STD_NAMES: &[(&str, &str)] = &[
     ("csv", "DictReader DictWriter reader writer"),
     ("dataclasses", "asdict astuple dataclass field replace"),
     ("datetime", "date datetime timedelta"),
+    ("fractions", "Fraction"),
     ("functools", "cache lru_cache partial reduce wraps"),
     ("glob", "glob"),
     ("hashlib", "file_digest md5 new pbkdf2_hmac sha1 sha224 sha256 sha384 sha512"),
@@ -1297,7 +1298,8 @@ const STD_NAMES: &[(&str, &str)] = &[
          normpath realpath relpath split splitext",
     ),
     ("pathlib", "Path"),
-    ("random", "choice choices expovariate gauss randint random randrange sample seed shuffle uniform"),
+    ("queue", "Empty Full LifoQueue PriorityQueue Queue SimpleQueue"),
+    ("random", "Random choice choices expovariate gauss randint random randrange sample seed shuffle uniform"),
     (
         "re",
         "DOTALL I IGNORECASE M MULTILINE S VERBOSE X compile escape findall finditer fullmatch \

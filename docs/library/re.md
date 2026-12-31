@@ -17,7 +17,7 @@ print(re.findall(r"\d+", "3 cats, 12 dogs"))
 ['3', '12']
 ```
 
-Write patterns as raw text, with an `r` in front: `r"\d+"`. Then a backslash is just a backslash.
+Write patterns as raw text, with an `r` in front: `r"\d+"`. Then a backslash is just a backslash. Where a function takes a pattern, it can also be one from `re.compile`.
 
 ## Patterns
 

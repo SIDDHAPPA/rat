@@ -2,8 +2,8 @@
 
 use super::*;
 use crate::check::bytes_methods::{bytes_function, is_binary_mode, TO_BYTES};
-use crate::parser::{AT_LEAST, COLUMNS, EXCEPTION, EXACTLY, FOLD, FORMAT, JSON_DUMPS, JSON_LOADS, MERGE, NAMED_STAR, NO_NAMES, TYPE_NAME, UNPACK, YIELD};
-use crate::modules::{requests_help, PROD, PROD_FLOAT};
+use crate::parser::{AT_LEAST, COLUMNS, EXCEPTION, EXACTLY, FOLD, FORMAT, JSON_DUMPS, JSON_LOADS, MERGE, NAMED_STAR, NO_NAMES, NUMBER, TYPE_NAME, TYPE_SHOWN, UNPACK, YIELD};
+use crate::modules::{requests_help, PROD, PROD_FLOAT, WHOLE_STATISTICS};
 
 /// The class of what the functions of `requests` return.
 pub(super) const RESPONSE: &str = "requests__Response";
@@ -115,6 +115,9 @@ impl<'a> Checker<'a> {
             return ty;
         }
         if let Some(ty) = self.check_dataclass_call(call_id, callee, args, span) {
+            return ty;
+        }
+        if let Some(ty) = self.check_whole_statistics(call_id, callee, args, span) {
             return ty;
         }
         if let Some(ty) = self.check_float_prod(call_id, callee, args, span) {
@@ -787,7 +790,7 @@ impl<'a> Checker<'a> {
         if name.starts_with(crate::parser::ANY) {
             return self.check_any_call(call_id, name, args);
         }
-        if BUILTIN_NAMES.contains(&name.as_str()) || matches!(name.as_str(), AT_LEAST | COLUMNS | EXACTLY | FORMAT | JSON_DUMPS | JSON_LOADS | MERGE | NO_NAMES | TYPE_NAME | UNPACK) {
+        if BUILTIN_NAMES.contains(&name.as_str()) || matches!(name.as_str(), AT_LEAST | COLUMNS | EXACTLY | FORMAT | JSON_DUMPS | JSON_LOADS | MERGE | NO_NAMES | NUMBER | TYPE_NAME | TYPE_SHOWN | UNPACK) {
             return self.check_builtin_call(call_id, name, args, span);
         }
 
@@ -980,6 +983,33 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// `statistics.mean` of ints gives an `int` where it can, so it is another function.
+    /// `statistics.stdev` and others make floats of ints.
+    fn check_whole_statistics(&mut self, call_id: NodeId, callee: &Expr, args: &[CallArg], span: Span) -> Option<Type> {
+        const FLOAT: [&str; 4] =
+            ["statistics__fmean", "statistics__geometric_mean", "statistics__stdev", "statistics__pstdev"];
+        let ExprKind::Name(name) = &callee.kind else { return None };
+        let has_whole = WHOLE_STATISTICS.contains(&name.as_str());
+        let ([data], true) = (args, has_whole || FLOAT.contains(&name.as_str())) else { return None };
+        let errors = self.diags.len();
+        let ty = self.check_expr(&data.value, None, false);
+        self.diags.truncate(errors);
+        let is_whole = match self.store.deep_resolve(&ty).iter_item_type()? {
+            Type::Int => has_whole,
+            t if t.is_int_or_float() && name != "statistics__median" => false,
+            _ => return None,
+        };
+        let name = if is_whole { format!("{}_whole", name) } else { name.clone() };
+        let callee = Box::new(self.new_expr(ExprKind::Name(name), callee.span));
+        let mut value = self.copy_expr(&data.value);
+        if !is_whole {
+            value = self.list_from(value, |this, x| this.hidden_call("float", vec![x]));
+        }
+        let args = vec![CallArg { name: data.name.clone(), value, span: data.span }];
+        let call = self.new_expr(ExprKind::Call { callee, args }, span);
+        Some(self.put_instead(call_id, call))
+    }
+
     /// `math.prod` of floats, or with a float to start from, is another function.
     fn check_float_prod(&mut self, call_id: NodeId, callee: &Expr, args: &[CallArg], span: Span) -> Option<Type> {
         if !matches!(&callee.kind, ExprKind::Name(n) if n == PROD) {
@@ -1081,6 +1111,14 @@ impl<'a> Checker<'a> {
             let t = self.check_expr(&a.value, Some(&Type::Float), false);
             let t = self.out_of_any(&a.value, &Type::Float, t);
             let rt = self.store.deep_resolve(&t);
+            if rt.is_int_or_float() {
+                if matches!(name, "floor" | "ceil") {
+                    let new = self.round_number(&a.value, name == "ceil");
+                    return self.put_instead(call_id, new);
+                }
+                self.use_as_float(&a.value);
+                continue;
+            }
             if !rt.is_numeric() && rt != Type::Unknown {
                 self.diags.push(Diagnostic::new(
                     format!("`math.{}` expects a number, got `{}`", name, rt.display()),

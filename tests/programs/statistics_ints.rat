@@ -1,0 +1,32 @@
+import statistics
+from statistics import mean, median
+import math
+xs = [1, 2, 3, 6]
+print(mean(xs), mean([1, 2]), median(xs), median([3, 1, 2]), median((4, 5)), statistics.variance([1, 2, 3]), statistics.variance(xs), statistics.pvariance([2, 4]), statistics.pvariance([1, 2, 5]))
+print(statistics.fmean(xs), statistics.stdev(xs), statistics.pstdev(xs), mean([1.0, 2.0]), median([1.5, 2.5, 9.0]))
+print(math.sqrt(mean(xs)), f"{mean(xs):.2f} {mean(xs)}", mean(xs) + 1, mean(xs) / 2, round(mean([1, 2, 2]), 2), round(mean([1, 2, 2])))
+def avg(xs: list[int]) -> float:
+    return mean(xs) / 2
+print(avg([1, 2]))
+def rows(xs: list[list[int]]) -> list[float]:
+    return [mean(x) + 0.5 for x in xs]
+print(rows([[1, 2], [3, 5]]))
+means = [mean(x) for x in [[1, 2], [3, 5]]]
+print(means, sum(means), max(means), sorted(means))
+d: dict[str, float] = {}
+d["a"] = mean([1, 2])
+print(d)
+print(mean(len(w) for w in ["a", "bcd"]), mean(data=[1, 1]), statistics.variance([10**6, 3 * 10**6, 7]))
+if mean(xs) > 2.5:
+    print("yes")
+def r2(xs: list[list[int]]) -> list[float]:
+    return [mean(x) for x in xs]
+print(r2([[1, 2], [2, 5]]))
+try:
+    empty: list[int] = []
+    mean(empty)
+except statistics.StatisticsError as e:
+    print(e)
+print(math.floor(mean(xs)), math.ceil(mean([1, 2])), math.floor(mean([-1, -2])), math.ceil(-mean([1, 2])), math.log(mean(xs)))
+ys: list[int | float] = [1, 2.5]
+print(mean(ys), statistics.stdev(ys), statistics.geometric_mean([2, 8]))

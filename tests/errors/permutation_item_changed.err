@@ -1,2 +1,2 @@
-this changes `q`, but not `a[...]`, which has its own copy
+changing `q` here won't change the list
 5:9

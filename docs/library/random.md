@@ -92,4 +92,21 @@ True 5 2
 ['ace', 'king', 'queen']
 ```
 
-For the same seed, Rat and Python give different numbers.
+## Several generators
+
+### `Random(seed: int = None)`
+
+A generator of its own, with all the methods above. Others don't change its numbers, and for the same seed, they are the same as in Python. It needs a Rat newer than 1.1.0.
+
+```python
+from random import Random
+
+dice = Random(7)
+print([dice.randint(1, 6) for _ in range(5)], round(dice.random(), 4))
+```
+
+```text
+[3, 2, 4, 6, 1] 0.0724
+```
+
+The functions of the module, such as `random.seed(7)` and `random.random()`, are faster and give other numbers than Python for the same seed.

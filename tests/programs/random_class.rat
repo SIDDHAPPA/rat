@@ -1,0 +1,15 @@
+import random
+from random import Random
+r = random.Random(42)
+print([r.randint(1, 100) for _ in range(5)], r.random(), r.uniform(1, 2), r.gauss(0, 1), r.gauss(0, 1), r.gauss(5, 2))
+print(r.choice(["a", "b", "c"]), r.sample([i for i in range(50)], 4), r.sample([1, 2, 3, 4], 3), r.choices([1, 2, 3], k=4), r.choices([1, 2], [0.9, 0.1], k=3))
+x = [1, 2, 3, 4, 5]
+r.shuffle(x)
+print(x, r.randrange(10), r.randrange(5, 50, 5), r.randrange(2**40), r.expovariate(2.0))
+a, b = Random(1), Random(1)
+print(a.random() == b.random(), a.random())
+a.seed(7)
+print(a.randint(0, 9))
+random.seed(42)
+print(random.randint(1, 100))
+print(0 <= Random().random() < 1)

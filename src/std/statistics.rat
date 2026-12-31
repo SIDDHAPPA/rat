@@ -14,6 +14,17 @@ def mean(data: list[float]) -> float:
     return exact_mean(data)
 
 
+def mean_whole(data: list[int]) -> int | float:
+    n = len(data)
+    if n == 0:
+        raise StatisticsError("mean requires at least one data point")
+    # Adding them all up could give too large a number.
+    rest = sum([x % n for x in data])
+    if rest % n == 0:
+        return sum([x // n for x in data]) + rest // n
+    return exact_mean([float(x) for x in data])
+
+
 def fmean(data: list[float]) -> float:
     if len(data) == 0:
         raise StatisticsError("fmean requires at least one data point")
@@ -30,6 +41,16 @@ def geometric_mean(data: list[float]) -> float:
 
 
 def median(data: list[float]) -> float:
+    n = len(data)
+    if n == 0:
+        raise StatisticsError("no median for empty data")
+    xs = sorted(data)
+    if n % 2 == 1:
+        return xs[n // 2]
+    return (xs[n // 2 - 1] + xs[n // 2]) / 2
+
+
+def median_whole(data: list[int]) -> int | float:
     n = len(data)
     if n == 0:
         raise StatisticsError("no median for empty data")
@@ -65,6 +86,31 @@ def mode[T: Hashable](data: list[T]) -> T:
     if len(data) == 0:
         raise StatisticsError("no mode for empty data")
     return multimode(data)[0]
+
+
+def whole_variance(data: list[int], by: int) -> int | float:
+    n = len(data)
+    try:
+        middle = sum(data) // n
+        rest = sum(data) - middle * n
+        squares = sum([(x - middle) ** 2 for x in data])
+        if rest * rest % n == 0 and (squares - rest * rest // n) % by == 0:
+            return (squares - rest * rest // n) // by
+    except OverflowError:
+        pass
+    return exact_variance([float(x) for x in data], float(by))
+
+
+def variance_whole(data: list[int]) -> int | float:
+    if len(data) < 2:
+        raise StatisticsError("variance requires at least two data points")
+    return whole_variance(data, len(data) - 1)
+
+
+def pvariance_whole(data: list[int]) -> int | float:
+    if len(data) == 0:
+        raise StatisticsError("pvariance requires at least one data point")
+    return whole_variance(data, len(data))
 
 
 def variance(data: list[float]) -> float:

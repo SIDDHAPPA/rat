@@ -1,0 +1,6 @@
+from itertools import product
+from typing import Iterator
+a = [[1], [2]]
+for p in product(a, repeat=4):
+    p[0].append(9)
+print(a)

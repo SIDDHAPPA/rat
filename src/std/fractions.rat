@@ -1,0 +1,177 @@
+import math
+
+extern def ratio_of(x: float) -> tuple[int, int] = "rat_float_ratio"
+
+
+def parts_of(text: str) -> tuple[int, int]:
+    s = text.strip()
+    bad = f"Invalid literal for Fraction: {text!r}"
+    if "/" in s:
+        top, bottom = s.split("/", 1)
+        if not bottom.isdigit() or not top.lstrip("+-").isdigit() or len(top) - len(top.lstrip("+-")) > 1:
+            raise ValueError(bad)
+        return (int(top), int(bottom))
+    number, power = s, 0
+    if "e" in s.lower():
+        number, tail = s.lower().split("e", 1)
+        if not tail.lstrip("+-").isdigit():
+            raise ValueError(bad)
+        power = int(tail)
+    sign = -1 if number.startswith("-") else 1
+    if number.startswith("-") or number.startswith("+"):
+        number = number[1:]
+    whole, dot, rest = number.partition(".")
+    if not (whole + rest).isdigit():
+        raise ValueError(bad)
+    power -= len(rest)
+    top_number = sign * int(whole + rest)
+    if power >= 0:
+        return (top_number * int("1" + "0" * power), 1)
+    return (top_number, int("1" + "0" * -power))
+
+
+class Fraction:
+    numerator: int
+    denominator: int
+
+    def __init__(self, numerator: "int | float | str | Fraction" = 0, denominator: "int | Fraction | None" = None) -> None:
+        top, bottom = 0, 1
+        if isinstance(numerator, int):
+            top = numerator
+        elif isinstance(numerator, Fraction):
+            top, bottom = numerator.numerator, numerator.denominator
+        elif denominator is not None:
+            raise TypeError("both arguments should be Rational instances")
+        elif isinstance(numerator, float):
+            top, bottom = ratio_of(numerator)
+        else:
+            top, bottom = parts_of(numerator)
+        if denominator is not None:
+            if isinstance(denominator, int):
+                bottom *= denominator
+            else:
+                top *= denominator.denominator
+                bottom *= denominator.numerator
+        if bottom == 0:
+            raise ZeroDivisionError(f"Fraction({top}, 0)")
+        by = math.gcd(top, bottom)
+        if bottom < 0:
+            by = -by
+        self.numerator = top // by
+        self.denominator = bottom // by
+
+    def __repr__(self) -> str:
+        return f"Fraction({self.numerator}, {self.denominator})"
+
+    def __str__(self) -> str:
+        if self.denominator == 1:
+            return str(self.numerator)
+        return f"{self.numerator}/{self.denominator}"
+
+    def __add__(self, other: "Fraction | int") -> "Fraction":
+        o = as_fraction(other)
+        return Fraction(self.numerator * o.denominator + o.numerator * self.denominator, self.denominator * o.denominator)
+
+    def __radd__(self, other: int) -> "Fraction":
+        return self + other
+
+    def __sub__(self, other: "Fraction | int") -> "Fraction":
+        o = as_fraction(other)
+        return Fraction(self.numerator * o.denominator - o.numerator * self.denominator, self.denominator * o.denominator)
+
+    def __rsub__(self, other: int) -> "Fraction":
+        return Fraction(other) - self
+
+    def __mul__(self, other: "Fraction | int") -> "Fraction":
+        o = as_fraction(other)
+        return Fraction(self.numerator * o.numerator, self.denominator * o.denominator)
+
+    def __rmul__(self, other: int) -> "Fraction":
+        return self * other
+
+    def __truediv__(self, other: "Fraction | int") -> "Fraction":
+        o = as_fraction(other)
+        return Fraction(self.numerator * o.denominator, self.denominator * o.numerator)
+
+    def __rtruediv__(self, other: int) -> "Fraction":
+        return Fraction(other) / self
+
+    def __floordiv__(self, other: "Fraction | int") -> int:
+        o = as_fraction(other)
+        return (self.numerator * o.denominator) // (self.denominator * o.numerator)
+
+    def __mod__(self, other: "Fraction | int") -> "Fraction":
+        o = as_fraction(other)
+        return self - o * (self // o)
+
+    def __pow__(self, power: int) -> "Fraction":
+        if power >= 0:
+            return Fraction(self.numerator**power, self.denominator**power)
+        if self.numerator == 0:
+            raise ZeroDivisionError(f"Fraction({self.denominator**-power}, 0)")
+        return Fraction(self.denominator**-power, self.numerator**-power)
+
+    def __neg__(self) -> "Fraction":
+        return Fraction(-self.numerator, self.denominator)
+
+    def __abs__(self) -> "Fraction":
+        return Fraction(abs(self.numerator), self.denominator)
+
+    def __eq__(self, other: "Fraction") -> bool:
+        return self.numerator == other.numerator and self.denominator == other.denominator
+
+    def __hash__(self) -> int:
+        return hash((self.numerator, self.denominator))
+
+    def __lt__(self, other: "Fraction") -> bool:
+        return self.numerator * other.denominator < other.numerator * self.denominator
+
+    def __le__(self, other: "Fraction") -> bool:
+        return self.numerator * other.denominator <= other.numerator * self.denominator
+
+    def __gt__(self, other: "Fraction") -> bool:
+        return self.numerator * other.denominator > other.numerator * self.denominator
+
+    def __ge__(self, other: "Fraction") -> bool:
+        return self.numerator * other.denominator >= other.numerator * self.denominator
+
+    def __bool__(self) -> bool:
+        return self.numerator != 0
+
+    def __float__(self) -> float:
+        return self.numerator / self.denominator
+
+    def __int__(self) -> int:
+        size = abs(self.numerator) // self.denominator
+        return size if self.numerator >= 0 else -size
+
+    def is_integer(self) -> bool:
+        return self.denominator == 1
+
+    def as_integer_ratio(self) -> tuple[int, int]:
+        return (self.numerator, self.denominator)
+
+    def limit_denominator(self, max_denominator: int = 1000000) -> "Fraction":
+        if max_denominator < 1:
+            raise ValueError("max_denominator should be at least 1")
+        if self.denominator <= max_denominator:
+            return Fraction(self.numerator, self.denominator)
+        p0, q0, p1, q1 = 0, 1, 1, 0
+        n, d = self.numerator, self.denominator
+        while True:
+            a = n // d
+            q2 = q0 + a * q1
+            if q2 > max_denominator:
+                break
+            p0, q0, p1, q1 = p1, q1, p0 + a * p1, q2
+            n, d = d, n - a * d
+        k = (max_denominator - q0) // q1
+        if 2 * d * (q0 + k * q1) <= self.denominator:
+            return Fraction(p1, q1)
+        return Fraction(p0 + k * p1, q0 + k * q1)
+
+
+def as_fraction(x: "Fraction | int") -> Fraction:
+    if isinstance(x, int):
+        return Fraction(x)
+    return x

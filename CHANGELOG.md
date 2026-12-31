@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- Arithmetic with `int | float` values and with `bool`s, as in Python: `total += x`, `count += name in seen`, `sum(prices)`, `round(x, 2)`, `f"{x:.2f}"`.
+- `statistics.mean`, `median`, `variance` and `pvariance` of whole numbers give an `int` if the result is whole, as in Python. Before, `mean([1, 3])` gave `2.0`. `fmean`, `stdev` and `pstdev` take whole numbers too.
+- The new modules [`fractions`](https://ratlang.github.io/library/fractions.html) and [`queue`](https://ratlang.github.io/library/queue.html), and the class `random.Random`, which gives the same numbers as Python for the same seed.
+- `itertools.permutations`, `combinations` and `combinations_with_replacement` give real tuples for every length. `product` takes any number of lists, `product(*lists)`, and any `repeat`.
+- `re.search(PATTERN, text)` and the other functions of `re` take a compiled pattern, and a match has `string`.
+- `(*a, b)` makes a tuple.
+- A change to an item of a `tuple[T, ...]`, as in `t = tuple(rows)` and `t[0].append(9)`, and of a list given inside another list, as in `f([row]).append(9)`, is an error. Before, it was lost without a word.
+- `import` inside a function, `del x` for a variable of a function, `except ValueError, TypeError:` without brackets, `raise SystemExit(1)`, `/` at the end of parameters, and types such as `typing.Counter[int]`.
+- `print(type(x))` shows `<class 'int'>`, as in Python.
+- A function that calls itself needs no return type if a `return` above the call shows it.
+- `tuple` alone as the type of a parameter works if calls pass tuples of different lengths.
+- A protocol that only compares, such as one with `__lt__`, accepts numbers and texts.
+
 ## 1.1.0
 
 - Rat has its own [`numpy`](https://ratlang.github.io/library/numpy.html), which needs no Python: arrays, matrices, statistics and random numbers, with the names and results of NumPy. A program made with `rat build` contains it.

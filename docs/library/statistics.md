@@ -1,6 +1,6 @@
 # statistics
 
-Averages, and how far numbers are spread. The functions that calculate take a `list[float]`. If there are not enough numbers, they raise `StatisticsError`, which is a `ValueError`.
+Averages, and how far numbers are spread. The functions that calculate take a list of `float` or `int`. If there are not enough numbers, they raise `StatisticsError`, which is a `ValueError`.
 
 ```python
 import statistics
@@ -19,11 +19,11 @@ The median tells more here: one slow day moves the average, but not the middle.
 
 ### `mean(data: list[float]) -> float`
 
-The average. In Rat it is always a `float`.
+The average. For a list of `int`, a whole result is an `int`, as in Python: `mean([1, 3])` is `2`, and `mean([1, 2])` is `1.5`. The type is then `int | float`. The same holds for `median`, `variance` and `pvariance`. In Rat 1.1.0 and older, the result was always a `float`.
 
 ### `fmean(data: list[float]) -> float`
 
-The same as `mean`.
+The same as `mean`, but always a `float`.
 
 ### `geometric_mean(data: list[float]) -> float`
 

@@ -9,6 +9,8 @@ type Names = HashSet<String>;
 
 /// The place of a variable that has only a type so far: `x: int`.
 const DECLARED: &str = "";
+/// The place of a variable after `del x`.
+const DELETED: &str = "del";
 
 #[derive(Clone)]
 struct Flow {
@@ -120,6 +122,22 @@ fn collect_block_names(stmts: &[Stmt], out: &mut Names) {
     }
 }
 
+/// The variables with a `del` in a block that may run again, or not to its end.
+fn forget_deleted(stmts: &[Stmt], assigned: &mut Names, maybe: &mut Maybe) {
+    for s in stmts {
+        if let StmtKind::Delete(targets) = &s.kind {
+            for t in targets {
+                if let ExprKind::Name(n) = &t.kind {
+                    if assigned.remove(n) {
+                        maybe.insert(n.clone(), DELETED);
+                    }
+                }
+            }
+        }
+        s.blocks().into_iter().for_each(|b| forget_deleted(b, assigned, maybe));
+    }
+}
+
 fn collect_for_target(target: &ForTarget, out: &mut Names) {
     match target {
         ForTarget::Name(n, _, _) => {
@@ -222,6 +240,10 @@ fn check_stmt(
         StmtKind::Delete(targets) => {
             for t in targets {
                 check_expr(t, &flow.assigned, maybe, diags);
+                if let ExprKind::Name(n) = &t.kind {
+                    flow.assigned.remove(n);
+                    maybe.insert(n.clone(), DELETED);
+                }
             }
             flow
         }
@@ -233,8 +255,11 @@ fn check_stmt(
             check_block(body, flow, maybe, diags, jumps)
         }
         StmtKind::Try { body, handlers, else_body, finally_body } => {
-            let pre = flow;
-            let mut done = check_block(body, pre.clone(), maybe, diags, jumps);
+            let mut pre = flow;
+            let whole = pre.clone();
+            // An error can come before or after a `del` in the block.
+            forget_deleted(body, &mut pre.assigned, maybe);
+            let mut done = check_block(body, whole, maybe, diags, jumps);
             note_maybe(body, &pre.assigned, "a `try`", maybe);
             if let Some(eb) = else_body {
                 done = check_block(eb, done, maybe, diags, jumps);
@@ -323,6 +348,7 @@ fn check_stmt(
             after
         }
         StmtKind::While { cond, body } => {
+            forget_deleted(body, &mut flow.assigned, maybe);
             check_expr(cond, &flow.assigned, maybe, diags);
             let mut inner = Jumps::default();
             check_block(body, flow.clone(), maybe, diags, &mut inner);
@@ -339,6 +365,7 @@ fn check_stmt(
         }
         StmtKind::For { target, iter, body } => {
             check_expr(iter, &flow.assigned, maybe, diags);
+            forget_deleted(body, &mut flow.assigned, maybe);
             let mut start = flow.clone();
             collect_for_target(target, &mut start.assigned);
             let mut inner = Jumps::default();
@@ -573,6 +600,7 @@ fn check_name(
     if let Some(place) = maybe.get(name) {
         let message = match *place {
             DECLARED => format!("`{}` has a type, but no value yet", name),
+            DELETED => format!("`{}` might be deleted here", name),
             _ => format!("`{}` might not be set here (it's only assigned inside {})", name, place),
         };
         diags.push(

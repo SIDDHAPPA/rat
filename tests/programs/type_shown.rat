@@ -1,0 +1,29 @@
+from enum import Enum
+from dataclasses import dataclass
+from collections import Counter, deque
+from datetime import datetime
+from typing import Any
+class Color(Enum):
+    RED = 1
+@dataclass
+class P:
+    x: int
+class Q(P):
+    pass
+class MyErr(ValueError):
+    pass
+def f(v: int | str | None, a: Any) -> None:
+    print(type(v), type(a))
+print(type(1), type(2.5), type("a"), type([1]), type({1: 2}), type({1}), type((1, 2)), type(None), type(True), type(b"a"))
+print(type(P(1)), type(Color.RED), f"{type(P(1))} {type(3)}", str(type(3)))
+f(3, 2.5); f("a", [1]); f(None, P(2))
+ps: list[P] = [P(1), Q(2)]
+for p in ps:
+    print(type(p), type(p).__name__)
+print(type(Counter("aa")), type(deque([1])), type(datetime(2024, 1, 1)), type(range(3)), type(f), type(lambda: 1))
+for i in range(2):
+    try:
+        if i: raise MyErr("a")
+        int("x")
+    except ValueError as e:
+        print(type(e), e)

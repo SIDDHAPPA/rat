@@ -1,0 +1,6 @@
+def gcd(a: int, b: int) -> int:
+    return -1
+def f() -> int:
+    from math import gcd
+    return gcd(12, 8)
+print(gcd(12, 8), f())

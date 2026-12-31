@@ -6,6 +6,8 @@ extern def seed_from_time() -> None = "rat_random_seed_any"
 extern def random() -> float = "rat_random"
 extern def below(n: int) -> int = "rat_random_below"
 extern def next_gauss() -> float = "rat_random_gauss"
+extern def state_of(n: int) -> list[int] = "rat_random_state"
+extern def any_state() -> list[int] = "rat_random_state_any"
 
 
 def seed(a: int | None = None) -> None:
@@ -117,3 +119,154 @@ def choices[T](population: list[T], weights: list[float] | None = None, k: int =
                 lo = mid + 1
         out.append(population[lo])
     return out
+
+
+# A generator of its own, with the same numbers as Python's.
+class Random:
+    state: list[int]
+    at: int
+    spare: float | None
+
+    def __init__(self, x: int | None = None) -> None:
+        self.state = any_state() if x is None else state_of(x)
+        self.at = 624
+        self.spare = None
+
+    def seed(self, a: int | None = None) -> None:
+        self.state = any_state() if a is None else state_of(a)
+        self.at = 624
+        self.spare = None
+
+    def next_bits(self) -> int:
+        if self.at == 624:
+            for i in range(624):
+                y = (self.state[i] & 0x80000000) | (self.state[(i + 1) % 624] & 0x7FFFFFFF)
+                self.state[i] = self.state[(i + 397) % 624] ^ (y >> 1) ^ (0x9908B0DF if y & 1 == 1 else 0)
+            self.at = 0
+        y = self.state[self.at]
+        self.at += 1
+        y ^= y >> 11
+        y ^= (y << 7) & 0x9D2C5680
+        y ^= (y << 15) & 0xEFC60000
+        return y ^ (y >> 18)
+
+    def random(self) -> float:
+        a = self.next_bits() >> 5
+        b = self.next_bits() >> 6
+        return (a * 67108864.0 + b) / 9007199254740992.0
+
+    def below(self, n: int) -> int:
+        bits = n.bit_length()
+        while True:
+            if bits <= 32:
+                r = self.next_bits() >> (32 - bits)
+            else:
+                low = self.next_bits()
+                r = low | ((self.next_bits() >> (64 - bits)) << 32)
+            if r < n:
+                return r
+
+    def next_gauss(self) -> float:
+        spare = self.spare
+        if spare is not None:
+            self.spare = None
+            return spare
+        angle = self.random() * math.tau
+        radius = math.sqrt(-2.0 * math.log(1.0 - self.random()))
+        self.spare = math.sin(angle) * radius
+        return math.cos(angle) * radius
+
+    def randrange(self, start: int, stop: int | None = None, step: int = 1) -> int:
+        if stop is None:
+            if start <= 0:
+                raise ValueError("empty range for randrange()")
+            return self.below(start)
+        if step == 0:
+            raise ValueError("zero step for randrange()")
+        width = stop - start
+        n = (width + step - 1) // step if step > 0 else (width + step + 1) // step
+        if n <= 0:
+            raise ValueError(f"empty range in randrange({start}, {stop})")
+        return start + step * self.below(n)
+
+    def randint(self, a: int, b: int) -> int:
+        if b < a:
+            raise ValueError(f"empty range in randint({a}, {b})")
+        return a + self.below(b - a + 1)
+
+    def uniform(self, a: float, b: float) -> float:
+        return a + (b - a) * self.random()
+
+    def gauss(self, mu: float = 0.0, sigma: float = 1.0) -> float:
+        return mu + self.next_gauss() * sigma
+
+    def expovariate(self, lambd: float = 1.0) -> float:
+        return -math.log(1.0 - self.random()) / lambd
+
+    def choice[T](self, seq: list[T]) -> T:
+        if len(seq) == 0:
+            raise IndexError("Cannot choose from an empty sequence")
+        return seq[self.below(len(seq))]
+
+    def shuffle[T](self, x: list[T]) -> None:
+        for i in range(len(x) - 1, 0, -1):
+            j = self.below(i + 1)
+            x[i], x[j] = x[j], x[i]
+
+    def sample[T](self, population: list[T], k: int) -> list[T]:
+        n = len(population)
+        if k < 0 or k > n:
+            raise ValueError("Sample larger than population or is negative")
+        out: list[T] = []
+        size = 21
+        if k > 5:
+            power = 1
+            while power < k * 3:
+                power *= 4
+            size += power
+        if n <= size:
+            pool = [i for i in range(n)]
+            for i in range(k):
+                j = self.below(n - i)
+                out.append(population[pool[j]])
+                pool[j] = pool[n - i - 1]
+        else:
+            used: set[int] = set()
+            for i in range(k):
+                j = self.below(n)
+                while j in used:
+                    j = self.below(n)
+                used.add(j)
+                out.append(population[j])
+        return out
+
+    def choices[T](self, population: list[T], weights: list[float] | None = None, k: int = 1) -> list[T]:
+        n = len(population)
+        if n == 0:
+            raise IndexError("list index out of range")
+        out: list[T] = []
+        if weights is None:
+            for _ in range(k):
+                out.append(population[int(self.random() * n)])
+            return out
+        if len(weights) != n:
+            raise ValueError("The number of weights does not match the population")
+        sums: list[float] = []
+        total = 0.0
+        for w in weights:
+            total += w
+            sums.append(total)
+        if total <= 0.0:
+            raise ValueError("Total of weights must be greater than zero")
+        for _ in range(k):
+            x = self.random() * total
+            lo = 0
+            hi = n - 1
+            while lo < hi:
+                mid = (lo + hi) // 2
+                if x < sums[mid]:
+                    hi = mid
+                else:
+                    lo = mid + 1
+            out.append(population[lo])
+        return out

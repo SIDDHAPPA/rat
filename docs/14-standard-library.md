@@ -27,6 +27,7 @@ Import a module before you use it: `import math`, or `from math import sqrt`.
 | [`math`](library/math.md) | roots, logarithms, angles, rounding |
 | [`random`](library/random.md) | numbers and choices by chance |
 | [`statistics`](library/statistics.md) | averages and spread |
+| [`fractions`](library/fractions.md) | exact fractions, such as 1/3 |
 | [`numpy`](library/numpy.md) | arrays, matrices and random numbers, as in NumPy |
 
 ## Text
@@ -43,6 +44,7 @@ Import a module before you use it: `import math`, or `from math import sqrt`.
 |---|---|
 | [`collections`](library/collections.md) | `Counter`, `defaultdict`, `deque` |
 | [`heapq`](library/heapq.md) | always the smallest item first |
+| [`queue`](library/queue.md) | waiting lines, also with priorities |
 | [`bisect`](library/bisect.md) | find places in a sorted list |
 | [`copy`](library/copy.md) | full copies |
 | [`dataclasses`](library/dataclasses.md) | options for classes with fields |

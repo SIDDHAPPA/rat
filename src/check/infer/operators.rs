@@ -1,6 +1,7 @@
 //! Checking operators, including the ones that classes define.
 
 use super::*;
+use crate::parser::NUMBER;
 
 impl<'a> Checker<'a> {
     /// In `x + 1`, a not-yet-known `x` (such as an unannotated lambda parameter) takes the
@@ -332,6 +333,118 @@ impl<'a> Checker<'a> {
         true
     }
 
+    /// `int(e)` for a `bool`, which Python's operators treat that way.
+    fn bool_as_int(&mut self, e: &Expr, ty: &Type) -> Expr {
+        match ty {
+            Type::Bool => self.hidden_call("int", vec![e.clone()]),
+            _ => e.clone(),
+        }
+    }
+
+    /// What `left op right` stands for if one of them is a `bool` or an `int | float`, and both
+    /// are numbers.
+    fn number_operator(&mut self, op: BinOp, left: (&Expr, &Type), right: (&Expr, &Type), span: Span) -> Option<Expr> {
+        use BinOp::*;
+        let is_whole = |t: &Type| matches!(t, Type::Int | Type::Bool);
+        let types = [left.1, right.1];
+        let fits = match op {
+            Add | Sub | Mul | Div | FloorDiv | Mod | Pow => {
+                types.iter().all(|t| is_whole(t) || **t == Type::Float || t.is_int_or_float())
+            }
+            BitOr | BitXor | BitAnd => types.iter().all(|t| is_whole(t)) && types.contains(&&Type::Int),
+            Shl | Shr => types.iter().all(|t| is_whole(t)),
+            _ => false,
+        };
+        let has_union = types.iter().any(|t| t.is_int_or_float());
+        if !fits || !has_union && !types.contains(&&Type::Bool) {
+            return None;
+        }
+        let (left, right) = (self.bool_as_int(left.0, left.1), self.bool_as_int(right.0, right.1));
+        if has_union {
+            return Some(self.number_call(bin_op_str(op), vec![left, right]));
+        }
+        let kind = ExprKind::Binary { op, left: Box::new(left), right: Box::new(right) };
+        Some(self.new_expr(kind, span))
+    }
+
+    /// Puts `float(e)` where the program has `e`, an `int | float`.
+    pub(super) fn use_as_float(&mut self, e: &Expr) -> Type {
+        let value = self.copy_expr(e);
+        let number = self.hidden_call("float", vec![value]);
+        let ty = self.put_instead(e.id, number);
+        self.known_types.insert(e.id, ty.clone());
+        self.check_expr(e, None, false);
+        self.known_types.remove(&e.id);
+        ty
+    }
+
+    /// `floor(e)` and `ceil(e)` of an `int | float`.
+    pub(super) fn round_number(&mut self, e: &Expr, is_up: bool) -> Expr {
+        let sign = if is_up { -1 } else { 1 };
+        let [sign, one, back] = [sign, 1, sign].map(|n| self.new_expr(ExprKind::Int(n), e.span));
+        let value = self.copy_expr(e);
+        let value = self.number_call("*", vec![value, sign]);
+        let value = self.number_call("//", vec![value, one]);
+        let whole = self.hidden_call("int", vec![value]);
+        self.new_expr(ExprKind::Binary { op: BinOp::Mul, left: Box::new(whole), right: Box::new(back) }, e.span)
+    }
+
+    fn number_call(&mut self, op: &str, values: Vec<Expr>) -> Expr {
+        let mut args = vec![self.new_expr(ExprKind::Str(op.to_string()), values[0].span)];
+        args.extend(values);
+        self.hidden_call(NUMBER, args)
+    }
+
+    /// Checks `target op= value` if one of them is a `bool` or an `int | float`.
+    pub(super) fn check_number_assign(
+        &mut self,
+        stmt: &Stmt,
+        op: AugOp,
+        (target, target_ty): (&Expr, &Type),
+        (value, value_ty): (&Expr, &Type),
+    ) -> bool {
+        let is_same = value_ty.is_numeric() && op != AugOp::Div && (*target_ty == Type::Float || value_ty == target_ty);
+        if let Some(path) = field_path(target).filter(|_| target_ty.is_numeric() && !is_same) {
+            // An `int | float` that is known to be an `int` here may become a `float`.
+            let known = self.cur_narrowed.clone();
+            self.lose_facts(|(n, _)| *n == path);
+            let whole = crate::inherit::clone_expr_fresh(target, &mut self.next_synthetic);
+            let ty = self.check_expr(&whole, None, false);
+            let ty = self.store.deep_resolve(&ty);
+            if ty.is_int_or_float() {
+                return self.check_number_assign(stmt, op, (&whole, &ty), (value, value_ty));
+            }
+            self.cur_narrowed = known;
+        }
+        let new = match (target_ty, value_ty) {
+            (Type::Int, Type::Bool) | (Type::Float, Type::Bool) => {
+                self.known_types.insert(value.id, value_ty.clone());
+                let value = self.bool_as_int(value, value_ty);
+                StmtKind::AugAssign { target: target.clone(), op, value }
+            }
+            (Type::Float, t) if t.is_int_or_float() => {
+                self.known_types.insert(value.id, value_ty.clone());
+                let value = self.hidden_call("float", vec![value.clone()]);
+                StmtKind::AugAssign { target: target.clone(), op, value }
+            }
+            (t, Type::Int | Type::Float | Type::Bool | Type::Union(_)) if t.is_int_or_float() && !has_call(target) => {
+                let read = crate::inherit::clone_expr_fresh(target, &mut self.next_synthetic);
+                self.known_types.insert(value.id, value_ty.clone());
+                let Some(sum) = self.number_operator(op.binary(), (&read, target_ty), (value, value_ty), stmt.span) else {
+                    self.known_types.remove(&value.id);
+                    return false;
+                };
+                StmtKind::Assign { target: target.clone(), ann: None, value: sum }
+            }
+            _ => return false,
+        };
+        let new = Stmt { id: stmt.id, kind: new, span: stmt.span };
+        self.check_stmt(&new);
+        self.known_types.remove(&value.id);
+        self.typed.operator_stmts.insert(stmt.id, new);
+        true
+    }
+
     pub(super) fn check_binary(
         &mut self,
         expr: &Expr,
@@ -395,6 +508,16 @@ impl<'a> Checker<'a> {
         }
         if let Some(t) = self.check_operator(id, op, (left, &rl), (right, &rr), span) {
             return t;
+        }
+        if let Some(new) = self.number_operator(op, (left, &rl), (right, &rr), span) {
+            for (e, t) in [(left, &rl), (right, &rr)] {
+                self.known_types.insert(e.id, t.clone());
+            }
+            let ty = self.put_instead(id, new);
+            for e in [left, right] {
+                self.known_types.remove(&e.id);
+            }
+            return ty;
         }
 
         match op {

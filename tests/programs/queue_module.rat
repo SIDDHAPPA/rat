@@ -1,0 +1,27 @@
+from queue import Queue, LifoQueue, PriorityQueue, Empty, Full, SimpleQueue
+import queue
+q: Queue[int] = Queue()
+for i in range(5):
+    q.put(i)
+print(q.qsize(), q.get(), q.empty(), q.full())
+while not q.empty():
+    print(q.get(), end=" ")
+    q.task_done()
+print()
+l: queue.LifoQueue[str] = queue.LifoQueue(maxsize=2)
+l.put("a"); l.put("b")
+try:
+    l.put_nowait("c")
+except Full:
+    print("full")
+print(l.get(), l.get())
+p: PriorityQueue[tuple[int, str]] = PriorityQueue()
+p.put((3, "c")); p.put((1, "a")); p.put((2, "b"))
+print(p.get(), p.get(), p.get())
+try:
+    p.get(block=False)
+except Empty:
+    print("empty")
+s: SimpleQueue[int] = SimpleQueue()
+s.put(4)
+print(s.get(), s.empty())

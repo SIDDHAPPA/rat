@@ -1,2 +1,2 @@
-unknown function `SystemExit`
-1:7
+`SystemExit` is not an exception class
+3:8

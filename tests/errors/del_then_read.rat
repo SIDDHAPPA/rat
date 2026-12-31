@@ -1,0 +1,6 @@
+def f(n: int) -> int:
+    x = 5
+    if n > 1:
+        del x
+    return x
+print(f(1))

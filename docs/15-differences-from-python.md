@@ -225,7 +225,7 @@ The memory of nodes that point at each other in a circle is only freed when the 
 ## Not supported yet
 
 - `bytearray`
-- `raise SystemExit(...)` and `except SystemExit`: use `sys.exit(...)`
+- `except SystemExit` (`raise SystemExit(1)` works, and is the same as `sys.exit(1)`)
 - classes inside classes
 - default values in a `lambda`
 - `x = yield`, and `yield` in an `async def`

@@ -117,7 +117,7 @@ print(list(itertools.accumulate([1, 2, 3, 4])), list(itertools.accumulate([3, 1,
 
 ### `product(a, b, ...) -> Iterator[tuple]`
 
-Each item of one with each of the other, like loops inside each other. It takes two or three lists, or one with `repeat=2`.
+Each item of one with each of the other, like loops inside each other. `product(a, repeat=3)` uses `a` three times, and `product(*lists)` takes a list of lists.
 
 ### `combinations(items, r: int) -> Iterator[tuple]`
 
@@ -145,16 +145,18 @@ print(len(list(itertools.product([1, 2, 3], repeat=2))), list(itertools.combinat
 9 [(1, 1), (1, 2), (2, 2)]
 ```
 
-A tuple in Rat has a fixed length. So these three give real tuples only if `r` is written as `2` or `3`. For any other length, or a length in a variable, they give a `Selection`. It prints like a tuple, and works with `len`, `in`, `[i]`, `==`, loops, `join`, `sum`, `sorted` and `a, b, c = selection`:
+If `r` is written as `2` or `3`, each one is a tuple of that length. For any other length, or a length in a variable, it is a `tuple[T, ...]`.
 
 ```python
-from itertools import combinations, permutations
+from itertools import combinations, permutations, product
 
 print(["".join(p) for p in permutations("abc")])
 for size in range(3):
     print(size, list(combinations([1, 2], size)))
 best = max(permutations([3, 1, 2]), key=lambda p: p[0] * p[1] - p[2])
-print(best, len(best), sum(best))
+print(best, len(best), sum(best), best[1:], best + (0,))
+sizes = [[1, 2], [3], [4, 5]]
+print(list(product(*sizes)))
 ```
 
 ```text
@@ -162,7 +164,8 @@ print(best, len(best), sum(best))
 0 [()]
 1 [(1,), (2,)]
 2 [(1, 2)]
-(3, 2, 1) 3 6
+(3, 2, 1) 3 6 (2, 1) (3, 2, 1, 0)
+[(1, 3, 4), (1, 3, 5), (2, 3, 4), (2, 3, 5)]
 ```
 
-Use `list(p)` to get a list, for slices such as `list(p)[1:]`, for `+`, and for functions that take a `list`. A `Selection` can't be a key of a `dict` or be in a `set`. For texts, `"".join(p)` can.
+In Rat 1.1.0 and older, other lengths gave an object that only looked like a tuple, and `product` took at most three lists.

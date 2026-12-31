@@ -862,6 +862,7 @@ impl Finder<'_> {
             ExprKind::IfElse { then, other, .. } => [self.same(then), self.same(other)].concat(),
             ExprKind::Binary { op: BinOp::Or | BinOp::And, left, right } => [self.same(left), self.same(right)].concat(),
             ExprKind::Await(e) => self.same(e),
+            ExprKind::Attr { value, name } if is_tuple_list(value, name, self.typed) => self.same(value),
             // A part of a value that has no name.
             ExprKind::Attr { value, name } => parts_at(self.same(value), &Step::Field(name.clone())),
             ExprKind::Index { value, index } => parts_at(self.same(value), &item(index)),
@@ -1058,14 +1059,13 @@ impl Finder<'_> {
                 let Some(summary) = kind.function_key().and_then(|k| self.summaries.get(&k)) else { return Vec::new() };
                 let mut out = Vec::new();
                 for (steps, place) in &summary.returns {
-                    for given in self.given(info, callee, args, &place.root) {
-                        out.push((steps.clone(), given.with(&place.steps)));
+                    for (rest, given) in self.same_as_given(info, callee, args, place) {
+                        out.push((steps.iter().cloned().chain(rest).collect(), given));
                     }
                 }
                 for (steps, place) in &summary.yields {
-                    for given in self.given(info, callee, args, &place.root) {
-                        let steps = std::iter::once(Step::Item(None)).chain(steps.iter().cloned()).collect();
-                        out.push((steps, given.with(&place.steps)));
+                    for (rest, given) in self.same_as_given(info, callee, args, place) {
+                        out.push((std::iter::once(Step::Item(None)).chain(steps.iter().cloned()).chain(rest).collect(), given));
                     }
                 }
                 out = self.with_names(out);
@@ -1202,10 +1202,20 @@ impl Finder<'_> {
 
     /// The same, for the function `key`.
     fn given_to(&self, key: &str, info: &CallInfo, callee: &Expr, args: &[CallArg], name: &str) -> Vec<Place> {
+        self.same_as_param(key, info, callee, args, name).into_iter().filter(|(s, _)| s.is_empty()).map(|(_, p)| p).collect()
+    }
+
+    /// What `place` of the called function is here. For `f([a])`, a part of the parameter is `a`.
+    fn same_as_given(&self, info: &CallInfo, callee: &Expr, args: &[CallArg], place: &Place) -> Same {
+        let same = self.same_as_param(&info.kind.function_key().unwrap_or_default(), info, callee, args, &place.root);
+        place.steps.iter().fold(same, parts_at)
+    }
+
+    fn same_as_param(&self, key: &str, info: &CallInfo, callee: &Expr, args: &[CallArg], name: &str) -> Same {
         let name = name.trim_end_matches(AT_START);
         let is_param = || self.typed.func_sigs.get(key).is_some_and(|s| s.params.iter().any(|p| p.name == name));
         if name.starts_with('<') || is_global(name) || name != "self" && self.constants.contains(name) && !is_param() {
-            return vec![Place::new(name, Vec::new())];
+            return vec![(Vec::new(), Place::new(name, Vec::new()))];
         }
         let value = if name == "self" {
             match &callee.kind {
@@ -1217,8 +1227,7 @@ impl Finder<'_> {
             let i = sig.and_then(|s| s.params.iter().position(|p| p.name == name));
             i.and_then(|i| *info.arg_map.get(i)?).and_then(|i| args.get(i)).map(|a| &a.value)
         };
-        let same = value.map(|v| self.same(v)).unwrap_or_default();
-        same.into_iter().filter(|(s, _)| s.is_empty()).map(|(_, p)| p).collect()
+        value.map(|v| self.same(v)).unwrap_or_default()
     }
 
     fn exprs<'e>(&mut self, exprs: impl IntoIterator<Item = &'e Expr>) {
@@ -1931,9 +1940,15 @@ fn changes_in_place(sign: &str) -> bool {
     sign.ends_with('=') && !matches!(sign, "==" | "!=" | "<=" | ">=")
 }
 
+fn is_tuple_list(value: &Expr, name: &str, typed: &Typed) -> bool {
+    name == crate::check::TUPLE_ITEMS && matches!(typed.node_types.get(&value.id), Some(Type::Items(_)))
+}
+
 pub fn place_of(e: &Expr, typed: &Typed) -> Option<Place> {
     match &e.kind {
         ExprKind::Name(n) => Some(Place::new(n, Vec::new())),
+        // The list inside of a tuple of any length stands for the tuple.
+        ExprKind::Attr { value, name } if is_tuple_list(value, name, typed) => place_of(value, typed),
         ExprKind::Attr { value, name } if typed.is_handle_expr(value) => {
             let (_, class, _) = typed.shared_part(e)?;
             Some(Place::object(class, base_name(value)).with(&[Step::Field(name.clone())]))

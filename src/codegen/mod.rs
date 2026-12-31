@@ -952,6 +952,12 @@ impl RatShow for RatUnion {{
         for l in code.lines().filter(|l| !l.is_empty()) {
             self.line(l);
         }
+        if members.contains_key("V_int") && members.contains_key("V_float") {
+            let int_div = if big_ints() { "big_rat_int_div(a, b)" } else { "rat_div(a as f64, b as f64)" };
+            for l in UNION_NUMBERS.replace("INT_DIV", int_div).lines() {
+                self.line(l);
+            }
+        }
         if self.typed.has_any_type {
             let is_plain = |t: &Type| !matches!(t, Type::GenericClass(..) | Type::Exception | Type::Fn(..) | Type::Task(_) | Type::Gen(_) | Type::Mutex(_));
             let into: String = members.iter().filter(|(_, t)| is_plain(t)).map(|(v, _)| format!("Self::{v}(x) => x.into_any(), ")).collect();
@@ -1424,7 +1430,7 @@ impl {0} {{
                         "{}: Clone + Default + PartialEq + PartialOrd + RatShow + std::fmt::Debug + Send + Sync + 'static + std::hash::Hash + Eq + Ord",
                         tp.name
                     )
-                } else if let Some((b, _)) = &tp.bound {
+                } else if let Some((b, _)) = tp.bound.as_ref().filter(|(b, _)| !b.starts_with(crate::modules::ORDER)) {
                     format!(
                         "{}: Clone + Default + PartialEq + PartialOrd + RatShow + std::fmt::Debug + Send + Sync + 'static + {}_Trait",
                         tp.name,
@@ -2213,3 +2219,78 @@ impl {cname} {{
         }
     }
 }
+
+/// Arithmetic with `int | float` values.
+const UNION_NUMBERS: &str = "\
+impl RatUnion {
+    #[inline(always)]
+    fn rat_number(op: &str, a: Self, b: Self) -> Self {
+        match (a, b) {
+            (Self::V_int(a), Self::V_int(b)) => match op {
+                \"+\" => Self::V_int((a) + (b)),
+                \"-\" => Self::V_int((a) - (b)),
+                \"*\" => Self::V_int((a) * (b)),
+                \"//\" => Self::V_int(rat_floordiv(a, b)),
+                \"%\" => Self::V_int(rat_mod(a, b)),
+                \"/\" => Self::V_float(INT_DIV),
+                _ if b < 0i64 => Self::V_float(rat_fpow(a as f64, b as f64)),
+                _ => Self::V_int(rat_ipow(a, b)),
+            },
+            (a, b) => {
+                let (a, b) = (a.number().unwrap_or_default(), b.number().unwrap_or_default());
+                Self::V_float(match op {
+                    \"+\" => a + b,
+                    \"-\" => a - b,
+                    \"*\" => a * b,
+                    \"//\" => rat_floordiv_f(a, b),
+                    \"%\" => rat_mod_f(a, b),
+                    \"/\" => rat_div(a, b),
+                    _ => rat_fpow(a, b),
+                })
+            }
+        }
+    }
+    fn rat_abs(self) -> Self {
+        match self {
+            Self::V_int(x) => Self::V_int((x).abs()),
+            x => Self::V_float(x.number().unwrap_or_default().abs()),
+        }
+    }
+    fn rat_round(self) -> i64 {
+        match self {
+            Self::V_int(x) => x,
+            x => rat_float_to_int(rat_round_even(x.number().unwrap_or_default())),
+        }
+    }
+    fn rat_round_to(self, digits: i64) -> Self {
+        match self {
+            Self::V_int(x) => Self::V_int(rat_round_int_digits(x, digits)),
+            x => Self::V_float(rat_round_digits(x.number().unwrap_or_default(), digits)),
+        }
+    }
+    /// Like Python's `sum`, which keeps what rounding of the floats loses.
+    fn rat_sum(items: impl Iterator<Item = Self>, start: Self) -> Self {
+        let (mut sum, mut lost) = (start, 0.0f64);
+        for x in items {
+            let (Self::V_float(s), Self::V_float(x)) = (&sum, &x) else {
+                sum = if let (Self::V_int(_), Self::V_float(_)) = (&sum, &x) {
+                    let s = sum.number().unwrap_or_default();
+                    let x = x.number().unwrap_or_default();
+                    let next = s + x;
+                    lost += if s.abs() >= x.abs() { (s - next) + x } else { (x - next) + s };
+                    Self::V_float(next)
+                } else {
+                    Self::rat_number(\"+\", sum, x)
+                };
+                continue;
+            };
+            let next = *s + *x;
+            lost += if s.abs() >= x.abs() { (*s - next) + *x } else { (*x - next) + *s };
+            sum = Self::V_float(next);
+        }
+        match sum {
+            Self::V_float(s) if lost != 0.0 && lost.is_finite() => Self::V_float(s + lost),
+            sum => sum,
+        }
+    }
+}";

@@ -76,4 +76,4 @@ A program made with `rat build` needs Python and the packages on the computer wh
 - **An endless generator of Python hangs,** because a loop reads all of it first.
 - **Exceptions** arrive as the nearest built-in one. A `LinAlgError` is caught with `except ValueError`.
 - **Whole numbers** from Python have to fit in 64 bits, and `--big-ints` can't be used together with Python packages.
-- **Modules that Rat has itself,** such as `json` or `math`, are always the ones of Rat. The only exception is `numpy`, if it is under `[python]`.
+- **Modules that Rat has itself,** such as `json` or `math`, are always the ones of Rat. The exceptions are `numpy`, `fractions` and `queue`, if they are under `[python]`.

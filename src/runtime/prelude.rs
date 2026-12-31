@@ -290,6 +290,33 @@ fn rat_class_name(kind: &str) -> String {
     name.rsplit('.').next().unwrap_or_default().to_string()
 }
 
+/// `x` as a fraction in its lowest terms.
+fn rat_float_ratio(x: f64) -> (i64, i64) {
+    if x.is_nan() {
+        rat_raise("ValueError", "cannot convert NaN to integer ratio".to_string());
+    }
+    if x.is_infinite() {
+        rat_raise("OverflowError", "cannot convert Infinity to integer ratio".to_string());
+    }
+    let (mut top, mut bottom) = (x, 1.0);
+    while top.fract() != 0.0 && bottom < 2f64.powi(62) {
+        top *= 2.0;
+        bottom *= 2.0;
+    }
+    if top.fract() != 0.0 || top.abs() >= 2f64.powi(63) {
+        rat_raise("OverflowError", format!("{:?} has a ratio that doesn't fit into 64 bits", x));
+    }
+    (top as i64, bottom as i64)
+}
+
+/// What Python shows for the class `name`. `known` has the classes and enums of the program.
+fn rat_type_shown(name: String, known: &[(&str, &str)]) -> String {
+    match known.iter().find(|(n, _)| *n == name) {
+        Some((_, shown)) => shown.to_string(),
+        None => format!("<class '{}'>", name),
+    }
+}
+
 /// The kind of the exception behind `sys.exit()`. Only a bare `except:` catches it.
 const RAT_SYS_EXIT: &str = "sys.exit";
 /// Was `sys.exit()` called?
@@ -4594,6 +4621,15 @@ fn rat_random_seed(n: i64) {
 
 fn rat_random_seed_any() {
     rat_with_random(|r| *r = RatRandom::new(rat_any_seed()));
+}
+
+/// The first numbers inside of a `random.Random(n)`.
+fn rat_random_state(n: i64) -> Vec<i64> {
+    RatRandom::new(n.unsigned_abs()).state.iter().map(|&x| i64::from(x)).collect()
+}
+
+fn rat_random_state_any() -> Vec<i64> {
+    RatRandom::new(rat_any_seed()).state.iter().map(|&x| i64::from(x)).collect()
 }
 
 fn rat_random() -> f64 {

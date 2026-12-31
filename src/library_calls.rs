@@ -16,6 +16,11 @@ pub struct Known {
     params: HashMap<String, Vec<Param>>,
     /// The number of groups of each `NAME = re.compile("...")`.
     patterns: HashMap<String, usize>,
+    /// The variables that only hold what `re.compile` gives, and those that hold something else.
+    compiled: HashSet<String>,
+    not_compiled: HashSet<String>,
+    /// The same for the function that is being changed.
+    local: std::cell::RefCell<(HashSet<String>, HashSet<String>)>,
     has_asyncio: bool,
     /// The `__name__` of the main file.
     main_name: String,
@@ -37,7 +42,10 @@ impl Known {
                 TopItem::Class(ClassDef { methods, .. }) | TopItem::Enum(EnumDef { methods, .. }) => {
                     methods.iter().for_each(|m| known.add_patterns(&m.body, &mut times));
                 }
-                TopItem::Stmt(s) => known.add_patterns(std::slice::from_ref(s), &mut times),
+                TopItem::Stmt(s) => {
+                    known.add_patterns(std::slice::from_ref(s), &mut times);
+                    find_compiled(std::slice::from_ref(s), &mut known.compiled, &mut known.not_compiled);
+                }
                 _ => {}
             }
         }
@@ -49,8 +57,8 @@ impl Known {
         for s in stmts {
             crate::constants::assigned_names(s, &mut |n| *times.entry(n.to_string()).or_default() += 1);
             if let StmtKind::Assign { target: Expr { kind: ExprKind::Name(n), .. }, value, .. } = &s.kind {
-                if let ExprKind::Call { callee, args } = &value.kind {
-                    let is_compile = matches!(&callee.kind, ExprKind::Name(f) if f == "re__compile");
+                let is_compile = matches!(&value.kind, ExprKind::Call { callee, .. } if matches!(&callee.kind, ExprKind::Name(f) if f == "re__compile"));
+                if let ExprKind::Call { args, .. } = &value.kind {
                     if let Some(groups) = args.first().filter(|_| is_compile).and_then(|a| groups(&a.value)) {
                         self.patterns.insert(n.clone(), groups);
                     }
@@ -60,12 +68,55 @@ impl Known {
         }
     }
 
+    /// Call this before the calls in `f` are changed.
+    pub fn enter(&self, f: &FnDef) {
+        let (mut yes, mut no) = (HashSet::new(), HashSet::new());
+        for p in &f.params {
+            let is_pattern = matches!(&p.ann, Some(TypeAnn { kind: TypeAnnKind::Named(n) | TypeAnnKind::Generic(n, _), .. }) if n == "re__Pattern");
+            if is_pattern { &mut yes } else { &mut no }.insert(p.name.clone());
+        }
+        find_compiled(&f.body, &mut yes, &mut no);
+        *self.local.borrow_mut() = (yes, no);
+    }
+
+    pub fn leave(&self) {
+        self.local.take();
+    }
+
+    /// Does the variable `name` certainly hold what `re.compile` gave?
+    fn is_compiled(&self, name: &str) -> bool {
+        let (yes, no) = &*self.local.borrow();
+        match yes.contains(name) || no.contains(name) {
+            true => !no.contains(name),
+            false => self.compiled.contains(name) && !self.not_compiled.contains(name),
+        }
+    }
+
     fn is_function(&self, e: &Expr) -> bool {
         match &e.kind {
             ExprKind::Lambda { .. } => true,
             ExprKind::Name(n) => self.functions.contains(n),
             _ => false,
         }
+    }
+}
+
+/// Sorts the variables of `stmts` by whether `re.compile` gives their value.
+fn find_compiled(stmts: &[Stmt], yes: &mut HashSet<String>, no: &mut HashSet<String>) {
+    for s in stmts {
+        let is_compile = |e: &Expr| match &e.kind {
+            ExprKind::Call { callee, .. } => matches!(&callee.kind, ExprKind::Name(f) if f == "re__compile"),
+            _ => false,
+        };
+        match &s.kind {
+            StmtKind::Assign { target: Expr { kind: ExprKind::Name(n), .. }, value, .. } if is_compile(value) => {
+                yes.insert(n.clone());
+            }
+            _ => crate::constants::assigned_names(s, &mut |n| {
+                no.insert(n.to_string());
+            }),
+        }
+        s.blocks().into_iter().for_each(|b| find_compiled(b, yes, no));
     }
 }
 
@@ -182,6 +233,20 @@ pub fn rewrite(e: &mut Expr, known: &Known, fresh: &mut dyn FnMut() -> NodeId) {
         let value = Box::new(args.remove(0).value);
         callee.kind = ExprKind::Attr { value, name: name.to_string() };
         return;
+    }
+    // `re.search(PATTERN, text)` is `PATTERN.search(text)`.
+    if let (ExprKind::Name(function), Some(first)) = (&callee.kind, args.first().filter(|a| a.name.is_none())) {
+        let is_pattern = match &first.value.kind {
+            ExprKind::Name(n) => known.is_compiled(n),
+            ExprKind::Call { callee, .. } => matches!(&callee.kind, ExprKind::Name(n) if n == "re__compile"),
+            _ => false,
+        };
+        let method = function.strip_prefix("re__").filter(|m| {
+            matches!(*m, "search" | "match" | "fullmatch" | "finditer" | "findall" | "split" | "sub" | "subn")
+        });
+        if let Some(name) = method.filter(|_| is_pattern).map(str::to_string) {
+            callee.kind = ExprKind::Attr { value: Box::new(args.remove(0).value), name };
+        }
     }
     let mut new = |kind| Expr { id: fresh(), kind, span };
     let arg = |value: Expr| CallArg { name: None, value, span };

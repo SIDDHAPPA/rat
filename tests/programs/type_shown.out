@@ -1,0 +1,10 @@
+<class 'int'> <class 'float'> <class 'str'> <class 'list'> <class 'dict'> <class 'set'> <class 'tuple'> <class 'NoneType'> <class 'bool'> <class 'bytes'>
+<class '__main__.P'> <enum 'Color'> <class '__main__.P'> <class 'int'> <class 'int'>
+<class 'int'> <class 'float'>
+<class 'str'> <class 'list'>
+<class 'NoneType'> <class '__main__.P'>
+<class '__main__.P'> P
+<class '__main__.Q'> Q
+<class 'collections.Counter'> <class 'collections.deque'> <class 'datetime.datetime'> <class 'range'> <class 'function'> <class 'function'>
+<class 'ValueError'> invalid literal for int() with base 10: 'x'
+<class '__main__.MyErr'> a

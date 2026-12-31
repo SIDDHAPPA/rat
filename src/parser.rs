@@ -41,6 +41,8 @@ struct Parser {
     moved_out: Vec<FnDef>,
     /// Classes and enums inside functions.
     inner_classes: Vec<InnerClass>,
+    /// The imports inside of functions and other blocks.
+    inner_imports: Vec<ImportStmt>,
     class_type_params: Vec<TypeParam>,
     /// The class variables of the class that was just parsed.
     class_vars: Vec<Stmt>,
@@ -125,7 +127,11 @@ pub const UNPACK: &str = "__rat_unpack";
 /// With the name of its class, this makes an exception without raising it: `err = ValueError("no")`.
 pub const EXCEPTION: &str = "__rat_exception_";
 /// The name of the class of a value: `type(x).__name__`.
+/// `NUMBER("+", a, b)` for values that are an `int` or a `float`.
+pub const NUMBER: &str = "__rat_number";
 pub const TYPE_NAME: &str = "__rat_type_name";
+/// What Python shows for `type(x)`: `<class 'int'>`.
+pub const TYPE_SHOWN: &str = "__rat_type_shown";
 /// Makes one dict from two.
 pub const MERGE: &str = "__rat_merge";
 /// The dict of `f(**values)`, which can't have the names of the parameters of `f`.
@@ -158,6 +164,7 @@ impl Parser {
             inner: Vec::new(),
             moved_out: Vec::new(),
             inner_classes: Vec::new(),
+            inner_imports: Vec::new(),
             class_type_params: Vec::new(),
             class_vars: Vec::new(),
             needs_functools: false,
@@ -330,6 +337,9 @@ impl Parser {
         }
         items.extend(self.moved_out.drain(..).map(TopItem::Func));
         items.extend(self.inner_classes.drain(..).map(|c| c.item));
+        let imports = std::mem::take(&mut self.inner_imports);
+        check_inner_imports(&imports, &items)?;
+        items.extend(imports.into_iter().map(TopItem::Import));
         if self.needs_functools {
             let span = self.peek().span;
             items.push(TopItem::Import(ImportStmt::FromImport { module: "functools".to_string(), names: Vec::new(), span }));
@@ -780,9 +790,11 @@ impl Parser {
                 break;
             }
             let star = matches!(self.peek_kind(), TokenKind::Star | TokenKind::Slash).then(|| self.advance().span);
-            if star.is_some() && matches!(self.peek_kind(), TokenKind::Comma) {
+            if star.is_some() && matches!(self.peek_kind(), TokenKind::Comma | TokenKind::RParen) {
                 // `*,`: calls name the parameters after it. Here they may.
-                self.advance();
+                if matches!(self.peek_kind(), TokenKind::Comma) {
+                    self.advance();
+                }
                 continue;
             }
             let (p_name, p_span) = self.expect_ident("parameter name")?;
@@ -1461,6 +1473,19 @@ impl Parser {
                     name.push_str(&seg);
                     span = span.merge(sspan);
                 }
+                // `typing` has other names for the types of `collections`.
+                let collection = name.strip_prefix("typing.").and_then(|n| {
+                    Some(match n {
+                        "Counter" | "OrderedDict" => n,
+                        "Deque" => "deque",
+                        "DefaultDict" => "defaultdict",
+                        _ => return None,
+                    })
+                });
+                if let Some(real) = collection {
+                    name = format!("collections.{}", real);
+                    self.inner_imports.push(ImportStmt::Import { module: "collections".to_string(), alias: None, span });
+                }
                 if matches!(self.peek_kind(), TokenKind::LBracket) {
                     self.advance();
                     let mut args = Vec::new();
@@ -1504,6 +1529,7 @@ impl Parser {
                 inner.depth = self.depth;
                 inner.type_aliases = self.type_aliases.clone();
                 let ann = inner.parse_type_ann().map_err(|_| bad())?;
+                self.inner_imports.append(&mut inner.inner_imports);
                 if !matches!(inner.peek_kind(), TokenKind::Newline | TokenKind::Eof) {
                     return Err(bad());
                 }
@@ -1621,6 +1647,17 @@ impl Parser {
             TokenKind::Class => self.parse_inner_class(),
             _ => self.parse_simple_stmt(),
         }
+    }
+
+    /// An `import` inside of a function or another block, which counts for the whole file.
+    fn parse_inner_import(&mut self) -> Result<Stmt, Diagnostic> {
+        let mut import = self.parse_import()?;
+        let (ImportStmt::Import { span, .. } | ImportStmt::FromImport { span, .. }) = &import;
+        let span = *span;
+        if !is_known_import(&mut import) {
+            self.inner_imports.push(import);
+        }
+        Ok(Stmt { id: self.fresh_id(), kind: StmtKind::Pass, span })
     }
 
     /// Takes a function out of a block, which gets a `pass` for it.
@@ -2437,6 +2474,15 @@ impl Parser {
         Expr { id: self.fresh_id(), kind, span }
     }
 
+    /// The text of `type(x)`, for places that only show it.
+    fn shown_type(&mut self, e: Expr) -> Expr {
+        let span = e.span;
+        match typed_value(e) {
+            Ok(value) => self.hidden_call(TYPE_SHOWN, vec![value], span),
+            Err(e) => *e,
+        }
+    }
+
     fn hidden_call(&mut self, name: &str, args: Vec<Expr>, span: Span) -> Expr {
         let callee = Expr { id: self.fresh_id(), kind: ExprKind::Name(name.to_string()), span };
         let args = args.into_iter().map(|value| CallArg { name: None, value, span }).collect();
@@ -2484,6 +2530,22 @@ impl Parser {
         Ok((name, span))
     }
 
+    /// `sys.exit(...)` for `raise SystemExit(...)`, which does the same.
+    fn system_exit(&mut self, raised: &Expr) -> Option<Expr> {
+        let is_it = |e: &Expr| matches!(&e.kind, ExprKind::Name(n) if n == "SystemExit");
+        let args = match &raised.kind {
+            ExprKind::Call { callee, args } if is_it(callee) => args.clone(),
+            _ if is_it(raised) => Vec::new(),
+            _ => return None,
+        };
+        let span = raised.span;
+        self.inner_imports.push(ImportStmt::Import { module: "sys".to_string(), alias: None, span });
+        let sys = Expr { id: self.fresh_id(), kind: ExprKind::Name("sys".to_string()), span };
+        let exit = ExprKind::Attr { value: Box::new(sys), name: "exit".to_string() };
+        let callee = Box::new(Expr { id: self.fresh_id(), kind: exit, span });
+        Some(Expr { id: self.fresh_id(), kind: ExprKind::Call { callee, args }, span })
+    }
+
     fn parse_dotted_name(&mut self, what: &str) -> Result<(String, Span), Diagnostic> {
         let (mut name, mut span) = self.expect_ident(what)?;
         while matches!(self.peek_kind(), TokenKind::Dot) {
@@ -2521,6 +2583,15 @@ impl Parser {
                     self.expect(&TokenKind::RParen, "`)`")?;
                 } else {
                     types.push(self.parse_exception_type()?);
+                    // `except A, B:`, from Python 3.14 on.
+                    while matches!(self.peek_kind(), TokenKind::Comma) {
+                        self.advance();
+                        types.push(self.parse_exception_type()?);
+                    }
+                    if types.len() > 1 && matches!(self.peek_kind(), TokenKind::As) {
+                        return Err(Diagnostic::new("several exceptions with `as` need parentheses", self.peek().span)
+                            .with_help("write `except (A, B) as e:`"));
+                    }
                 }
                 if matches!(self.peek_kind(), TokenKind::As) {
                     self.advance();
@@ -2585,6 +2656,7 @@ impl Parser {
 
     fn parse_simple_stmt(&mut self) -> Result<Stmt, Diagnostic> {
         match self.peek_kind() {
+            TokenKind::Import | TokenKind::From => self.parse_inner_import(),
             TokenKind::Raise => {
                 let tok = self.advance();
                 if matches!(
@@ -2609,11 +2681,11 @@ impl Parser {
                     None
                 };
                 self.expect_stmt_end()?;
-                Ok(Stmt {
-                    id: self.fresh_id(),
-                    kind: StmtKind::Raise(Some(val), cause),
-                    span,
-                })
+                let kind = match self.system_exit(&val) {
+                    Some(exit) => StmtKind::Expr(exit),
+                    None => StmtKind::Raise(Some(val), cause),
+                };
+                Ok(Stmt { id: self.fresh_id(), kind, span })
             }
             TokenKind::Assert => {
                 let tok = self.advance();
@@ -2893,6 +2965,22 @@ impl Parser {
             kind: ExprKind::Binary { op: BinOp::Add, left: Box::new(left), right: Box::new(right) },
             span,
         })
+    }
+
+    /// Is what was just read a part of what a `=` or a `for` sets?
+    fn is_before_target_end(&self) -> bool {
+        let mut depth = 0;
+        for tok in &self.tokens[self.pos..] {
+            match tok.kind {
+                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace if depth == 0 => return false,
+                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => depth -= 1,
+                TokenKind::Eq | TokenKind::In if depth == 0 => return true,
+                TokenKind::Newline | TokenKind::Eof | TokenKind::Colon if depth == 0 => return false,
+                _ => {}
+            }
+        }
+        false
     }
 
     /// Reports a `*name` that isn't on the left side of a `=`.
@@ -3256,6 +3344,9 @@ impl Parser {
                                 spec_span,
                             } => {
                                 let mut expr = self.parse_fstring_expr(&raw, start, line, col)?;
+                                if format_spec.is_none() {
+                                    expr = self.shown_type(expr);
+                                }
                                 if let Some(c) = conversion {
                                     let span = expr.span;
                                     let name = if c == 'r' { SHOW_REPR } else { SHOW_STR };
@@ -3684,6 +3775,10 @@ impl Parser {
                     }
                     let rp = self.expect(&TokenKind::RParen, "`)`")?;
                     let span = expr.span.merge(rp.span);
+                    if matches!(&expr.kind, ExprKind::Name(n) if n == "print" || n == "str") {
+                        let given = std::mem::take(&mut args);
+                        args = given.into_iter().map(|a| CallArg { value: self.shown_type(a.value), ..a }).collect();
+                    }
                     if matches!(&expr.kind, ExprKind::Attr { name, .. } if name == "executemany") {
                         // The rows for a database may come from a generator.
                         if let Some(CallArg { value, .. }) = args.get_mut(1) {
@@ -3904,6 +3999,7 @@ impl Parser {
                         span: tok.span.merge(rp.span),
                     });
                 }
+                let stars = self.starred.len();
                 let first = self.parse_tuple_item()?;
                 if matches!(self.peek_kind(), TokenKind::For) {
                     let span = tok.span.merge(first.span);
@@ -3923,6 +4019,13 @@ impl Parser {
                         elts.push(self.parse_tuple_item()?);
                     }
                     let rp = self.expect(&TokenKind::RParen, "`)`")?;
+                    if self.starred.len() > stars && !self.is_before_target_end() {
+                        // `(*a, b)` is `tuple([*a, b])`.
+                        let span = tok.span.merge(rp.span);
+                        let starred = self.starred.split_off(stars);
+                        let list = self.join_lists(elts, &starred, span);
+                        return Ok(self.hidden_call("tuple", vec![list], span));
+                    }
                     Ok(Expr {
                         id: self.fresh_id(),
                         kind: ExprKind::Tuple(elts),
@@ -4112,6 +4215,52 @@ fn is_deeper_than(e: &Expr, limit: usize) -> bool {
 
 /// `from dataclasses import dataclass` and the like, for what Rat has without an import. Other
 /// names stay in the import.
+/// The names that `import` gives something to, and what that is.
+fn imported(import: &ImportStmt) -> Vec<(String, String)> {
+    match import {
+        ImportStmt::Import { module, alias: Some(name), .. } => vec![(name.clone(), module.clone())],
+        ImportStmt::Import { module, alias: None, .. } => {
+            let first = module.split('.').next().unwrap_or(module).to_string();
+            vec![(first.clone(), first)]
+        }
+        ImportStmt::FromImport { module, names, .. } => {
+            names.iter().map(|(n, alias)| (alias.clone().unwrap_or_else(|| n.clone()), format!("{}.{}", module, n))).collect()
+        }
+    }
+}
+
+/// An import inside of a function counts for the whole file, so nothing else there can have its name.
+fn check_inner_imports(inner: &[ImportStmt], items: &[TopItem]) -> Result<(), Diagnostic> {
+    if inner.is_empty() {
+        return Ok(());
+    }
+    let mut known: HashMap<String, String> = HashMap::new();
+    for item in items {
+        match item {
+            TopItem::Import(import) => known.extend(imported(import)),
+            TopItem::Func(FnDef { name, .. }) | TopItem::Class(ClassDef { name, .. }) | TopItem::Enum(EnumDef { name, .. }) => {
+                known.insert(name.clone(), String::new());
+            }
+            TopItem::Stmt(s) => crate::constants::assigned_names(s, &mut |n| {
+                known.insert(n.to_string(), String::new());
+            }),
+            _ => {}
+        }
+    }
+    for import in inner {
+        let (ImportStmt::Import { span, .. } | ImportStmt::FromImport { span, .. }) = import;
+        for (name, what) in imported(import) {
+            if known.get(&name).is_some_and(|k| *k != what) {
+                let message = format!("`{}` is something else in another place of this file", name);
+                let help = format!("give it a name of its own here: `import ... as {}2`", name);
+                return Err(Diagnostic::new(message, *span).with_help(help));
+            }
+            known.insert(name, what);
+        }
+    }
+    Ok(())
+}
+
 fn is_known_import(import: &mut ImportStmt) -> bool {
     match import {
         ImportStmt::Import { module, alias: None, .. } => {

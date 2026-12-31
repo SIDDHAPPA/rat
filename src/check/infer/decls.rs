@@ -561,6 +561,9 @@ impl<'a> Checker<'a> {
                 }
                 continue;
             }
+            let is_order = pname.starts_with(crate::modules::ORDER);
+            let full = pname;
+            let pname = &pname.trim_start_matches(crate::modules::ORDER).to_string();
             if !self.typed.protocols.contains_key(pname) {
                 self.diags.push(Diagnostic::new(
                     format!("unknown protocol bound `{}`", pname),
@@ -588,7 +591,8 @@ impl<'a> Checker<'a> {
                     }
                 }
                 Type::Protocol(q) if q == pname => {}
-                Type::Param(u) if self.cur_type_param_bounds.get(u) == Some(pname) => {}
+                Type::Param(u) if self.cur_type_param_bounds.get(u) == Some(full) => {}
+                Type::Int | Type::Float | Type::Bool | Type::Str | Type::Bytes | Type::List(_) | Type::Tuple(_) | Type::Items(_) if is_order => {}
                 other => {
                     self.diags.push(Diagnostic::new(
                         format!(
