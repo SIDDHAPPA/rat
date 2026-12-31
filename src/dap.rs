@@ -23,6 +23,8 @@ enum Event {
     Line(String),
     /// The program closed the connection.
     Ended,
+    /// The program has ended with this code, and all its output is in the events before this one.
+    AllShown(Option<i32>),
     Output(&'static str, String),
 }
 
@@ -57,6 +59,8 @@ struct Adapter<W: Write> {
     reason: String,
     is_stopped: bool,
     has_ended: bool,
+    /// Gets nothing, but closes when all output of the program was read.
+    output_read: Option<Receiver<()>>,
 }
 
 pub fn run_stdio() -> Result<(), String> {
@@ -92,6 +96,7 @@ pub fn run_stdio() -> Result<(), String> {
         reason: String::new(),
         is_stopped: false,
         has_ended: false,
+        output_read: None,
     };
     adapter.run(events)
 }
@@ -156,6 +161,7 @@ impl<W: Write> Adapter<W> {
                     self.event("output", vec![("category", text(kind)), ("output", text(&output))])?;
                 }
                 Event::Ended => self.end()?,
+                Event::AllShown(code) => self.tell_end(code)?,
             }
         }
         self.stop_program();
@@ -389,20 +395,23 @@ impl<W: Write> Adapter<W> {
             command.current_dir(folder);
         }
         let mut child = command.spawn().map_err(|e| format!("could not start the program: {}", e))?;
+        let (reads, output_read) = channel();
         if let Some(out) = child.stdout.take() {
-            self.pass_on("stdout", out);
+            self.pass_on("stdout", out, reads.clone());
         }
         if let Some(err) = child.stderr.take() {
-            self.pass_on("stderr", err);
+            self.pass_on("stderr", err, reads);
         }
+        self.output_read = Some(output_read);
         self.child = Some(child);
         Ok(())
     }
 
     /// Shows what the program prints in the editor.
-    fn pass_on(&self, kind: &'static str, from: impl Read + Send + 'static) {
+    fn pass_on(&self, kind: &'static str, from: impl Read + Send + 'static, reads: Sender<()>) {
         let events = self.events.clone();
         std::thread::spawn(move || {
+            let _reads = reads;
             let mut from = BufReader::new(from);
             let mut line = Vec::new();
             while matches!(from.read_until(b'\n', &mut line), Ok(n) if n > 0) {
@@ -530,10 +539,19 @@ impl<W: Write> Adapter<W> {
             return Ok(());
         }
         self.is_stopped = false;
-        let status = self.child.as_mut().and_then(|c| c.wait().ok());
-        if let Some(code) = status.and_then(|s| s.code()) {
-            // The last output may still be on its way.
-            std::thread::sleep(std::time::Duration::from_millis(50));
+        let code = self.child.as_mut().and_then(|c| c.wait().ok()).and_then(|s| s.code());
+        let Some(output_read) = self.output_read.take() else { return self.tell_end(code) };
+        let events = self.events.clone();
+        std::thread::spawn(move || {
+            // Another program that this one started may keep the output open, so this doesn't wait forever.
+            let _ = output_read.recv_timeout(std::time::Duration::from_secs(2));
+            let _ = events.send(Event::AllShown(code));
+        });
+        Ok(())
+    }
+
+    fn tell_end(&mut self, code: Option<i32>) -> Result<(), String> {
+        if let Some(code) = code {
             self.event("exited", vec![("exitCode", Json::Num(code as f64))])?;
         }
         self.event("terminated", Vec::new())

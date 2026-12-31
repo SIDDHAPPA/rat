@@ -210,6 +210,22 @@ fn debugger_for_editors() {
     editor.ask("disconnect", "{}");
 }
 
+/// Output that comes when the program has already ended is still shown before the end.
+#[test]
+#[cfg(unix)]
+fn late_output() {
+    let program = "import subprocess\nsubprocess.run([\"sh\", \"-c\", \"(sleep 0.3; echo late) &\"])\n";
+    let dir = Folder::new("late", program);
+    let mut editor = Editor::new();
+    editor.ask("initialize", "{}");
+    assert!(editor.ask("launch", &format!("{{\"program\":\"{}\"}}", dir.0.join("main.rat").display())).contains("\"success\":true"));
+    editor.wait("\"event\":\"initialized\"");
+    editor.ask("configurationDone", "{}");
+    editor.wait("late");
+    assert!(editor.wait("\"event\":\"exited\"").contains("\"exitCode\":0"));
+    editor.wait("\"event\":\"terminated\"");
+}
+
 #[test]
 fn an_error_in_the_program() {
     let dir = Folder::new("error", "x: int = \"a\"\n");

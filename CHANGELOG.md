@@ -14,6 +14,7 @@
 - A function that calls itself needs no return type if a `return` above the call shows it.
 - `tuple` alone as the type of a parameter works if calls pass tuples of different lengths.
 - A protocol that only compares, such as one with `__lt__`, accepts numbers and texts.
+- In an editor, the debugger shows all output of a program before it says that the program has ended. Before, the last lines, such as the error message, could come too late.
 
 ## 1.1.0
 
