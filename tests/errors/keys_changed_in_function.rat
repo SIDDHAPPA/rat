@@ -1,0 +1,5 @@
+d = {"a": 1}
+def add() -> None: d["c"] = 1
+k = d.keys()
+add()
+print(list(k))

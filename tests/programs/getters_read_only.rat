@@ -1,0 +1,100 @@
+from typing import Generic, TypeVar
+
+class A_basic:
+    def __init__(self) -> None:
+        self.xs = [1, 2, 3]
+        self.d = {"a": [1]}
+        self.s = {1, 2}
+    def get(self) -> list[int]:
+        """The list."""
+        return self.xs
+    def dd(self) -> dict[str, list[int]]: return self.d
+    def ss(self) -> set[int]: return self.s
+    @property
+    def items(self) -> list[int]: return self.xs
+    def bump(self) -> int:
+        self.xs = [7, 8, 9]
+        return 1
+    def total(self) -> int: return sum(self.get()) + self.items[0]
+a_basic = A_basic()
+print(a_basic.get()[1], len(a_basic.get()), a_basic.get(), a_basic.dd()["a"][0], 2 in a_basic.ss(), a_basic.items[2], a_basic.total())
+for x_basic in a_basic.get(): print(x_basic)
+print([x_basic * 2 for x_basic in a_basic.items], sorted(a_basic.get(), reverse=True), a_basic.get() == [1, 2, 3])
+a_basic.get()
+v_basic = a_basic.get()
+print(v_basic, a_basic.get()[a_basic.bump()], a_basic.get())
+
+
+class A_order:
+    def __init__(self) -> None: self.xs = [1, 2]
+    def get(self) -> list[int]: return self.xs
+    def bump(self) -> int:
+        self.xs = [5, 6]
+        return 0
+def f_order(a_order: list[int], b: int) -> int: return a_order[0] + b
+a_order = A_order()
+print(f_order(a_order.get(), a_order.bump()), a_order.get() + [a_order.bump()], (a_order.get(), a_order.bump()))
+
+
+class A_change:
+    def __init__(self) -> None: self.xs = [1, 2]
+    def get(self) -> list[int]: return self.xs
+a_change = A_change()
+a_change.get().append(3)
+print(a_change.xs, a_change.get())
+
+
+class A_sub:
+    def __init__(self) -> None: self.xs = [1, 2]
+    def get(self) -> list[int]: return self.xs
+    def n(self) -> int: return len(self.get())
+class B_sub(A_sub):
+    def get(self) -> list[int]: return [9]
+class C_sub(A_sub):
+    def m(self) -> int: return self.get()[0]
+def f_sub(a: A_sub) -> int: return a.get()[0] + a.n()
+print(f_sub(A_sub()), f_sub(B_sub()), f_sub(C_sub()), C_sub().m())
+
+
+class A_sub2:
+    def __init__(self) -> None: self.xs = [1, 2]
+    def get(self) -> list[int]: return self.xs
+class B_sub2(A_sub2):
+    def m(self) -> int: return self.get()[0]
+def f_sub2(a: A_sub2) -> int: return a.get()[0]
+print(f_sub2(A_sub2()), f_sub2(B_sub2()), B_sub2().m())
+ls_sub2: list[A_sub2] = [A_sub2(), B_sub2()]
+print([q_sub2.get()[1] for q_sub2 in ls_sub2], ls_sub2[0].get()[0])
+
+
+T_gen = TypeVar("T")
+class S_gen(Generic[T_gen]):
+    def __init__(self) -> None: self.xs: list[T_gen] = []
+    def all(self) -> list[T_gen]: return self.xs
+    def push(self, x: T_gen) -> None: self.xs.append(x)
+s_gen: S_gen[int] = S_gen()
+s_gen.push(4)
+print(s_gen.all()[0], len(s_gen.all()))
+
+
+class A_opt:
+    def __init__(self) -> None: self.xs: list[int] | None = [1]
+    def get(self) -> list[int]:
+        return self.xs or []
+    def g2(self) -> list[int] | None: return self.xs
+a_opt = A_opt()
+print(a_opt.get()[0], a_opt.g2())
+
+
+class A_ret:
+    def __init__(self) -> None: self.xs = [1, 2]
+    def get(self) -> list[int]: return self.xs
+def f_ret(a: A_ret) -> list[int]: return a.get()
+def g_ret() -> list[int]:
+    a = A_ret()
+    return a.get()
+def h_ret() -> int:
+    a = A_ret()
+    v = a.get()
+    return v[0] + v[1]
+x_ret = f_ret(A_ret()); x_ret.append(1); print(x_ret, g_ret(), h_ret())

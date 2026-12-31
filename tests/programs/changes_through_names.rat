@@ -1,0 +1,102 @@
+from typing import Callable
+
+def mk_temp(xs: list[int]) -> Callable[[], int]:
+    def add() -> int:
+        xs.append(1); return len(xs)
+    return add
+g_temp = mk_temp([]); print(g_temp(), g_temp())
+
+
+def mk_defread2(xs: list[int]) -> Callable[[], int]:
+    def n() -> int: return len(xs)
+    return n
+a_defread2 = [0]; g_defread2 = mk_defread2(a_defread2); print(g_defread2(), a_defread2)
+
+
+def use_local(f: Callable[[int], None]) -> None: f(1); f(2)
+def go_local(xs: list[int]) -> None:
+    def add(v: int) -> None: xs.append(v)
+    use_local(add)
+    h = add
+    h(3)
+    fs = [add, h]
+    for f in fs: f(4)
+    d = {"a": add}
+    d["a"](5)
+a_local = [0]; go_local(a_local); print(a_local)
+
+
+def fib_memo(n: int, memo: dict[int, int]) -> int:
+    def go(k: int) -> int:
+        if k < 2: return k
+        if k not in memo: memo[k] = go(k - 1) + go(k - 2)
+        return memo[k]
+    return go(n)
+m_memo: dict[int, int] = {}
+print(fib_memo(30, m_memo), len(m_memo))
+
+
+rows_flush: list[list[int]] = []
+cur_flush: list[int] = []
+def flush_flush() -> None: rows_flush.append(cur_flush)
+def new_flush() -> None:
+    global cur_flush
+    cur_flush = []
+for i_flush in range(4):
+    cur_flush.append(i_flush)
+    if i_flush % 2: flush_flush(); new_flush()
+print(rows_flush)
+
+
+rows_flush2: list[list[int]] = []
+cur_flush2: list[int] = []
+def flush_flush2() -> None:
+    global cur_flush2
+    if cur_flush2:
+        rows_flush2.append(cur_flush2)
+        cur_flush2 = []
+for i_flush2 in range(4):
+    cur_flush2.append(i_flush2)
+    if i_flush2 % 2: flush_flush2()
+flush_flush2()
+print(rows_flush2)
+
+
+def subsets_combos(xs: list[int]) -> list[list[int]]:
+    res: list[list[int]] = []
+    path: list[int] = []
+    def go(i: int) -> None:
+        res.append(path[:])
+        for j in range(i, len(xs)):
+            path.append(xs[j]); go(j + 1); path.pop()
+    go(0)
+    return res
+print(subsets_combos([1, 2, 3]))
+
+
+calls_decor: list[str] = []
+def logged_decor(f: Callable[[int], int]) -> Callable[[int], int]:
+    def w(x: int) -> int:
+        calls_decor.append("c"); return f(x)
+    return w
+@logged_decor
+def sq_decor(x: int) -> int: return x * x
+print(sq_decor(3), sq_decor(4), calls_decor)
+
+
+xs_unread = [1]
+def f_unread() -> int:
+    ys = xs_unread
+    ys.append(2)
+    return len(ys)
+print(f_unread())
+
+
+def outer_inner2() -> int:
+    xs = [1]
+    def g() -> int:
+        ys = xs
+        ys.append(2)
+        return len(ys)
+    return g()
+print(outer_inner2())

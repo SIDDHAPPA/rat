@@ -328,6 +328,14 @@ fn collect_all_vars_in_stmt(stmt: &Stmt, out: &mut HashSet<String>) {
     }
 }
 
+/// The variables that are read later, after each statement of `body` and of the blocks in it.
+pub fn read_after(body: &[Stmt]) -> HashMap<NodeId, HashSet<String>> {
+    let empty = HashSet::new();
+    let mut out = HashMap::new();
+    liveness_block(body, &empty, &empty, &empty, &mut out);
+    out
+}
+
 fn liveness_block(
     stmts: &[Stmt],
     live_out: &HashSet<String>,

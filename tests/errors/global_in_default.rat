@@ -1,4 +1,0 @@
-n = input()
-def g(a: str = n) -> None:
-    print(a)
-g()

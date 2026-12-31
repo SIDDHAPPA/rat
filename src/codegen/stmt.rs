@@ -1,4 +1,5 @@
 use crate::ast::*;
+use crate::check::aliases::{each_stmt, simple_root};
 use crate::check::changes::{field_path, is_inside};
 use crate::check::shared::Writes;
 use crate::check::{AttrKind, CallKind, ParamMode};
@@ -65,10 +66,14 @@ impl<'a> Codegen<'a> {
 
     pub fn emit_block(&mut self, stmts: &[Stmt], ctx: &FnCtx) {
         let mut stored = Vec::new();
+        let borrowed = self.borrowed.clone();
         for (i, s) in stmts.iter().enumerate() {
             if let Some(guard) = self.guard().filter(|g| g.start == s.id && self.guarded.is_none()) {
                 self.emit_guarded(&guard, &stmts[i..], ctx);
                 break;
+            }
+            if self.emit_borrow(s, &stmts[i + 1..], ctx) {
+                continue;
             }
             let delayed = self.delayed(s);
             if delayed.iter().all(|d| d.is_lent) {
@@ -107,6 +112,47 @@ impl<'a> Codegen<'a> {
         for param in stored {
             self.stored_params.remove(&param);
         }
+        self.borrowed = borrowed;
+    }
+
+    /// Makes the name in `row = grid[i]` a reference instead of a copy, if that is possible.
+    fn emit_borrow(&mut self, s: &Stmt, scope: &[Stmt], ctx: &FnCtx) -> bool {
+        let StmtKind::Assign { target, value, .. } = &s.kind else { return false };
+        let ExprKind::Name(name) = &target.kind else { return false };
+        if self.debugs || !self.typed.borrows.contains(&s.id) {
+            return false;
+        }
+        let Some(root) = simple_root(value, self.typed) else { return false };
+        // Nothing may move the variable, or a part of it, to another place meanwhile.
+        let mut is_moved = self.is_taken(value) || self.put_back(s).is_some() || !self.waiting.is_empty() || self.guard().is_some();
+        each_stmt(std::slice::from_ref(s), &mut |s| is_moved |= !self.delayed(s).is_empty() || !self.stored(s).is_empty());
+        each_stmt(scope, &mut |s| is_moved |= !self.delayed(s).is_empty() || !self.stored(s).is_empty());
+        walk_stmts(scope, &mut |e| {
+            let is_given = matches!(e.kind, ExprKind::Call { .. }) && self.given_param(e.id).is_some();
+            let is_part = simple_root(e, self.typed) == Some(root) || is_given;
+            is_moved |= is_part && (is_given || self.typed.moved_nodes.contains(&e.id) || self.is_taken(e));
+        });
+        if is_moved {
+            return false;
+        }
+        self.emit_line_number(s);
+        let number = self.fresh_tmp();
+        let outer = self.borrowed.get(root).cloned();
+        if is_global(root) {
+            // Holds the value that the variable has now.
+            self.line(&format!("let {}_all = {}.get();", number, escape_rust_ident(root)));
+            self.borrowed.insert(root.to_string(), format!("(*{}_all)", number));
+        }
+        let place = self.emit_ref(value, ctx);
+        self.line(&format!("let {} = {};", number, place));
+        if is_global(root) {
+            match outer {
+                Some(p) => drop(self.borrowed.insert(root.to_string(), p)),
+                None => drop(self.borrowed.remove(root)),
+            }
+        }
+        self.borrowed.insert(name.clone(), format!("(*{})", number));
+        true
     }
 
     /// Emits `s`, and notes what it stores.
@@ -294,19 +340,22 @@ impl<'a> Codegen<'a> {
         }
     }
 
+    fn emit_line_number(&mut self, stmt: &Stmt) {
+        let Some(map) = self.source_map else { return };
+        let (filename, _) = map.get(stmt.span.file);
+        let line = stmt.span.line;
+        if !filename.is_empty() && line > 0 && self.last_loc != (filename, line) {
+            self.line(&format!("rat_set_loc({:?}, {});", filename, line));
+            self.last_loc = (filename, line);
+        }
+    }
+
     fn emit_stmt_code(&mut self, stmt: &Stmt, ctx: &FnCtx) {
         let skip_loc = self.in_constant
             || matches!(&stmt.kind, StmtKind::Pass)
             || matches!(&stmt.kind, StmtKind::Expr(e) if matches!(e.kind, ExprKind::Str(_)));
         if !skip_loc {
-            if let Some(map) = self.source_map {
-                let (filename, _) = map.get(stmt.span.file);
-                let line = stmt.span.line;
-                if !filename.is_empty() && line > 0 && self.last_loc != (filename, line) {
-                    self.line(&format!("rat_set_loc({:?}, {});", filename, line));
-                    self.last_loc = (filename, line);
-                }
-            }
+            self.emit_line_number(stmt);
         }
         match &stmt.kind {
             StmtKind::Pass | StmtKind::Global(_) | StmtKind::Nonlocal(_) | StmtKind::Declare(..) => {}

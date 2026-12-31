@@ -1,0 +1,9 @@
+from typing import Callable
+hooks: list[Callable[[], None]] = []
+def reg(xs: list[int]) -> None:
+    def add() -> None: xs.append(1)
+    hooks.append(add)
+a: list[int] = []
+reg(a)
+for h in hooks: h()
+print(a)

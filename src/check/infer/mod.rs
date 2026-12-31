@@ -274,6 +274,7 @@ fn check_all<'a>(program: &'a Program, widened: &HashSet<NodeId>, none_first: &N
             narrowed_class: HashMap::new(),
             narrowed_union: HashMap::new(),
             moved_nodes: HashSet::new(),
+            borrows: HashSet::new(),
             fn_values: HashMap::new(),
             unclear_params: HashMap::new(),
             lambda_captures: HashMap::new(),
@@ -372,12 +373,12 @@ fn check_all<'a>(program: &'a Program, widened: &HashSet<NodeId>, none_first: &N
     checker.box_recursive_enums();
     checker.check_method_overrides();
     checker.collect_toplevel_vars();
-    checker.check_class_field_defaults();
 
     // Check functions & methods in DFS callee-before-caller order. Top-level code comes first if
     // it gives variables their types that functions use.
     let shares = checker.typed.toplevel_vars.iter().any(|n| is_global(n));
     if !shares {
+        checker.check_class_field_defaults();
         checker.check_functions();
     }
 
@@ -409,6 +410,7 @@ fn check_all<'a>(program: &'a Program, widened: &HashSet<NodeId>, none_first: &N
         }
         checker.end_fn_errors(TOPLEVEL_ID, (errors, 0));
         if shares {
+            checker.check_class_field_defaults();
             checker.check_functions();
         }
         checker.finalize_locals(TOPLEVEL_ID);

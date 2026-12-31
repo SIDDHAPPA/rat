@@ -194,7 +194,7 @@ deque([9, 8, 4, 1, 2, 3]) 2 True
 
 ### `OrderedDict()`
 
-An ordinary `dict` in Rat, which keeps its order too. Its extra method also works for every dict.
+An ordinary `dict` in Rat, which keeps its order too. Its extra method also works for every dict. `print` shows it as a dict, so without the word `OrderedDict`.
 
 ### `OrderedDict.move_to_end(key: K, last: bool = True) -> None`
 

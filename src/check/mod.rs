@@ -3,10 +3,11 @@ pub mod builtins;
 pub mod callables;
 pub mod calls;
 pub mod changes;
-mod aliases;
+pub mod aliases;
 pub mod copies;
 pub mod hashable;
 pub mod infer;
+mod kept;
 pub use infer::is_json;
 pub mod modes;
 pub mod moves;
@@ -283,6 +284,8 @@ pub struct Typed {
     /// the whole type (without `| None`) and the one.
     pub narrowed_union: HashMap<NodeId, (Type, Type)>,
     pub moved_nodes: HashSet<NodeId>,
+    /// Assignments whose name can be a reference to what it stands for.
+    pub borrows: HashSet<NodeId>,
     pub fn_values: HashMap<NodeId, String>,
     /// Parameters that functions inside this one change, and that also get a new value.
     pub unclear_params: HashMap<String, Span>,
@@ -733,6 +736,8 @@ pub fn check(program: &mut Program) -> Result<Typed, Vec<Diagnostic>> {
 fn check_program(program: &mut Program, plan: &mut aliases::Plan) -> Result<Typed, Vec<Diagnostic>> {
     let mut typed = infer::infer_program(program)?;
     rewrite::apply_operators(program, &typed);
+    rewrite::read_fields(program, &mut typed);
+    rewrite::add_defaults(program, &mut typed);
     let program = &*program;
     typed.shared = shared::find_shared(program, &typed);
     typed.returns_self = calls::find_returns_self(program, &typed);
@@ -756,6 +761,7 @@ fn check_program(program: &mut Program, plan: &mut aliases::Plan) -> Result<Type
     modes::analyze_modes(program, &mut typed);
     typed.effects = shared::find_effects(program, &typed);
     moves::analyze_moves(program, &mut typed);
+    typed.borrows = aliases::borrows(program, &typed);
     typed.recursive_fns = calls::find_recursive(program, &typed);
 
     // Definite assignment checks for every function, method, and top-level script.

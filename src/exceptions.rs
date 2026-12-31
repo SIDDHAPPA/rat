@@ -301,7 +301,7 @@ impl Pass {
             for (name, text) in [(MESSAGE, ""), (ARGS, "()")] {
                 let ann = TypeAnn { kind: TypeAnnKind::Named("str".to_string()), span };
                 let default = Some(self.expr(ExprKind::Str(text.to_string()), span));
-                c.fields.push(FieldDef { name: name.to_string(), ann, default, span });
+                c.fields.push(FieldDef { name: name.to_string(), ann, default, is_made_each: false, span });
             }
             if !c.methods.iter().any(|m| m.name == "__str__") {
                 let value = self.field(MESSAGE, span);

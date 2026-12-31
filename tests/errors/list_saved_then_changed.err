@@ -1,0 +1,2 @@
+this changes `cur`, but not `rows[...]`, which has its own copy
+8:10

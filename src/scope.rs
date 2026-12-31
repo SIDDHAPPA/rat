@@ -24,7 +24,7 @@ const ONE_ARG_BUILTINS: &[&str] = &[
 
 /// Starts the name of a top-level variable that functions use. Those are shared by the whole
 /// program, while other top-level variables are like the ones of a function.
-const GLOBAL: &str = "__rat_global_";
+pub const GLOBAL: &str = "__rat_global_";
 
 /// Is this a variable that several functions use? See also `nest`.
 pub fn is_global(name: &str) -> bool {
@@ -115,6 +115,7 @@ pub fn original_names(text: &str) -> String {
     out.push_str(rest);
     let out = crate::bases::original_names(&out);
     let out = crate::members::original_names(&crate::lift::original_names(&out).replace(GLOBAL, ""));
+    let out = crate::defaults::original_names(&out);
     crate::nest::original_names(&out)
 }
 

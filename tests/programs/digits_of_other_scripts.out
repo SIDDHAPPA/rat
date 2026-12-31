@@ -1,0 +1,17 @@
+² True False True
+٣ True True True
+12 True True True
+ False False False
+½ False False True
+① True False True
+一 False False True
+a1 False False False
+१२ True True True
+1² True False True
+Ⅷ False False True
+𝟙 True True True
+3 13 3.5 -4 10
+invalid literal for int() with base 10: '²'
+invalid literal for int() with base 10: '½'
+invalid literal for int() with base 10: 'x'
+invalid literal for int() with base 10: '٣x'

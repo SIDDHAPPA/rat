@@ -1,0 +1,4 @@
+class A:
+    def __init__(self, xs: list[int] = []) -> None: self.xs = xs
+    def add(self, v: int) -> None: self.xs.append(v)
+a = A(); a.add(1); b = A(); print(b.xs)

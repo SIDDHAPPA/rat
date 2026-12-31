@@ -1,0 +1,186 @@
+d_i3 = {"a": 1}
+k_i3 = d_i3.keys(); v_i3 = d_i3.values(); i_i3 = d_i3.items()
+d_i3["b"] = 2
+print(len(k_i3), list(k_i3), sorted(v_i3), list(i_i3))
+
+
+d_i4 = {"a": 1}
+k_i4 = d_i4.keys()
+print(list(k_i4), "a" in k_i4, len(k_i4))
+for q_i4 in k_i4: print(q_i4)
+
+
+d_i5 = {"a": 1}
+k_i5 = list(d_i5.keys())
+d_i5["b"] = 2
+print(k_i5)
+
+
+def f_i6(d: dict[str, int]) -> int:
+    k = d.keys()
+    d["z"] = 1
+    return len(k)
+print(f_i6({"a": 1}))
+
+
+d_i8 = {"a": 1}
+k_i8 = d_i8.keys()
+d_i8["a"] = 5
+print(list(k_i8))
+
+
+class A_i10:
+    def __init__(self) -> None: self.d = {"a": 1}
+    def keys(self) -> list[str]:
+        k = self.d.keys()
+        self.d["b"] = 2
+        return sorted(k)
+print(A_i10().keys())
+
+
+xs_i11 = [1, 2, 3]
+it_i11 = iter(xs_i11)
+for x_i11 in it_i11:
+    if x_i11 == 1: xs_i11 = [7]
+    print(x_i11)
+
+
+d_i12 = {"a": 1}
+k_i12 = d_i12.keys()
+d_i12 = {"b": 1}
+print(list(k_i12))
+
+
+d_j3 = {"a": 1, "b": 2}
+keys_j3 = d_j3.keys()
+for i_j3 in range(2):
+    for k_j3 in keys_j3: d_j3[k_j3] = d_j3[k_j3] + i_j3
+print(d_j3, len(keys_j3))
+
+
+d_j4 = {"a": 1}
+vals_j4 = list(d_j4.values())
+its_j4 = sorted(d_j4.items())
+d_j4["b"] = 3
+print(vals_j4, its_j4)
+
+
+xs_j5 = [3, 1]
+it_j5 = iter(xs_j5)
+n_j5 = next(it_j5)
+print(n_j5)
+xs_j5.append(2)
+xs_j5.sort()
+print(xs_j5)
+
+
+def f_j7(xs: list[int]) -> int:
+    it = iter(xs)
+    first = next(it, 0)
+    return first + sum(it)
+ys_j7 = [1, 2]; print(f_j7(ys_j7)); ys_j7.append(3); print(f_j7(ys_j7))
+
+
+def toks_j8(s: str) -> list[str]:
+    stack: list[str] = []
+    it = iter(s)
+    for c in it:
+        stack.append(c)
+        if c == "x": stack.append(next(it))
+    return stack
+print(toks_j8("axbc"))
+
+
+d_j9 = {"a": [1]}
+v_j9 = d_j9.values()
+d_j9["a"].append(2)
+print(list(v_j9))
+
+
+d_views = {"a": 1, "b": 2}
+print(d_views.keys(), d_views.values(), d_views.items())
+k_views = d_views.keys()
+print(k_views, f"{k_views}", str(d_views.values()), repr(d_views.items()), f"{d_views.items()}")
+print(list(d_views.keys()), sep="")
+print(d_views.keys(), d_views.values(), sep="|")
+
+
+def f_viewfn(d_viewfn: dict[str, int]) -> list[str]:
+    ks = d_viewfn.keys()
+    out: list[str] = []
+    for k in ks:
+        d_viewfn[k] += 1
+        out.append(k)
+    return out
+d_viewfn = {"a": 1, "b": 2}
+print(f_viewfn(d_viewfn), d_viewfn)
+
+
+def parse_itfn(toks: list[str]) -> list[str]:
+    it = iter(toks)
+    out: list[str] = []
+    for t in it:
+        if t == "(": out.append(next(it))
+        else: out.append(t)
+    toks.clear()
+    return out
+ts_itfn = ["(", "a", "b"]
+print(parse_itfn(ts_itfn), ts_itfn)
+
+
+xs_loop = [1]
+for i_loop in range(3):
+    it_loop = iter(xs_loop)
+    print(sum(it_loop))
+    xs_loop.append(i_loop)
+pairs_loop = list(zip(xs_loop, xs_loop[1:]))
+xs_loop.append(9)
+print(pairs_loop)
+
+
+names_zipd = ["a", "b"]; vals_zipd = [1, 2]
+d_zipd = dict(zip(names_zipd, vals_zipd))
+names_zipd.append("c")
+m_zipd = map(str, vals_zipd)
+s_zipd = ",".join(m_zipd)
+vals_zipd.append(3)
+print(d_zipd, s_zipd, names_zipd)
+
+
+d_items = {"a": [1], "b": [2]}
+it_items = d_items.items()
+for k_items, v_items in it_items: print(k_items, v_items)
+d_items["a"].append(5)
+print(it_items)
+
+
+d_sorted = {"b": 1, "a": 2}
+order_sorted = sorted(d_sorted.items(), key=lambda p: p[1])
+d_sorted["c"] = 0
+top_sorted = max(d_sorted.values())
+d_sorted["z"] = 9
+print(order_sorted, top_sorted)
+
+
+def evens_gen(xs_gen: list[int]):
+    for x in xs_gen:
+        if x % 2 == 0: yield x
+xs_gen = [1, 2, 3, 4]
+ev_gen = list(evens_gen(xs_gen))
+xs_gen.append(6)
+print(ev_gen, sum(evens_gen(xs_gen)))
+
+
+d_a = {"a": 1, "b": 2}
+k_a = d_a.keys(); v_a = d_a.values(); i_a = d_a.items()
+print("a" in k_a, "z" not in k_a, 2 in v_a, 5 in v_a, ("a", 1) in i_a, ("a", 2) in i_a)
+print("a" in d_a.keys(), 1 in d_a.values(), ("b", 2) in d_a.items())
+
+
+class A_b:
+    def __init__(self) -> None: self.d: dict[str, int | None] = {"a": None}
+    def f(self, s: str) -> bool:
+        k = self.d.keys()
+        v = self.d.values()
+        return s in k and None in v
+print(A_b().f("a"), A_b().f("b"))

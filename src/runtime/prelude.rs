@@ -708,12 +708,32 @@ fn rat_repr_str(s: &str) -> String {
                 out.push('\\');
                 out.push(c);
             }
-            c if c.is_control() => out.push_str(&format!("\\x{:02x}", c as u32)),
-            c => out.push(c),
+            c if c.is_ascii() && !c.is_control() => out.push(c),
+            c if rat_is_printable(c) => out.push(c),
+            c => out.push_str(&match c as u32 {
+                n @ 0..=0xff => format!("\\x{:02x}", n),
+                n @ 0..=0xffff => format!("\\u{:04x}", n),
+                n => format!("\\U{:08x}", n),
+            }),
         }
     }
     out.push(quote);
     out
+}
+
+/// Can a text show `c`, unlike an invisible character?
+fn rat_is_printable(c: char) -> bool {
+    // After another character, Rust only escapes those that can't be seen.
+    let text: String = ['a', c].iter().collect();
+    let is_plain = matches!(c, '\'' | '"' | '\\' | '\u{34f}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
+        | '\u{180b}'..='\u{180d}' | '\u{180f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{ffa0}'
+        | '\u{e0100}'..='\u{e01ef}');
+    is_plain || text.escape_debug().count() == 2
+}
+
+/// `dict_keys([1, 2])` and the like.
+fn rat_show_view<T: RatShow>(name: &str, items: &T) -> String {
+    format!("{}({})", name, items.rat_repr())
 }
 
 impl RatShow for String {
@@ -2637,6 +2657,12 @@ fn rat_input(prompt: &str) -> String {
 /// The text of a number without the spaces around it and the `_` between its digits.
 fn rat_number_text(s: &str) -> Option<std::borrow::Cow<'_, str>> {
     let s = s.trim();
+    if !s.is_ascii() {
+        // Digits of other scripts count too.
+        let to_ascii = |c: char| rat_decimal(c).and_then(|d| char::from_digit(d, 10)).unwrap_or(c);
+        let text: String = s.chars().map(to_ascii).collect();
+        return if text.is_ascii() { rat_number_text(&text).map(|t| t.into_owned().into()) } else { None };
+    }
     if !s.contains('_') {
         return Some(s.into());
     }
@@ -4754,12 +4780,63 @@ fn rat_text_isascii(s: &str) -> bool {
     s.is_ascii()
 }
 
+/// The zeros of other scripts than ours. The digits up to nine follow each of them.
+const RAT_ZEROS: &[u32] = &[
+    0x660, 0x6f0, 0x7c0, 0x966, 0x9e6, 0xa66, 0xae6, 0xb66, 0xbe6, 0xc66, 0xce6, 0xd66, 0xde6, 0xe50, 0xed0,
+    0xf20, 0x1040, 0x1090, 0x17e0, 0x1810, 0x1946, 0x19d0, 0x1a80, 0x1a90, 0x1b50, 0x1bb0, 0x1c40, 0x1c50,
+    0xa620, 0xa8d0, 0xa900, 0xa9d0, 0xa9f0, 0xaa50, 0xabf0, 0xff10, 0x104a0, 0x10d30, 0x10d40, 0x11066,
+    0x110f0, 0x11136, 0x111d0, 0x112f0, 0x11450, 0x114d0, 0x11650, 0x116c0, 0x116d0, 0x116da, 0x11730,
+    0x118e0, 0x11950, 0x11bf0, 0x11c50, 0x11d50, 0x11da0, 0x11f50, 0x16130, 0x16a60, 0x16ac0, 0x16b50,
+    0x16d70, 0x1ccf0, 0x1d7ce, 0x1d7d8, 0x1d7e2, 0x1d7ec, 0x1d7f6, 0x1e140, 0x1e2f0, 0x1e4f0, 0x1e5f1,
+    0x1e950, 0x1fbf0,
+];
+
+/// Digits that aren't part of a decimal number, such as `²` and `①`: the first and the last one.
+const RAT_OTHER_DIGITS: &[(u32, u32)] = &[
+    (0xb2, 0xb3), (0xb9, 0xb9), (0x1369, 0x1371), (0x19da, 0x19da), (0x2070, 0x2070), (0x2074, 0x2079),
+    (0x2080, 0x2089), (0x2460, 0x2468), (0x2474, 0x247c), (0x2488, 0x2490), (0x24ea, 0x24ea),
+    (0x24f5, 0x24fd), (0x24ff, 0x24ff), (0x2776, 0x277e), (0x2780, 0x2788), (0x278a, 0x2792),
+    (0x10a40, 0x10a43), (0x10e60, 0x10e68), (0x11052, 0x1105a), (0x1f100, 0x1f10a),
+];
+
+/// Chinese characters that are numbers.
+const RAT_HAN_NUMBERS: &[u32] = &[
+    0x3405, 0x3483, 0x382a, 0x3b4d, 0x4e00, 0x4e03, 0x4e07, 0x4e09, 0x4e24, 0x4e5d, 0x4e8c, 0x4e94, 0x4e96,
+    0x4eac, 0x4ebf, 0x4ec0, 0x4edf, 0x4ee8, 0x4f0d, 0x4f70, 0x4fe9, 0x5006, 0x5104, 0x5146, 0x5169, 0x516b,
+    0x516d, 0x5341, 0x5343, 0x5344, 0x5345, 0x534c, 0x53c1, 0x53c2, 0x53c3, 0x53c4, 0x56db, 0x58f1, 0x58f9,
+    0x5e7a, 0x5efe, 0x5eff, 0x5f0c, 0x5f0d, 0x5f0e, 0x5f10, 0x62d0, 0x62fe, 0x634c, 0x67d2, 0x6d1e, 0x6f06,
+    0x7396, 0x767e, 0x7695, 0x79ed, 0x8086, 0x842c, 0x8cae, 0x8cb3, 0x8d30, 0x920e, 0x94a9, 0x9621, 0x9646,
+    0x964c, 0x9678, 0x96f6, 0xf96b, 0xf973, 0xf978, 0xf9b2, 0xf9d1, 0xf9d3, 0xf9fd, 0x20001, 0x20064, 0x200e2,
+    0x20121, 0x2092a, 0x20983, 0x2098c, 0x2099c, 0x20aea, 0x20afd, 0x20b19, 0x22390, 0x22998, 0x23b1b,
+    0x2626d, 0x2f890,
+];
+
+/// The value of a digit of any script.
+fn rat_decimal(c: char) -> Option<u32> {
+    if c.is_ascii() {
+        return c.to_digit(10);
+    }
+    let c = c as u32;
+    let at = RAT_ZEROS.partition_point(|zero| *zero <= c);
+    at.checked_sub(1).map(|i| c - RAT_ZEROS[i]).filter(|d| *d < 10)
+}
+
+fn rat_is_digit(c: char) -> bool {
+    let is_other = |c: u32| RAT_OTHER_DIGITS.iter().any(|(first, last)| (*first..=*last).contains(&c));
+    rat_decimal(c).is_some() || !c.is_ascii() && is_other(c as u32)
+}
+
+fn rat_text_isdigit(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(rat_is_digit)
+}
+
 fn rat_text_isdecimal(s: &str) -> bool {
-    !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit())
+    !s.is_empty() && s.chars().all(|c| rat_decimal(c).is_some())
 }
 
 fn rat_text_isnumeric(s: &str) -> bool {
-    !s.is_empty() && s.chars().all(char::is_numeric)
+    let is_number = |c: char| c.is_numeric() || RAT_HAN_NUMBERS.binary_search(&(c as u32)).is_ok();
+    !s.is_empty() && s.chars().all(is_number)
 }
 
 fn rat_text_isspace(s: &str) -> bool {

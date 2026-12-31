@@ -1113,6 +1113,7 @@ impl Parser {
                                 name: crate::argparse::MORE_BASES.to_string(),
                                 ann: TypeAnn { kind: TypeAnnKind::Named(bname), span: bspan },
                                 default: None,
+                                is_made_each: false,
                                 span: bspan,
                             });
                         }
@@ -1224,6 +1225,7 @@ impl Parser {
                         name: f_name,
                         ann,
                         default,
+                        is_made_each: false,
                         span: f_span.merge(f_end),
                     });
                 }

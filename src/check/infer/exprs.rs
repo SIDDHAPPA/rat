@@ -465,6 +465,9 @@ impl<'a> Checker<'a> {
                     }
                     let mut lp = self.store.deep_resolve(&prev_ty);
                     let mut rr = self.store.deep_resolve(&rhs_ty);
+                    if let (CmpOp::In | CmpOp::NotIn, Some(list)) = (op, rr.view_as_list()) {
+                        rr = list;
+                    }
                     if !matches!(op, CmpOp::Is | CmpOp::IsNot) {
                         // `x: int | str = 1` can still be compared with a `str`.
                         let item = match &rr {

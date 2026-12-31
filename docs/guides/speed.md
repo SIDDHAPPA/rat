@@ -60,6 +60,8 @@ print(a, b, with_set < with_list)
 
 ## Avoid copies
 
+A name for a part of something, such as `row = grid[i]` or `names = self.names`, costs nothing if the function only reads it. The same is true for a method that only does `return self.names`.
+
 `xs[1:]` and `xs.copy()` make a new list. In a function that calls itself, give positions and not parts of the list:
 
 ```python

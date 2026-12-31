@@ -1,0 +1,7 @@
+('ab', 'cd') 2 cd cd
+ab cd
+ab
+cd
+('ab', 'cd') ab-cd ('ab',) True ['ab', 'cd'] True
+('ab',)
+[('1', 'a'), ('2', 'b')] {'1': 'a', '2': 'b'}

@@ -147,7 +147,10 @@ pub fn dataclass(c: &mut ClassDef, d: &Decorator, next_id: &mut u32) -> Result<(
                 for a in args {
                     match (a.name.as_deref(), flag(&a)) {
                         (Some("default"), _) => f.default = Some(a.value),
-                        (Some("default_factory"), _) => f.default = Some(made_by(a.value, &mut m)),
+                        (Some("default_factory"), _) => {
+                            f.default = Some(made_by(a.value, &mut m));
+                            f.is_made_each = true;
+                        }
                         (Some("compare"), Some(on)) => is_compared = on,
                         (Some("init"), Some(false)) => {
                             let zero = zero(&f.ann, &mut m).ok_or_else(|| {
@@ -184,7 +187,8 @@ pub fn dataclass(c: &mut ClassDef, d: &Decorator, next_id: &mut u32) -> Result<(
     if compared.is_empty() {
         return Ok(());
     }
-    add_init(c, &mut m);
+    let fields = c.fields.clone();
+    add_init(c, &fields, &mut m);
     let mut methods = Vec::new();
     if is_ordered {
         methods.extend([
@@ -210,15 +214,19 @@ pub fn dataclass(c: &mut ClassDef, d: &Decorator, next_id: &mut u32) -> Result<(
     Ok(())
 }
 
-/// Makes the `__init__` that calls `__post_init__`.
-fn add_init(c: &mut ClassDef, m: &mut Maker) {
+/// Makes the `__init__` that calls `__post_init__`, for a class with one of its own.
+fn add_init(c: &mut ClassDef, fields: &[FieldDef], m: &mut Maker) {
     let has = |name: &str| c.methods.iter().any(|f| f.name == name);
-    if !has("__post_init__") || has("__init__") {
-        return;
+    if has("__post_init__") && !has("__init__") {
+        make_init(c, fields, m);
     }
+}
+
+/// Makes an `__init__` that sets `fields` and calls `__post_init__`.
+pub fn make_init(c: &mut ClassDef, fields: &[FieldDef], m: &mut Maker) {
     let mut body = Vec::new();
     let mut params = vec![Param { id: m.id(), name: "self".to_string(), ann: None, default: None, span: m.span }];
-    for f in &c.fields {
+    for f in fields {
         params.push(Param {
             id: m.id(),
             name: f.name.clone(),
@@ -240,6 +248,16 @@ fn add_init(c: &mut ClassDef, m: &mut Maker) {
     init.params = params;
     init.body = body;
     c.methods.insert(0, init);
+}
+
+/// Was `f` made by `make_init`?
+pub fn is_made_init(f: &FnDef) -> bool {
+    let calls_post = |e: &Expr| match &e.kind {
+        ExprKind::Call { callee, .. } => matches!(&callee.kind, ExprKind::Attr { name, .. } if name == "__post_init__"),
+        _ => false,
+    };
+    // Written code isn't in the place of the whole function.
+    f.name == "__init__" && f.body.last().is_some_and(|s| s.span == f.span && matches!(&s.kind, StmtKind::Expr(e) if calls_post(e)))
 }
 
 /// What `default_factory=factory` gives.

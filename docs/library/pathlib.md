@@ -85,7 +85,7 @@ print(p.with_suffix(".zip"), p.with_name("index.md"), p.match("*.gz"), Path("a/b
 ```
 
 ```text
-guide.tar.gz guide.tar .gz docs ['docs', 'guide.tar.gz']
+guide.tar.gz guide.tar .gz docs ('docs', 'guide.tar.gz')
 docs/guide.tar.zip docs/index.md True b/c
 ```
 

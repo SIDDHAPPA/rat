@@ -29,8 +29,8 @@ impl<'a> Codegen<'a> {
         if name == "self" && ctx.has_self {
             return "(*self)".to_string();
         }
-        if let Some(field) = self.stored_params.get(name) {
-            return field.clone();
+        if let Some(place) = self.borrowed.get(name).or_else(|| self.stored_params.get(name)) {
+            return place.clone();
         }
         if is_global(name) {
             if let Some((before, _)) = self.before_read.take_if(|(_, n)| n == name) {
@@ -1028,8 +1028,9 @@ impl<'a> Codegen<'a> {
                 }
                 let p = self.emit_place_name(n, ctx);
                 let is_stored = self.stored_params.contains_key(n);
+                let is_borrowed = self.borrowed.contains_key(n);
                 let is_moved = self.is_last_use(&expr.id) && !is_stored;
-                if is_moved || self.is_taken(expr) {
+                if !is_borrowed && (is_moved || self.is_taken(expr)) {
                     let v = if is_global(n) {
                         Self::take_global(&format!("&mut {}", self.emit_mut_place_name(n, ctx)))
                     } else if !self.is_taken(expr) && self.kept_var.as_ref() != Some(n) && !self.char_vars.contains(n) {
@@ -1545,11 +1546,22 @@ impl<'a> Codegen<'a> {
         Self::format_ref(&r, spec.unwrap_or(""), &self.node_type(expr))
     }
 
+    /// The text for `print` or `repr` of the value of type `ty` behind the reference `r`.
+    fn shown(r: &str, ty: &Type, method: &str) -> String {
+        let view = match ty {
+            Type::DictKeys(_) => "dict_keys",
+            Type::DictValues(_) => "dict_values",
+            Type::DictItems(..) => "dict_items",
+            _ => return format!("({}).{}()", r, method),
+        };
+        format!("rat_show_view({:?}, {})", view, r)
+    }
+
     /// The text of the value of type `ty` behind the reference `r`.
     fn format_ref(r: &str, spec: &str, ty: &Type) -> String {
         match FormatSpec::parse(spec).filter(|_| !spec.is_empty()).and_then(|f| f.resolve(ty).ok()) {
             Some(f) => f.emit(r, ty),
-            None => format!("({}).rat_str()", r),
+            None => Self::shown(r, ty, "rat_str"),
         }
     }
 
@@ -1958,6 +1970,14 @@ impl<'a> Codegen<'a> {
 
     /// `op` between two values that are each evaluated exactly once.
     fn emit_compare_pair(&mut self, op: CmpOp, a: &Operand, b: &Operand, ctx: &FnCtx) -> String {
+        if let (CmpOp::In | CmpOp::NotIn, Some(ty)) = (op, b.ty.view_as_list()) {
+            // `d.keys()` in a variable is a list when the program runs.
+            let source = match &b.source {
+                OperandSource::Expr(e) => OperandSource::Expr(e),
+                OperandSource::Temp(name) => OperandSource::Temp(name.clone()),
+            };
+            return self.emit_compare_pair(op, a, &Operand { ty, is_place: b.is_place, source }, ctx);
+        }
         // First None, then the types of a union.
         let is_optional = |o: &Operand| matches!(o.ty, Type::Optional(_));
         if matches!(op, CmpOp::Eq | CmpOp::NotEq) && a.ty != b.ty && (is_optional(a) || is_optional(b)) {
@@ -3854,7 +3874,7 @@ impl<'a> Codegen<'a> {
                     self.emit_ref(&args[0].value, ctx)
                 ),
                 "isdigit" => format!(
-                    "{{ let __rat_s = {}; !__rat_s.is_empty() && __rat_s.chars().all(|c| c.is_ascii_digit()) }}",
+                    "rat_text_isdigit({})",
                     self.emit_ref(recv, ctx)
                 ),
                 _ => "()".to_string(),
@@ -4134,7 +4154,8 @@ impl<'a> Codegen<'a> {
                         let v = if a.name.is_some() {
                             self.emit_expr_val(&a.value, ctx)
                         } else {
-                            format!("({}).rat_str()", self.emit_ref(&a.value, ctx))
+                            let r = self.emit_ref(&a.value, ctx);
+                            Self::shown(&r, &self.node_type(&a.value), "rat_str")
                         };
                         let v = if *late {
                             v
@@ -4163,7 +4184,7 @@ impl<'a> Codegen<'a> {
                         }
                     } else {
                         let r = self.emit_ref(&a.value, ctx);
-                        let part = format!("({}).rat_str()", r);
+                        let part = Self::shown(&r, &self.node_type(&a.value), "rat_str");
                         if has_kw {
                             lets.push_str(&format!("__rat_parts.push({}); ", part));
                         } else {
@@ -4211,7 +4232,7 @@ impl<'a> Codegen<'a> {
                     "String::new()".to_string()
                 } else {
                     let r = self.emit_ref(&args[0].value, ctx);
-                    format!("({}).rat_str()", r)
+                    Self::shown(&r, &self.node_type(&args[0].value), "rat_str")
                 }
             }
             "bytes" => match args.first().map(|a| (&a.value, self.node_type(&a.value))) {
@@ -4271,7 +4292,10 @@ impl<'a> Codegen<'a> {
                 Some(a) => self.emit_truthy(&a.value, ctx),
                 None => "false".to_string(),
             },
-            "repr" => format!("({}).rat_repr()", self.emit_ref(&args[0].value, ctx)),
+            "repr" => {
+                let r = self.emit_ref(&args[0].value, ctx);
+                Self::shown(&r, &self.node_type(&args[0].value), "rat_repr")
+            }
             TYPE_NAME => {
                 let value = self.emit_ref(&args[0].value, ctx);
                 let ty = self.node_type(&args[0].value);

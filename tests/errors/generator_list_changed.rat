@@ -1,0 +1,6 @@
+def gen(xs: list[int]):
+    for x in xs: yield x
+xs = [1, 2]
+g = gen(xs)
+xs.append(3)
+print(list(g))

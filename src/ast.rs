@@ -163,6 +163,8 @@ pub struct FieldDef {
     pub name: String,
     pub ann: TypeAnn,
     pub default: Option<Expr>,
+    /// Does every object get its own default, as with `field(default_factory=list)`?
+    pub is_made_each: bool,
     pub span: Span,
 }
 

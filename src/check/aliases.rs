@@ -7,13 +7,15 @@
 
 use super::calls::{bodies, changed_places};
 use super::copies::{place_of, Place};
+use super::moves::read_after;
 use super::{CallKind, Typed};
 use crate::ast::*;
+use crate::constants::constant_read;
 use crate::diagnostics::Span;
 use crate::inherit::clone_expr_fresh;
 use crate::scope::is_global;
 use crate::types::Type;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// The variables that stand for the number or the key of an item.
 const ITEM: &str = "__rat_item";
@@ -41,12 +43,46 @@ pub fn plan(program: &Program, typed: &Typed) -> Plan {
     out
 }
 
+/// Finds statements such as `row = grid[i]` where the name can be a reference instead of a copy:
+/// neither what it stands for nor the variable that holds that changes while the name is used.
+pub fn borrows(program: &Program, typed: &Typed) -> HashSet<NodeId> {
+    let mut out = HashSet::new();
+    for (_, f) in bodies(program, typed).into_iter().filter(|(_, f)| !f.is_async && !f.is_generator) {
+        let shared = f.shares.iter().map(|s| s.name.clone()).chain(f.needs.iter().cloned()).collect();
+        let mut finder = Finder { typed, shared, body: f.body.iter().collect(), out: &mut out };
+        finder.borrow_in(&f.body, &read_after(&f.body));
+    }
+    let top: Vec<Stmt> = program
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            TopItem::Stmt(s) => Some(s.clone()),
+            _ => None,
+        })
+        .collect();
+    let mut finder = Finder { typed, shared: HashSet::new(), body: top.iter().collect(), out: &mut out };
+    finder.borrow_in(&top, &read_after(&top));
+    out
+}
+
+/// The variable that the place `e` is a part of, if it is written with names, fields and indexes
+/// only. The variable of a constant is one too.
+pub fn simple_root<'e>(e: &'e Expr, typed: &Typed) -> Option<&'e str> {
+    match &e.kind {
+        ExprKind::Name(n) => Some(n),
+        ExprKind::Attr { value, .. } | ExprKind::Index { value, .. } if !typed.is_handle_expr(value) => simple_root(value, typed),
+        _ => constant_read(e),
+    }
+}
+
 /// A name that a statement gives to a place, and that place.
 struct Alias<'a> {
     name: &'a str,
     place: &'a Expr,
     /// Is it an item of the place?
     is_item: bool,
+    /// Is it `place.keys()` or another view of a dict?
+    is_view: bool,
 }
 
 /// Finds out what `s` gives a name to.
@@ -54,8 +90,16 @@ fn alias_of(s: &Stmt) -> Option<Alias<'_>> {
     match &s.kind {
         StmtKind::Assign { target, value, .. } => {
             let ExprKind::Name(name) = &target.kind else { return None };
-            matches!(value.kind, ExprKind::Attr { .. } | ExprKind::Index { .. })
-                .then_some(Alias { name, place: value, is_item: false })
+            match &value.kind {
+                ExprKind::Attr { .. } | ExprKind::Index { .. } => Some(Alias { name, place: value, is_item: false, is_view: false }),
+                ExprKind::Call { callee, args } if args.is_empty() => match &callee.kind {
+                    ExprKind::Attr { value: dict, name: view } if matches!(view.as_str(), "keys" | "values" | "items") => {
+                        Some(Alias { name, place: dict, is_item: false, is_view: true })
+                    }
+                    _ => None,
+                },
+                _ => None,
+            }
         }
         StmtKind::For { target, iter, .. } => {
             let call = match &iter.kind {
@@ -72,7 +116,7 @@ fn alias_of(s: &Stmt) -> Option<Alias<'_>> {
                 (ForTarget::Tuple(ns), Some(("enumerate" | "items", d))) if ns.len() == 2 && ns[0].0 != ns[1].0 => (&ns[1].0, d),
                 _ => return None,
             };
-            Some(Alias { name, place, is_item: true })
+            Some(Alias { name, place, is_item: true, is_view: false })
         }
         _ => None,
     }
@@ -87,6 +131,55 @@ struct Finder<'a> {
 }
 
 impl<'a> Finder<'a> {
+    fn borrow_in(&mut self, stmts: &'a [Stmt], read_after: &HashMap<NodeId, HashSet<String>>) {
+        for (i, s) in stmts.iter().enumerate() {
+            // The reference only exists in this block.
+            let is_read_outside = |name: &str| stmts.last().and_then(|s| read_after.get(&s.id)).is_none_or(|names| names.contains(name));
+            if self.can_borrow(s, &stmts[i + 1..]).is_some_and(|name| !is_read_outside(name)) {
+                self.out.insert(s.id);
+            }
+            s.blocks().into_iter().for_each(|b| self.borrow_in(b, read_after));
+        }
+    }
+
+    /// The name that `s` gives to something that doesn't change in `scope`.
+    fn can_borrow(&self, s: &'a Stmt, scope: &[Stmt]) -> Option<&'a str> {
+        let StmtKind::Assign { target, value, .. } = &s.kind else { return None };
+        let ExprKind::Name(name) = &target.kind else { return None };
+        let ty = self.type_of(value);
+        let is_long = matches!(ty, Type::List(_) | Type::Dict(..) | Type::Set(_) | Type::Items(_));
+        if !is_long || self.type_of(target) != ty || is_global(name) || name == "self" || self.shared.contains(name) {
+            return None;
+        }
+        let root = simple_root(value, self.typed)?;
+        let is_constant = is_constant_place(value);
+        // Moving it is free.
+        if self.typed.moved_nodes.contains(&value.id) || root == name && !is_constant {
+            return None;
+        }
+        let mut names = vec![name.as_str()];
+        if !is_constant {
+            names.push(root);
+        }
+        let is_part = |e: &Expr| self.typed.place_root(e).is_some_and(|r| names.contains(&r));
+        let mut ok = true;
+        each_stmt(scope, &mut |s| {
+            ok &= bound_names(s).iter().all(|n| !names.contains(&n.as_str()));
+            match &s.kind {
+                StmtKind::Assign { target, .. } | StmtKind::AugAssign { target, .. } => ok &= !parts(target).into_iter().any(is_part),
+                StmtKind::Delete(targets) => ok &= !targets.iter().any(is_part),
+                _ => {}
+            }
+        });
+        walk_stmts(scope, &mut |e| {
+            // These have copies of what they use.
+            let is_later = matches!(e.kind, ExprKind::Lambda { .. } | ExprKind::Generator { .. });
+            ok &= !(is_later && names.iter().any(|n| mentions(e, n)));
+            ok &= !changed_places(e, self.typed).into_iter().any(is_part);
+        });
+        ok.then_some(name)
+    }
+
     /// `loops` are the bodies of the loops around the block.
     fn block(&mut self, stmts: &'a [Stmt], loops: &mut Vec<&'a [Stmt]>) {
         for (i, s) in stmts.iter().enumerate() {
@@ -118,6 +211,7 @@ impl<'a> Finder<'a> {
 
     fn can_stand_for(&self, alias: &Alias, scope: &[Stmt]) -> bool {
         let item = match self.type_of(alias.place) {
+            t if alias.is_view && !matches!(t, Type::Dict(..)) => return false,
             Type::List(t) | Type::Dict(_, t) if alias.is_item => t,
             t if !alias.is_item => t,
             _ => return false,
@@ -135,7 +229,7 @@ impl<'a> Finder<'a> {
         if !item.is_mutable_value() || !is_simple_place(alias.place, &mut names) {
             return false;
         }
-        if names.iter().any(|n| self.shared.contains(n)) || is_global(alias.name) || !self.is_changed(alias.name, scope) {
+        if names.iter().any(|n| self.shared.contains(n)) || is_global(alias.name) || !alias.is_view && !self.is_changed(alias.name, scope) {
             return false;
         }
         let place = if alias.is_item { place.item() } else { place };
@@ -212,6 +306,21 @@ impl<'a> Finder<'a> {
             body.iter().for_each(|b| uses(b, name, &mut events));
             events.first().is_some_and(|(id, is_read)| *is_read && !own(*id))
         })
+    }
+}
+
+fn parts(target: &Expr) -> Vec<&Expr> {
+    match &target.kind {
+        ExprKind::Tuple(items) => items.iter().flat_map(parts).collect(),
+        _ => vec![target],
+    }
+}
+
+/// Is `e` a constant that a function reads, or a part of one?
+fn is_constant_place(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Attr { value, .. } | ExprKind::Index { value, .. } => is_constant_place(value),
+        _ => constant_read(e).is_some(),
     }
 }
 
@@ -296,7 +405,7 @@ fn is_simple_place(e: &Expr, names: &mut Vec<String>) -> bool {
     }
 }
 
-fn each_stmt(stmts: &[Stmt], visit: &mut dyn FnMut(&Stmt)) {
+pub fn each_stmt(stmts: &[Stmt], visit: &mut dyn FnMut(&Stmt)) {
     for s in stmts {
         visit(s);
         s.blocks().into_iter().for_each(|b| each_stmt(b, visit));
@@ -337,7 +446,13 @@ fn rewrite(stmts: &mut [Stmt], plan: &Plan, next_id: &mut u32) {
                 NodeId(*next_id - 1)
             };
             let item_id = fresh();
-            let alias = alias_of(s).map(|a| (a.name.to_string(), a.place.clone()));
+            let alias = alias_of(s).map(|a| {
+                let place = match &s.kind {
+                    StmtKind::Assign { value, .. } if a.is_view => value,
+                    _ => a.place,
+                };
+                (a.name.to_string(), place.clone())
+            });
             let (Some((name, place)), kind) = (alias, &mut s.kind) else { continue };
             match kind {
                 StmtKind::For { target, iter, body } => {

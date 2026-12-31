@@ -1,0 +1,2 @@
+this changes `a.xs`, but not `default of xs`, which has its own copy
+4:10

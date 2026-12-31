@@ -209,7 +209,9 @@ The memory of nodes that point at each other in a circle is only freed when the 
 ## Functions
 
 - A `lambda` copies the variables that it uses from its function when it is created.
-- Default values can only use constants.
+- A default value is made once and shared by all calls, as in Python. In a function inside another function, a default value can only be a constant, and changing it is an error.
+- If a list or dict changes after `it = iter(xs)`, `zip(xs, ys)` or `d.keys()` was stored in a variable, reading that variable is an error where Rat can't follow the change. Make it again after the change.
+- `"\N{BULLET}"` is an error. Write the character itself, or `"\u2022"`.
 - One variable can't be given to two parameters that both change it.
 - All values of `**options` have one type, and `f(**d)` needs a function with a `**` parameter.
 - A list given as `*xs` to ordinary parameters must have exactly as many values as there are parameters left. This is checked when the program runs.

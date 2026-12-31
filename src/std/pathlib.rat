@@ -78,10 +78,10 @@ class Path:
             out.append(Path(p))
 
     @property
-    def parts(self) -> list[str]:
+    def parts(self) -> tuple[str, ...]:
         names = _ospath.names(self.text)
         anchor = _ospath.anchor(self.text)
-        return [anchor] + names if anchor else names
+        return tuple([anchor] + names if anchor else names)
 
     def with_name(self, name: str) -> "Path":
         return Path(_ospath.dirname(self.text), name)

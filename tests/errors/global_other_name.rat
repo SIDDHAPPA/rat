@@ -1,0 +1,9 @@
+xs = [1]
+def f() -> None:
+    ys = xs
+    ys.append(2)
+def main() -> None:
+    f()
+    g()
+def g() -> None: print(len(xs))
+main()

@@ -10,8 +10,9 @@ use std::cell::RefCell;
 use super::{CallInfo, CallKind, ParamMode, Typed};
 use crate::ast::*;
 use super::builtins::{DICT_MUTATING_METHODS, LIST_MUTATING_METHODS, SET_MUTATING_METHODS};
-use crate::constants::constant_read;
+use crate::constants::{constant_read, local_names};
 use super::infer::DEQUE_SIDES;
+use super::kept::{can_hold_function, Kept};
 use crate::parser::{AT_LEAST, CHAIN_NAME, EXACTLY, MERGE, UNPACK, YIELD};
 use crate::diagnostics::{Diagnostic, Span};
 use crate::scope::is_global;
@@ -21,6 +22,10 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 /// Longer places end in `Step::More`.
 const MAX_STEPS: usize = 4;
 const MAX_PAIRS: usize = 200;
+/// How the step from a value to a variable starts that a function in it keeps.
+const KEPT: char = ' ';
+/// The part of an iterator or of `d.keys()` that is the list or dict it goes over.
+const VIEW: &str = "\u{1}";
 /// How the name of a changed value without a name starts.
 const NO_NAME: &str = "the value ";
 const NO_NAME_HELP: &str = "in Python they are one object. Change the original itself, such as `box.rows[0].append(x)`, or do that in a \
@@ -117,6 +122,8 @@ struct Summary {
     may_raise: bool,
     /// The calls in it that can change something in Python.
     python_ops: Vec<NodeId>,
+    /// Parts of variables outside of the function that it uses.
+    outer_reads: Vec<Place>,
 }
 
 impl Place {
@@ -141,6 +148,11 @@ impl Place {
     /// Does it come from Python?
     fn is_got(&self) -> bool {
         self.is_in_python() && self.root.ends_with("got>")
+    }
+
+    /// Is this what an iterator or a dict view goes over?
+    fn is_view(&self) -> bool {
+        matches!(self.steps.last(), Some(Step::Field(f)) if f == VIEW)
     }
 
     /// Is this a part of a shared object?
@@ -210,7 +222,7 @@ impl Place {
                 Step::Field(f) if f == DEQUE_SIDES => {}
                 Step::Item(_) if is_side => {}
                 // The number of items.
-                Step::Field(f) if f.is_empty() => break,
+                Step::Field(f) if f.is_empty() || f.starts_with(KEPT) || f == VIEW => break,
                 Step::Field(f) => out.push_str(&format!(".{}", f)),
                 Step::Item(Some(i)) => out.push_str(&format!("[{}]", i)),
                 Step::Item(None) => out.push_str("[...]"),
@@ -239,6 +251,10 @@ pub fn check_copies(program: &Program, typed: &Typed, diags: &mut Vec<Diagnostic
         touched: Vec::new(),
         replaced: super::changes::replaced_in_calls(program, typed),
         constants: HashSet::new(),
+        locals: HashSet::new(),
+        kept: super::kept::kept_params(program, typed),
+        shares: Vec::new(),
+        late_reads: Vec::new(),
         repeated: Vec::new(),
         sets: None,
         roots: RefCell::new(HashMap::new()),
@@ -248,9 +264,11 @@ pub fn check_copies(program: &Program, typed: &Typed, diags: &mut Vec<Diagnostic
         finder.reads.insert(key.clone(), super::calls::fields_used(f));
         walk_stmts(&f.body, &mut |e| finder.constants.extend(constant_read(e).map(str::to_string)));
     }
+    let later = run_later(program, &fns);
     // A function can call others that come later.
     for _ in 0..20 {
         let mut changed = false;
+        finder.add_late_reads(&later);
         for (key, f) in &fns {
             let new = finder.function(key, f);
             changed |= finder.summaries.get(key) != Some(&new);
@@ -260,12 +278,15 @@ pub fn check_copies(program: &Program, typed: &Typed, diags: &mut Vec<Diagnostic
             break;
         }
     }
+    finder.add_late_reads(&later);
     finder.found.clear();
     for (key, f) in &fns {
         finder.function(key, f);
     }
     finder.roots.borrow_mut().clear();
     finder.params.clear();
+    finder.locals.clear();
+    finder.shares.clear();
     finder.pairs.clear();
     finder.repeated.clear();
     let top: Vec<&Stmt> = program
@@ -280,6 +301,28 @@ pub fn check_copies(program: &Program, typed: &Typed, diags: &mut Vec<Diagnostic
     finder.found.retain(|new| diags.iter().all(|old| old.span != new.span));
     diags.append(&mut finder.found);
     finder.watch
+}
+
+/// The functions that can run where the program doesn't call them by name: those that are used as
+/// values, generators, `async` functions and methods such as `__str__`.
+fn run_later(program: &Program, fns: &[(String, &FnDef)]) -> HashSet<String> {
+    let names: HashSet<&str> = fns.iter().map(|(key, _)| key.as_str()).collect();
+    let is_special = |f: &FnDef| f.name.starts_with("__") && f.name.ends_with("__") && f.name != "__init__";
+    let special = fns.iter().filter(|(_, f)| f.is_generator || f.is_async || is_special(f));
+    let mut out: HashSet<String> = special.map(|(key, _)| key.clone()).collect();
+    let mut called = HashSet::new();
+    let mut add = |e: &Expr| match &e.kind {
+        ExprKind::Call { callee, .. } => drop(called.insert(callee.id)),
+        ExprKind::Name(n) if names.contains(n.as_str()) && !called.contains(&e.id) => drop(out.insert(n.clone())),
+        _ => {}
+    };
+    fns.iter().for_each(|(_, f)| walk_stmts(&f.body, &mut |e| add(e)));
+    for item in &program.items {
+        if let TopItem::Stmt(s) = item {
+            walk_stmts(std::slice::from_ref(s), &mut |e| add(e));
+        }
+    }
+    out
 }
 
 struct Finder<'a> {
@@ -306,6 +349,14 @@ struct Finder<'a> {
     replaced: HashMap<String, HashSet<String>>,
     /// The constants that functions read, which are variables of the program.
     constants: HashSet<String>,
+    /// The variables of the function, which hide constants with the same name.
+    locals: HashSet<String>,
+    /// For each function, the parameters that functions inside it keep.
+    kept: HashMap<String, Vec<Kept>>,
+    /// What functions use that can run at places where the program doesn't call them.
+    late_reads: Vec<Place>,
+    /// The variables that the function shares with those inside it.
+    shares: Vec<Shared>,
     /// Lists that have the same object more than once in Python, as in `[[0]] * 3`.
     repeated: Vec<Place>,
     /// Those that have one at every end of the function so far.
@@ -320,6 +371,33 @@ struct Finder<'a> {
 type Same = Vec<(Vec<Step>, Place)>;
 
 impl Finder<'_> {
+    fn add_late_reads(&mut self, later: &HashSet<String>) {
+        let reads = later.iter().filter_map(|key| self.summaries.get(key)).flat_map(|s| s.outer_reads.iter().cloned());
+        let reads: Vec<Place> = reads.collect();
+        self.late_reads = reads;
+    }
+
+    /// Remembers that the function uses a variable outside of it.
+    fn read_outer(&mut self, place: &Place, only: Option<&HashSet<String>>) {
+        if !self.is_outer(place) || self.fresh.iter().any(|p| p.contains(place)) {
+            return;
+        }
+        let whole = Place { base: String::new(), ..place.clone() };
+        let mut places = match only {
+            Some(names) => names.iter().map(|f| whole.with(&[Step::Field(f.clone())])).collect(),
+            None => vec![whole],
+        };
+        places.sort_by_key(Place::show);
+        for mut p in places {
+            if self.current.outer_reads.len() >= MAX_PAIRS {
+                p.steps.clear();
+            }
+            if !self.current.outer_reads.contains(&p) {
+                self.current.outer_reads.push(p);
+            }
+        }
+    }
+
     fn function(&mut self, key: &str, f: &FnDef) -> Summary {
         if self.typed.has_any_type {
             let sig = self.typed.func_sigs.get(key);
@@ -335,6 +413,8 @@ impl Finder<'_> {
         self.rebound.clear();
         self.current = Summary::default();
         self.params = f.params.iter().map(|p| p.name.clone()).collect();
+        self.locals = local_names(f);
+        self.shares.clone_from(&f.shares);
         self.raised.clear();
         self.fresh.clear();
         self.touched.clear();
@@ -345,12 +425,14 @@ impl Finder<'_> {
             self.end();
         }
         let sets = self.sets.take().unwrap_or_default();
-        self.current.sets = sets.into_iter().filter(|p| !p.steps.is_empty()).collect();
+        self.current.sets = sets.into_iter().filter(|p| !p.steps.is_empty() || self.is_outer(p)).collect();
+        self.current.sets.retain(|p| self.shares.iter().all(|s| s.name != p.root));
         for p in std::mem::take(&mut self.raised) {
             if let Some(lost) = self.lost_for_caller(&p).filter(|l| !self.current.lost_if_raised.contains(l)) {
                 self.current.lost_if_raised.push(lost);
             }
         }
+        self.add_kept(key);
         std::mem::take(&mut self.current)
     }
 
@@ -360,7 +442,12 @@ impl Finder<'_> {
 
     /// The same, or an `Any`: that can have been made from a list, which is a copy then.
     fn is_tracked(&self, e: &Expr) -> bool {
-        self.is_mutable(e) || self.is_any(e) || self.has_items_of_any(e)
+        self.is_mutable(e) || self.is_any(e) || self.has_items_of_any(e) || self.may_keep(e)
+    }
+
+    /// Can there be a function in `e` that keeps a parameter of the one that made it?
+    fn may_keep(&self, e: &Expr) -> bool {
+        !self.kept.is_empty() && self.typed.node_types.get(&e.id).is_some_and(|t| can_hold_function(t, self.typed, &mut HashSet::new()))
     }
 
     fn is_any(&self, e: &Expr) -> bool {
@@ -439,11 +526,49 @@ impl Finder<'_> {
             if let Some(lost) = self.lost_for_caller(&p).filter(|l| !self.current.lost.contains(l)) {
                 self.current.lost.push(lost);
             }
-            let both = p.sides.iter().all(|s| self.is_param(&s.root) || s.is_in_object());
+            let [Some(a), Some(b)] = [&p.sides[0], &p.sides[1]].map(|s| self.for_caller(s)) else { continue };
+            let sides = [a, b];
             let is_part = |s: &Place| !s.steps.is_empty();
-            let is_new = p.sides[0].root != p.sides[1].root || p.sides.iter().all(is_part);
-            if both && is_new && !self.current.pairs.contains(&p.sides) {
-                self.current.pairs.push(p.sides);
+            let is_new = sides[0].root != sides[1].root || sides.iter().all(is_part);
+            if is_new && !self.current.pairs.contains(&sides) {
+                self.current.pairs.push(sides);
+            }
+        }
+    }
+
+    /// What the caller calls `place`, if it can use that.
+    fn for_caller(&self, place: &Place) -> Option<Place> {
+        if let Some(own) = self.shares.iter().find(|s| s.name == place.root) {
+            // Each call has a new one, but a parameter starts as what the caller gave.
+            let param = own.param.clone().filter(|_| !self.is_replaced(place))?;
+            return Some(Place { root: param, ..place.clone() });
+        }
+        (self.is_param(&place.root) || place.is_in_object() || self.is_outer(place)).then(|| place.clone())
+    }
+
+    /// Has the variable of `place` got another value in this function?
+    fn is_replaced(&self, place: &Place) -> bool {
+        self.fresh.iter().any(|p| p.steps.is_empty() && p.root == place.root)
+    }
+
+    /// What functions inside this one do with its parameters after it has ended.
+    fn add_kept(&mut self, key: &str) {
+        for k in self.kept.get(key).cloned().unwrap_or_default() {
+            let param = Place::new(&k.param, Vec::new());
+            if let Some(span) = k.changed {
+                let change = Change { side: 0, span, from: k.param.clone(), to: KEPT.to_string(), ops: Vec::new() };
+                // Nobody has the new object under a name yet.
+                match self.is_init && k.param == "self" {
+                    true => self.report(&change),
+                    false => self.current.lost.push((param.clone(), change)),
+                }
+            }
+            let step = vec![Step::Field(format!("{}{}", KEPT, k.param))];
+            if k.is_returned {
+                self.current.returns.push((step.clone(), param.clone()));
+            }
+            for holder in k.holders.iter().filter(|h| **h != k.param) {
+                self.current.pairs.push([Place::new(holder, step.clone()), param.clone()]);
             }
         }
     }
@@ -453,14 +578,18 @@ impl Finder<'_> {
     fn lost_for_caller(&mut self, p: &Pair) -> Option<(Place, Change)> {
         let change = p.changed.as_ref()?;
         let (from, to) = (&p.sides[change.side], &p.sides[1 - change.side]);
-        let is_local = !self.is_param(&from.root) && !is_global(&from.root);
+        let is_local = !self.is_param(&from.root) && !self.is_outer(from);
         // Nobody has the new object under a name yet, but it is there to be used.
         let is_new = self.is_init && to.root == "self";
-        if is_global(&to.root) || is_new || is_local && to.is_in_object() {
+        let is_own = self.shares.iter().any(|s| s.name == to.root);
+        let is_outer = self.is_outer(to);
+        // The caller can see if anything uses it after this, but not if that runs at any time.
+        let is_used = is_outer && self.late_reads.iter().any(|p| to.overlaps(p));
+        if is_used || is_new || is_local && to.is_in_object() {
             self.report(change);
             return None;
         }
-        (self.is_param(&to.root) || to.is_in_object()).then(|| (to.clone(), change.clone()))
+        (is_outer && !is_own || self.is_param(&to.root) || to.is_in_object()).then(|| (to.clone(), change.clone()))
     }
 
     fn report(&mut self, change: &Change) {
@@ -470,6 +599,22 @@ impl Finder<'_> {
         }
         if change.from.starts_with(IN_PYTHON) {
             return self.watch_python(&change.from, &change.ops);
+        }
+        if change.to.starts_with(KEPT) {
+            if !self.found.iter().any(|o| o.span == change.span) {
+                let msg = format!("this function can run after the one around it has ended, and then it changes its own copy of `{}`", change.from);
+                let help = "in Python it changes what the caller gave: use a variable outside of the functions, or a class with a method that does this";
+                self.found.push(Diagnostic::new(msg, change.span).with_help(help));
+            }
+            return;
+        }
+        if let Some(view) = change.to.strip_prefix(VIEW) {
+            if !self.found.iter().any(|o| o.span == change.span) {
+                let msg = format!("this changes `{}`, but `{}` still has what was in it before", change.from, view);
+                let help = format!("in Python it sees the change: make `{}` after this line", view);
+                self.found.push(Diagnostic::new(msg, change.span).with_help(help));
+            }
+            return;
         }
         // Values that were read before an assignment have a hidden name.
         let name = |n: &str| match n.starts_with(crate::parser::CHAIN_NAME) {
@@ -604,6 +749,7 @@ impl Finder<'_> {
     /// The program uses `place`.
     fn read(&mut self, place: &Place, only: Option<&HashSet<String>>) {
         self.read_late(place, only);
+        self.read_outer(place, only);
         // Another name for an argument.
         for p in self.pairs.clone() {
             for side in (0..2).filter(|s| p.sides[*s].contains(place)) {
@@ -620,7 +766,9 @@ impl Finder<'_> {
             };
             let other = &p.sides[1 - change.side];
             let is_used = match (only, other.steps.get(place.steps.len())) {
-                (Some(fields), Some(Step::Field(f))) if place.contains(other) => fields.contains(f),
+                (Some(fields), Some(Step::Field(f))) if place.contains(other) => fields.contains(f) || f.starts_with(KEPT) || f == VIEW,
+                // Every use of an iterator depends on what it goes over, also `len(keys)`.
+                _ if other.is_view() => place.overlaps(&Place { steps: other.steps[..other.steps.len() - 1].to_vec(), ..other.clone() }),
                 _ => other.overlaps(place),
             };
             if is_used {
@@ -713,11 +861,16 @@ impl Finder<'_> {
         let shared: Vec<bool> = self.pairs.iter().map(|p| self.is_shared(&p.sides)).collect();
         for (p, is_shared) in self.pairs.iter_mut().zip(shared) {
             if p.changed.is_none() && !is_shared {
-                let side = (0..2).find(|s| p.sides[*s].contains(place));
+                // What `d.keys()` gives only changes with the dict itself, not with something in it.
+                let shows = |s: usize| !p.sides[1 - s].is_view() || p.sides[s].steps.len() == place.steps.len();
+                let side = (0..2).find(|s| p.sides[*s].contains(place) && shows(*s));
                 // Not if that is a part of both.
                 let side = side.filter(|s| !p.sides[1 - s].contains(place));
                 p.changed = side.map(|side| {
-                    let (from, to) = (p.sides[side].show(), p.sides[1 - side].show());
+                    let (from, mut to) = (p.sides[side].show(), p.sides[1 - side].show());
+                    if p.sides[1 - side].is_view() {
+                        to.insert_str(0, VIEW);
+                    }
                     Change { side, span, from, to, ops: Vec::new() }
                 });
             }
@@ -766,7 +919,7 @@ impl Finder<'_> {
         }
         self.repeated.retain(|p| !place.contains(p));
         let is_field = place.steps.iter().all(|s| matches!(s, Step::Field(_)));
-        if is_field && self.params.contains(&place.root) && !self.fresh.contains(place) {
+        if is_field && (self.params.contains(&place.root) || self.is_outer(place)) && !self.fresh.contains(place) {
             self.fresh.push(place.clone());
         }
         for p in &mut self.pairs {
@@ -847,9 +1000,44 @@ impl Finder<'_> {
 
     /// The places that hold the same objects as the value of `e`, as Python sees it.
     fn same(&self, e: &Expr) -> Same {
+        let mut views = self.views(e);
         if !self.is_tracked(e) && !self.has_mutable_items(e) {
-            return Vec::new();
+            return views;
         }
+        views.extend(self.same_value(e));
+        views
+    }
+
+    /// What the iterator or dict view `e` goes over.
+    fn views(&self, e: &Expr) -> Same {
+        let sources: Vec<&Expr> = match &e.kind {
+            ExprKind::Generator { iter, .. } => vec![iter],
+            ExprKind::Call { callee, args } => match self.typed.call_info.get(&e.id).map(|c| &c.kind) {
+                Some(CallKind::Builtin(f)) if matches!(f.as_str(), "iter" | "enumerate" | "zip" | "map" | "filter" | "reversed") => {
+                    args.iter().map(|a| &a.value).collect()
+                }
+                Some(CallKind::BuiltinMethod { method }) if matches!(method.as_str(), "keys" | "values" | "items") => match &callee.kind {
+                    ExprKind::Attr { value, .. } => vec![value],
+                    _ => return Vec::new(),
+                },
+                Some(CallKind::UserFn(f)) if self.typed.func_sigs.get(f).is_some_and(|s| s.is_generator) => {
+                    args.iter().map(|a| &a.value).collect()
+                }
+                // A function can give a view of what it got.
+                Some(kind) if kind.function_key().is_some() => {
+                    let same = self.same_as_result(e, callee, args).into_iter();
+                    return same.filter(|(steps, _)| steps[..] == [Step::Field(VIEW.to_string())]).collect();
+                }
+                _ => return Vec::new(),
+            },
+            _ => return Vec::new(),
+        };
+        let view = Step::Field(VIEW.to_string());
+        let all = sources.into_iter().flat_map(|s| self.same(s));
+        all.filter(|(steps, _)| steps.is_empty() || steps[..] == [view.clone()]).map(|(_, p)| (vec![view.clone()], p)).collect()
+    }
+
+    fn same_value(&self, e: &Expr) -> Same {
         if let Some(place) = self.place(e) {
             return self.with_names(vec![(Vec::new(), place)]);
         }
@@ -904,7 +1092,7 @@ impl Finder<'_> {
 
     /// Is `place` a variable outside of the functions, which one of them may have used?
     fn is_outer(&self, place: &Place) -> bool {
-        is_global(&place.root) || self.constants.contains(&place.root)
+        is_global(&place.root) || self.constants.contains(&place.root) && !self.locals.contains(&place.root)
     }
 
     /// Are all items of `e` one object in Python?
@@ -963,7 +1151,8 @@ impl Finder<'_> {
             return Vec::new();
         }
         let step = || vec![Step::Item(None)];
-        self.same(e).into_iter().map(|(mut s, p)| match s.is_empty() {
+        let is_view = |s: &Vec<Step>| s.first() == Some(&Step::Field(VIEW.to_string()));
+        self.same(e).into_iter().filter(|(s, _)| !is_view(s)).map(|(mut s, p)| match s.is_empty() {
             true => (step(), p.with(&step())),
             false => {
                 s.truncate(MAX_STEPS);
@@ -1205,6 +1394,24 @@ impl Finder<'_> {
         self.same_as_param(key, info, callee, args, name).into_iter().filter(|(s, _)| s.is_empty()).map(|(_, p)| p).collect()
     }
 
+    /// The places that get the changes of the parameter `name` of the function `key`: the argument
+    /// itself, but not other names for the same object.
+    fn lent_to(&self, key: &str, info: &CallInfo, callee: &Expr, args: &[CallArg], name: &str) -> Vec<Place> {
+        let all = self.given_to(key, info, callee, args, name);
+        let arg = match (name, &callee.kind) {
+            ("self", ExprKind::Attr { value, .. }) => Some(value.as_ref()),
+            _ => {
+                let i = self.typed.func_sigs.get(key).and_then(|s| s.params.iter().position(|p| p.name == name));
+                i.and_then(|i| *info.arg_map.get(i)?).and_then(|i| args.get(i)).map(|a| &a.value)
+            }
+        };
+        let own = arg.filter(|e| !self.is_any(e)).and_then(|e| self.place(e));
+        match own.filter(|p| all.contains(p)) {
+            Some(place) => vec![place],
+            None => all,
+        }
+    }
+
     /// What `place` of the called function is here. For `f([a])`, a part of the parameter is `a`.
     fn same_as_given(&self, info: &CallInfo, callee: &Expr, args: &[CallArg], place: &Place) -> Same {
         let same = self.same_as_param(&info.kind.function_key().unwrap_or_default(), info, callee, args, &place.root);
@@ -1215,7 +1422,9 @@ impl Finder<'_> {
         let name = name.trim_end_matches(AT_START);
         let is_param = || self.typed.func_sigs.get(key).is_some_and(|s| s.params.iter().any(|p| p.name == name));
         if name.starts_with('<') || is_global(name) || name != "self" && self.constants.contains(name) && !is_param() {
-            return vec![(Vec::new(), Place::new(name, Vec::new()))];
+            // A variable of this function hides it.
+            let is_hidden = !name.starts_with('<') && !is_global(name) && self.locals.contains(name);
+            return if is_hidden { Vec::new() } else { vec![(Vec::new(), Place::new(name, Vec::new()))] };
         }
         let value = if name == "self" {
             match &callee.kind {
@@ -1355,6 +1564,8 @@ impl Finder<'_> {
             }
         } else if !matches!(callee.kind, ExprKind::Name(_)) {
             self.expr(callee);
+        } else if let Some(p) = self.place(callee).filter(|_| matches!(kind, Some(CallKind::CallableValue))) {
+            self.read(&p, None);
         }
         for place in changed.into_iter().filter_map(|(_, p)| p) {
             self.change(&place, e.span);
@@ -1397,11 +1608,15 @@ impl Finder<'_> {
         if !ops.is_empty() {
             self.run_python(e.span, &ops);
         }
+        let reads = called.iter().flat_map(|(_, s)| s.outer_reads.iter().cloned());
+        // A variable of this function can have the same name.
+        let reads: Vec<Place> = reads.filter(|p| is_global(&p.root) || !self.locals.contains(&p.root)).collect();
+        reads.iter().for_each(|p| self.read(p, None));
         for (key, summary) in &called {
             self.check_late(key, summary, e, &info, callee, args);
             for place in &summary.changes {
                 let is_copy = self.gets_any_copy(key, &info, args, &place.root);
-                for given in self.given_to(key, &info, callee, args, &place.root) {
+                for given in self.lent_to(key, &info, callee, args, &place.root) {
                     let given = given.with(&place.steps);
                     if given.is_got() && self.is_any_param(key, &place.root) {
                         // Then it was changed in Python.
@@ -1437,8 +1652,10 @@ impl Finder<'_> {
             }
         }
         for (key, summary) in called {
-            self.add_lost(&key, summary.lost, false, &info, callee, args);
-            self.add_lost(&key, summary.lost_if_raised, true, &info, callee, args);
+            let changes = summary.changes.iter().flat_map(|c| self.lent_to(&key, &info, callee, args, &c.root).into_iter().map(|g| g.with(&c.steps)));
+            let changes: Vec<Place> = changes.collect();
+            self.add_lost(&key, (summary.lost, false), &info, callee, args, &changes);
+            self.add_lost(&key, (summary.lost_if_raised, true), &info, callee, args, &changes);
         }
         match (&info.kind, &callee.kind) {
             (CallKind::BuiltinMethod { method }, ExprKind::Attr { value, .. }) => {
@@ -1578,11 +1795,11 @@ impl Finder<'_> {
     fn add_lost(
         &mut self,
         key: &str,
-        lost: Vec<(Place, Change)>,
-        if_raised: bool,
+        (lost, if_raised): (Vec<(Place, Change)>, bool),
         info: &CallInfo,
         callee: &Expr,
         args: &[CallArg],
+        changes: &[Place],
     ) {
         for (place, change) in lost {
             let given = self.given_to(key, info, callee, args, &place.root);
@@ -1593,7 +1810,9 @@ impl Finder<'_> {
                     let (own, other) = (&p.sides[side], &p.sides[1 - side]);
                     let rest = places.iter().find(|p| own.contains(p)).map(|p| p.steps.get(own.steps.len()..).unwrap_or_default().to_vec());
                     let new = rest.filter(|_| !other.root.is_empty()).map(|rest| other.with(&rest));
-                    places.extend(new.filter(|n| !places.contains(n)));
+                    // Not the one that was changed itself.
+                    let has_change = |n: &Place| changes.iter().any(|c| n.contains(c) || c.contains(n));
+                    places.extend(new.filter(|n| !places.contains(n) && !has_change(n)));
                 }
             }
             for place in places {

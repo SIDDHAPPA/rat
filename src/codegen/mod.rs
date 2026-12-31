@@ -77,6 +77,8 @@ pub struct Codegen<'a> {
     pub noted_order: Option<(NodeId, String)>,
     /// Parameters whose values were moved into fields, and the places of those fields.
     pub stored_params: HashMap<String, String>,
+    /// Names that are references to a place: how to write that place.
+    pub borrowed: HashMap<String, String>,
     /// The fields of `self` that methods read.
     pub self_reads: HashMap<String, Option<HashSet<String>>>,
     /// Names of fields that are given new values outside of `__init__`.
@@ -225,6 +227,7 @@ pub fn generate_with_mode(
         waiting: Vec::new(),
         noted_order: None,
         stored_params: HashMap::new(),
+        borrowed: HashMap::new(),
         self_reads: HashMap::new(),
         replaced_fields: crate::check::changes::replaced_fields(program),
         replaced_in_calls: crate::check::changes::replaced_in_calls(program, typed),
@@ -1901,7 +1904,13 @@ impl {0} {{
         self.line("Self {");
         self.indent += 1;
         for f in &cinfo.fields {
-            let val = if let Some(d) = &f.default {
+            // This is for variables without a value yet, so it must not run anything.
+            let default = f.default.as_ref().filter(|d| {
+                let mut runs = crate::defaults::default_read(d).is_some();
+                d.walk(&mut |e| runs |= matches!(e.kind, ExprKind::Call { .. }));
+                !runs
+            });
+            let val = if let Some(d) = default {
                 self.emit_value_coerced(d, Some(&f.ty), &empty_ctx)
             } else {
                 "Default::default()".to_string()

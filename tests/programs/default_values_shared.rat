@@ -1,0 +1,137 @@
+from dataclasses import dataclass, field
+from typing import TypeVar
+import asyncio
+
+def f_app(v: int, x: list[int] = []) -> list[int]:
+    x.append(v)
+    return x
+print(f_app(1)); print(f_app(2)); print(f_app(3, [0])); print(f_app(4))
+
+
+n_tick = 0
+def tick_tick() -> int:
+    global n_tick
+    n_tick += 1
+    return n_tick
+def g_tick(t: int = tick_tick()) -> int: return t
+print(g_tick(), g_tick(), g_tick(5), n_tick)
+
+
+size_var = 3
+def g_var(t: int = size_var) -> int: return t
+size_var = 4
+print(g_var(), size_var)
+
+
+def fib_memo(n: int, memo: dict[int, int] = {}) -> int:
+    if n < 2: return n
+    if n in memo: return memo[n]
+    memo[n] = fib_memo(n - 1, memo) + fib_memo(n - 2, memo)
+    return memo[n]
+print(fib_memo(50), fib_memo(60))
+
+
+def tot_read(xs: list[int] = [1, 2], names: dict[str, int] = {"a": 1}) -> int: return sum(xs) + names["a"]
+print(tot_read(), tot_read([5]), tot_read(names={"a": 9}))
+
+
+class A_cls:
+    def __init__(self, xs: list[int] = []) -> None: self.xs = xs
+    def add(self, v: int) -> None: self.xs.append(v)
+a_cls = A_cls(); a_cls.add(1); print(a_cls.xs)
+
+
+class A_cls3:
+    def __init__(self, xs: list[int] = []) -> None: self.xs = list(xs)
+    def add(self, v: int) -> None: self.xs.append(v)
+a_cls3 = A_cls3(); a_cls3.add(1); b_cls3 = A_cls3(); print(b_cls3.xs, a_cls3.xs)
+
+
+class A_meth:
+    def f(self, k: str, seen: set[str] = set()) -> bool:
+        if k in seen: return True
+        seen.add(k)
+        return False
+class B_meth(A_meth): pass
+a_meth = A_meth(); b_meth = B_meth(); print(a_meth.f("x"), a_meth.f("x"), a_meth.f("y"), b_meth.f("y"), a_meth.f("x", {"q"}))
+
+
+class P_obj:
+    def __init__(self, x: int = 0) -> None: self.x = x
+def f_obj(p: P_obj = P_obj()) -> int:
+    p.x += 1
+    return p.x
+print(f_obj(), f_obj(), f_obj(P_obj(10)), f_obj())
+
+
+c_dc = 0
+def nxt_dc() -> int:
+    global c_dc
+    c_dc += 1
+    return c_dc
+@dataclass
+class D_dc:
+    a: int = field(default_factory=nxt_dc)
+    b: int = nxt_dc()
+    xs: list[int] = field(default_factory=list)
+d_dc = D_dc(); e_dc = D_dc(); d_dc.xs.append(1); print(d_dc, e_dc, c_dc)
+
+
+c_dcpost = 0
+def nxt_dcpost() -> int:
+    global c_dcpost
+    c_dcpost += 1
+    return c_dcpost
+@dataclass
+class D_dcpost:
+    a: int = field(default_factory=nxt_dcpost)
+    b: int = nxt_dcpost()
+    xs: list[int] = field(default_factory=list)
+    def __post_init__(self) -> None: self.xs.append(self.a)
+d_dcpost = D_dcpost(); e_dcpost = D_dcpost(); d_dcpost.xs.append(1); print(d_dcpost, e_dcpost, c_dcpost)
+
+
+def f_opt(x: list[int] | None = None, y: list[int] | None = [1]) -> int:
+    if x is None: x = []
+    x.append(1)
+    if y is not None: y.append(2); return len(x) + len(y)
+    return 0
+print(f_opt(), f_opt(), f_opt([3], [4]))
+
+
+def f_tup(x: tuple[int, int] = (1, 2), s: str = "a" + "b") -> str: return s * x[1]
+print(f_tup())
+
+
+def o_inner() -> int:
+    def i(x: int, y: list[int] = [1, 2]) -> int: return x + sum(y)
+    return i(1) + i(2, [5])
+print(o_inner())
+
+
+T_gen = TypeVar("T")
+def f_gen(a: T_gen, xs: list[T_gen] = []) -> int: return len(xs)
+print(f_gen(1), f_gen("a", ["b"]))
+
+
+async def f_async(v: int, seen: list[int] = []) -> int:
+    seen.append(v)
+    return len(seen)
+async def main_async() -> None:
+    print(await f_async(1), await f_async(2))
+asyncio.run(main_async())
+
+
+def g_gener(n: int, xs: list[int] = [1]):
+    for x in xs: yield x + n
+print(list(g_gener(1)), list(g_gener(2, [5])))
+
+
+def f_main(v: int, x: list[int] = []) -> int:
+    x.append(v)
+    return len(x)
+def main_main() -> None:
+    print(f_main(1), f_main(2))
+    for i in range(3): f_main(i)
+    print(f_main(9))
+if __name__ == "__main__": main_main()

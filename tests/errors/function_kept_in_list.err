@@ -1,0 +1,2 @@
+this function can run after the one around it has ended, and then it changes its own copy of `xs`
+4:24

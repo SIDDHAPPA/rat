@@ -7,6 +7,7 @@ pub mod check;
 pub mod codegen;
 pub mod constants;
 pub mod decorators;
+pub mod defaults;
 pub mod diagnostics;
 pub mod driver;
 pub mod fmt;

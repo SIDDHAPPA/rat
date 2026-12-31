@@ -1,0 +1,9 @@
+rows: list[list[int]] = []
+cur: list[int] = []
+def start() -> None:
+    global cur
+    cur = []
+    rows.append(cur)
+def add(x: int) -> None: cur.append(x)
+start(); add(1); start(); add(2)
+print(rows)

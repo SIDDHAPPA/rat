@@ -447,6 +447,13 @@ impl Type {
         }
     }
 
+    /// The type of `list(d.keys())` for that of `d.keys()`, and the same for the other views.
+    pub fn view_as_list(&self) -> Option<Type> {
+        matches!(self, Type::DictKeys(_) | Type::DictValues(_) | Type::DictItems(..))
+            .then(|| self.iter_item_type().map(|t| Type::List(Box::new(t))))
+            .flatten()
+    }
+
     pub fn iter_item_type(&self) -> Option<Type> {
         match self {
             Type::List(t)

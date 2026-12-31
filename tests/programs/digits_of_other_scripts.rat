@@ -1,0 +1,8 @@
+for s_digits in ["²", "٣", "12", "", "½", "①", "一", "a1", "१२", "1²", "Ⅷ", "𝟙"]:
+    print(s_digits, s_digits.isdigit(), s_digits.isdecimal(), s_digits.isnumeric())
+print(int("٣"), int("१२") + 1, float("٣.٥"), int(" -٤ "), int("1_0"))
+
+
+for s_bad in ["²", "½", "x", "٣x"]:
+    try: print(int(s_bad))
+    except ValueError as e: print(e)

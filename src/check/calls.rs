@@ -1024,6 +1024,12 @@ pub fn check_shared_changes(program: &Program, typed: &Typed, diags: &mut Vec<Di
             if reaches_use(&key, name) {
                 let shown = key.replace("::", ".");
                 let kind = if is_shared(name) { "" } else { "top-level " };
+                if let Some(param) = crate::defaults::param_of(name) {
+                    let msg = format!("`{}` changes the default value of `{}` here, and also uses it again in a call without `{}`", shown, param, param);
+                    let help = format!("give that call the argument too: `{0}={0}`", param);
+                    diags.push(Diagnostic::new(msg, e.span).with_help(help));
+                    continue;
+                }
                 diags.push(
                     Diagnostic::new(
                         format!("`{}` changes `{}` here, and also uses the {}variable `{}` itself", shown, name, kind, name),

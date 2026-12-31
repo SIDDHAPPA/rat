@@ -1,0 +1,14 @@
+import re
+
+m_re = re.match(r"(\w+) (\w+)", "ab cd")
+if m_re:
+    print(m_re.groups(), len(m_re.groups()), m_re.groups()[1], m_re.groups()[-1])
+    a_re, b_re = m_re.groups()
+    print(a_re, b_re)
+    for g_re in m_re.groups(): print(g_re)
+    x_re = m_re.groups()
+    print(x_re, "-".join(x_re), x_re[0:1], "ab" in x_re, list(x_re), x_re == ("ab", "cd"))
+m2_re = re.match(r"(\w+)", "ab cd")
+if m2_re: print(m2_re.groups())
+rows_re = [q_re.groups() for q_re in re.finditer(r"(\d)(\w)", "1a 2b")]
+print(rows_re, {k_re: v_re for k_re, v_re in [q_re.groups() for q_re in re.finditer(r"(\d)(\w)", "1a 2b")]})

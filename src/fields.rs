@@ -159,7 +159,7 @@ pub fn add(program: &mut Program) -> Result<(), Vec<Diagnostic>> {
             let kind = TypeAnnKind::Named(format!("{}{}.{}", FOUND, c.name, name));
             let ann = ann.unwrap_or(TypeAnn { kind, span });
             members.entry(c.name.clone()).or_default().insert(name.clone());
-            c.fields.push(FieldDef { name, ann, default: None, span });
+            c.fields.push(FieldDef { name, ann, default: None, is_made_each: false, span });
         }
     }
     if diags.is_empty() { Ok(()) } else { Err(diags) }

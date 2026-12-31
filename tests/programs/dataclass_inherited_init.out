@@ -1,0 +1,10 @@
+A_a(a=1) B_a(a=1, b=3) B_a(a=5, b=3) B_a(a=1, b=10) 2
+post 4
+post 5
+post 1
+4 B_c(x=5, y=6) 1
+Q_d(x=1, y=2, z=9) True True
+neg
+A_e(x=6)
+B_f(x=2) B_f(x=8) C_f(x=1, y=5) C_f(x=1, y=2)
+Base(x=2, tags=[]) Mid(x=2, tags=['q'], y=3) Mid(x=4, tags=['w'], y=5) Last(x=2, tags=[], y=5, z='z') Last(x=2, tags=[], y=5, z='k')

@@ -115,6 +115,10 @@ pub fn find(program: &Program) -> Found {
         let ExprKind::Name(name) = &target.kind else {
             continue;
         };
+        // One that has the default value of a parameter is shared by the calls.
+        if crate::defaults::is_default(name) {
+            continue;
+        }
         if values.is_constant(value) {
             found.simple.insert(s.id);
         }
@@ -280,7 +284,7 @@ fn count_assigned(s: &Stmt, counts: &mut HashMap<String, usize>) {
 }
 
 /// What a constant's value can be made of.
-struct Values {
+pub struct Values {
     /// Constants, and the variables of comprehensions and lambdas around an expression.
     known: HashSet<String>,
     /// Functions, classes and other names that the program defines.
@@ -296,6 +300,26 @@ struct Values {
 }
 
 impl Values {
+    /// Knows the constants of the program too.
+    pub fn with_constants(program: &Program) -> Values {
+        let mut v = Values::new(program);
+        v.known = find(program).constants.into_keys().collect();
+        v
+    }
+
+    pub fn is_class(&self, name: &str) -> bool {
+        self.plain_classes.contains_key(name)
+    }
+
+    /// Is `e` the same whenever it is worked out, such as a constant or a function?
+    pub fn is_simple(&mut self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Name(n) => self.defined.contains(n) || PURE_BUILTINS.contains(&n.as_str()) || self.is_constant(e),
+            ExprKind::Lambda { .. } => true,
+            _ => self.is_constant(e),
+        }
+    }
+
     fn new(program: &Program) -> Values {
         let mut v = Values {
             known: HashSet::new(),

@@ -1,0 +1,6 @@
+def outer() -> int:
+    n = int("2")
+    def inner(x: int = n) -> int:
+        return x
+    return inner()
+print(outer())

@@ -761,6 +761,13 @@ impl<'a> Lexer<'a> {
                 };
                 out.push(c);
             }
+            'N' if !self.in_bytes && self.peek() == Some(b'{') => {
+                return Err(Diagnostic::new(
+                    "`\\N{...}` isn't supported in Rat yet",
+                    self.span_from(err_span.start, err_span.line, err_span.col),
+                )
+                .with_help("write the character itself, or its number as in `\\u2022`"));
+            }
             '\n' => {
                 // line continuation inside string
             }

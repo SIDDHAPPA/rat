@@ -61,6 +61,23 @@ print(order(count=3, item="cake"))
 3 x cake
 ```
 
+A default value is made once, when the program reaches the `def`. As in Python, all calls share it, so a list that the function changes keeps its items:
+
+```python
+def note(word: str, seen: list[str] = []) -> int:
+    seen.append(word)
+    return len(seen)
+
+
+print(note("a"), note("b"), note("c", []))
+```
+
+```text
+1 2 1
+```
+
+If every call needs a new list, use `None` as the default and make the list in the function.
+
 Parameters after `*` can only be given by name, and those before `/` only by position:
 
 ```python

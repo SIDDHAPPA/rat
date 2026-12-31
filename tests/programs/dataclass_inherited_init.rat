@@ -1,0 +1,80 @@
+from dataclasses import dataclass, field
+from dataclasses import dataclass
+
+c_a = 0
+def nxt_a() -> int:
+    global c_a
+    c_a += 1
+    return c_a
+@dataclass
+class A_a:
+    a: int = nxt_a()
+@dataclass
+class B_a(A_a):
+    b: int = nxt_a()
+    def __post_init__(self) -> None: self.b += 1
+print(A_a(), B_a(), B_a(5), B_a(b=9), c_a)
+
+
+@dataclass
+class A_c:
+    x: int = 1
+    def __post_init__(self) -> None: print("post", self.x)
+class M_c(A_c):
+    def f(self) -> int: return self.x
+@dataclass
+class B_c(M_c):
+    y: int = 2
+print(M_c(4).f(), B_c(5, 6), B_c().f())
+
+
+@dataclass(order=True, frozen=True)
+class P_d:
+    x: int = 0
+    y: int = 0
+@dataclass(frozen=True)
+class Q_d(P_d):
+    z: int = 9
+    def __post_init__(self) -> None:
+        if self.z < 0: raise ValueError("neg")
+print(Q_d(1, 2), Q_d(1, 2) == Q_d(1, 2, 9), P_d(1, 2) < P_d(2, 1))
+try: Q_d(1, 2, -1)
+except ValueError as e: print(e)
+
+
+@dataclass
+class A_e:
+    x: int = 1
+    def __init__(self, k: int) -> None: self.x = k * 2
+    def __post_init__(self) -> None: print("never")
+print(A_e(3))
+
+
+@dataclass
+class A_f:
+    x: int = 1
+@dataclass
+class B_f(A_f):
+    def __post_init__(self) -> None: self.x += 1
+@dataclass
+class C_f(A_f):
+    y: int = 2
+print(B_f(), B_f(7), C_f(1, 5), C_f())
+
+
+@dataclass
+class Base:
+    x: int
+    tags: list[str] = field(default_factory=list)
+    def __post_init__(self) -> None: self.x *= 2
+@dataclass
+class Mid(Base):
+    y: int = 3
+@dataclass
+class Last(Mid):
+    z: str = "z"
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        self.y += self.x
+m = Mid(1); m.tags.append("q")
+print(Base(1), m, Mid(2, ["w"], 5), Last(1), Last(1, z="k"))

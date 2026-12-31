@@ -2,7 +2,7 @@
 the cat and dog bird 
 the 3
 and 2
-['the', 'cat', 'and', 'dog', 'bird'] [3, 1, 2, 1, 1] ['and', 'bird', 'cat', 'dog', 'the'] 3
+dict_keys(['the', 'cat', 'and', 'dog', 'bird']) dict_values([3, 1, 2, 1, 1]) ['and', 'bird', 'cat', 'dog', 'the'] 3
 3 {'cat': 1, 'and': 2, 'dog': 1, 'bird': 1, 'ant': 1}
 {'cat': 1, 'and': 2, 'dog': 1, 'bird': 1, 'ant': 1, 'the': 9}
 missing 'cow'

@@ -1,0 +1,227 @@
+class A_later:
+    def __init__(self) -> None: self.xs = [1, 2]
+    def f(self) -> int:
+        ys = self.xs
+        n = len(ys)
+        self.xs = [9]
+        return n + ys[0]
+    def g(self) -> int:
+        ys = self.xs
+        self.bump()
+        return ys[0]
+    def bump(self) -> None: self.xs = [5]
+a_later = A_later(); print(a_later.f(), a_later.g(), a_later.xs)
+
+
+class A_ret:
+    def __init__(self) -> None: self.xs = [1, 2]
+    def f(self) -> list[int]:
+        ys = self.xs
+        return ys
+def last_ret(g: list[list[int]]) -> list[int]:
+    r = g[-1]
+    return r
+def both_ret(g: list[list[int]]) -> tuple[list[list[int]], list[int]]:
+    r = g[0]
+    return g, r
+a_ret = A_ret(); print(a_ret.f(), last_ret([[1], [2]]), both_ret([[1], [2]]))
+
+
+def f_localroot() -> list[int]:
+    g = [[1, 2], [3]]
+    r = g[0]
+    h = g
+    return r + h[1]
+def k_localroot() -> tuple[list[list[int]], int]:
+    g = [[1, 2], [3]]
+    r = g[0]
+    return (g, r[0])
+def m_localroot() -> tuple[int, list[list[int]]]:
+    g = [[1, 2], [3]]
+    r = g[0]
+    s = sum(r)
+    return (s, g)
+print(f_localroot(), k_localroot(), m_localroot())
+
+
+g_loops = [[1, 2], [3, 4]]
+t_loops = 0
+for i_loops in range(2):
+    row_loops = g_loops[i_loops]
+    for x_loops in row_loops:
+        for y_loops in row_loops: t_loops += x_loops * y_loops
+print(t_loops)
+i_loops = 0
+while i_loops < 2:
+    row_loops = g_loops[i_loops]
+    if row_loops[0] == 1:
+        i_loops += 1
+        continue
+    print(row_loops, [q_loops + row_loops[0] for q_loops in row_loops], row_loops[::-1], 3 in row_loops)
+    i_loops += 1
+
+
+d_trys = {"a": [1, 2]}
+def f_trys(k: str) -> int:
+    try:
+        v = d_trys[k]
+        try:
+            return v[5]
+        except IndexError:
+            return v[0]
+    except KeyError:
+        return -1
+    finally:
+        print("fin")
+print(f_trys("a"), f_trys("b"))
+
+
+state_glob: dict[str, list[int]] = {"a": [1]}
+def add_glob() -> None: state_glob["b"] = [2]
+def f_glob() -> int:
+    s = state_glob
+    add_glob()
+    n = len(state_glob)
+    return n
+def g_glob() -> int:
+    v = state_glob["a"]
+    t = 0
+    for i in range(3): t += v[0]
+    return t + len(v)
+print(f_glob(), g_glob(), state_glob)
+
+
+def f_nested(d: dict[str, dict[str, list[int]]]) -> int:
+    a = d["x"]
+    b = a["y"]
+    c = b
+    n = c[0] + len(a)
+    for k, v in a.items():
+        w = v
+        n += len(w)
+    return n
+print(f_nested({"x": {"y": [4, 5]}}))
+
+
+def f_same(xs: list[int]) -> list[int]:
+    ys = xs
+    zs = ys
+    ys = [1]
+    return zs + ys
+print(f_same([3]))
+
+
+def f_branch(a: list[int], b: list[int], c: bool) -> int:
+    if c:
+        t = a
+        print(len(t))
+    else:
+        t = b
+    return t[0]
+print(f_branch([1], [2], True), f_branch([1], [2], False))
+
+
+def f_lamb(d: dict[str, list[int]]) -> list[int]:
+    v = d["a"]
+    g = lambda x: x + v[0]
+    return [g(1), g(2)] + sorted(v, key=lambda x: -x + v[0])
+print(f_lamb({"a": [3, 4]}))
+
+
+def grow_given(xs: list[int]) -> list[int]:
+    xs = xs + [1]
+    return xs
+def f_given() -> int:
+    g = [[1], [2]]
+    r = g[0]
+    h = grow_given(g[1])
+    return len(h) + r[0]
+print(f_given())
+
+
+def ident_given2(g: list[list[int]]) -> list[list[int]]: return g
+def f_given2() -> int:
+    g = [[1], [2]]
+    r = g[0]
+    h = ident_given2(g)
+    return len(h) + r[0]
+print(f_given2())
+
+
+class B_stor:
+    def __init__(self, g: list[list[int]]) -> None:
+        r = g[0]
+        self.n = len(r)
+        self.g = g
+        self.r = r
+b_stor = B_stor([[1, 2]]); print(b_stor.n, b_stor.g, b_stor.r)
+
+
+def f_match(d: dict[str, list[int]]) -> str:
+    v = d["a"]
+    match len(v):
+        case 0: return "no"
+        case _: return str(v) + f"{v} {v[0]}"
+print(f_match({"a": [1]}))
+
+
+class C_opt:
+    def __init__(self) -> None:
+        self.c: list[int] | None = None
+        self.t: tuple[int, ...] = (1, 2)
+        self.s: set[int] = {1, 2}
+    def f(self) -> int:
+        if self.c is None: self.c = [7, 8]
+        v = self.c
+        t = self.t
+        s = self.s
+        return v[0] + len(t) + (1 if 2 in s else 0)
+c_opt = C_opt(); print(c_opt.f(), c_opt.f())
+
+
+def f_swap(a: list[int], b: list[int]) -> list[int]:
+    t = a
+    a = b
+    b = t
+    return a + b
+print(f_swap([1], [2]))
+
+
+def f_app() -> list[list[int]]:
+    out: list[list[int]] = []
+    g = [[1], [2]]
+    for i in range(2):
+        r = g[i]
+        out.append(r)
+        out.append([len(r)])
+    return out
+print(f_app())
+
+
+def g_gens(d: dict[str, list[int]]):
+    v = d["a"]
+    for x in v: yield x
+print(list(g_gens({"a": [1, 2]})))
+
+
+def f_walrus(d: dict[str, list[int]]) -> int:
+    v = d["a"]
+    if (n := len(v)) > 1 and v[0] < n: return n
+    return 0
+print(f_walrus({"a": [1, 2]}))
+
+
+class P_dyn:
+    def __init__(self) -> None: self.xs = [1]
+    def size(self) -> int:
+        ys = self.xs
+        return len(ys) + self.k()
+    def k(self) -> int: return 0
+class Q_dyn(P_dyn):
+    def k(self) -> int:
+        ys = self.xs
+        return ys[0]
+def f_dyn(p: P_dyn) -> int:
+    v = p.xs
+    return len(v) + p.size()
+print(f_dyn(Q_dyn()), f_dyn(P_dyn()))

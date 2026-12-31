@@ -194,7 +194,7 @@ if m:
 ```
 
 ```text
-ann@shop ann ['ann', 'shop'] {'user': 'ann', 'site': 'shop'} (4, 8)
+ann@shop ann ('ann', 'shop') {'user': 'ann', 'site': 'shop'} (4, 8)
 ```
 
 ## Errors

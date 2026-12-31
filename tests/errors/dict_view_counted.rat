@@ -1,0 +1,7 @@
+class A:
+    def __init__(self) -> None: self.d = {"a": 1}
+    def ks(self): return self.d.keys()
+a = A()
+k = a.ks()
+a.d["b"] = 1
+print(len(k))
