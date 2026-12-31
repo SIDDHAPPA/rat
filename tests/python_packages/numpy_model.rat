@@ -1,0 +1,47 @@
+import numpy as np
+from typing import Any
+import helper_mod
+from helper_mod import scale
+from numpy import ndarray as Matrix
+
+
+class Model:
+    def __init__(self, w: Matrix):
+        self.w = w
+        self.log: list[float] = []
+
+    def step(self, x: Matrix, y: Matrix, rate: float) -> float:
+        p = x @ self.w
+        err = p - y
+        loss = float((err ** 2).mean())
+        self.w -= rate * (x.T @ err) * 2 / len(y)
+        self.log.append(loss)
+        return loss
+
+
+rng = np.random.default_rng(0)
+x = rng.normal(size=(200, 3))
+true_w = np.array([1.0, -2.0, 0.5])
+y = x @ true_w
+m = Model(np.zeros(3))
+for i in range(200):
+    loss = m.step(x, y, 0.1)
+print(np.round(m.w, 3), f"{loss:.6f}", len(m.log))
+print(scale(np.arange(3), 2), scale([1, 2], 3))
+a: Any = [1, 2]
+a.append(3)
+print(np.sum(a), a, {"a": np.int64(3)}, [np.float64(2.5)])
+g = np.arange(6).reshape(2, 3)
+for i, row in enumerate(g):
+    for j, v in enumerate(row):
+        if v % 2 == 0:
+            print(i, j, v, end="; ")
+print()
+g[g > 2] = 0
+g[0, 1] += 5
+g[:, 0] *= 3
+g[1:] = 9
+print(g, g.tolist(), g.sum(axis=1).tolist())
+best = max(range(3), key=lambda i: float(true_w[i]))
+print(best, [round(float(v), 2) for v in true_w * 1.234])
+print(np.array([[1, 2], [3, 4]]) @ np.array([1, 1]), np.array([1, 2]) & 1, 1 << np.array([1, 2]), np.array(["a", "bc"]))

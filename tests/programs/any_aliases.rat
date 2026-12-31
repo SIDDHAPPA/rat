@@ -1,0 +1,10 @@
+from typing import Any
+a: Any = [1]
+b = a
+b.append(2)
+c = [a, b]
+c[0].append(3)
+print(a, b, c)
+d: dict[str, Any] = {"p": a}
+d["p"].append(4)
+print(a, d)

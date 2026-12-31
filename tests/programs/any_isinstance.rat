@@ -1,0 +1,12 @@
+from typing import Any
+xs: list[Any] = [1, "a", 2.5, True, None]
+for x in xs:
+    if isinstance(x, bool):
+        print("bool", x)
+    elif isinstance(x, int):
+        print("int", x + 1)
+    elif isinstance(x, (float, str)):
+        print("fs", x)
+    elif x is None:
+        print("none")
+    print(type(x).__name__)

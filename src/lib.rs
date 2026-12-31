@@ -1,6 +1,8 @@
 pub mod ast;
 pub mod bare;
+pub mod bases;
 pub mod cache;
+pub mod dap;
 pub mod check;
 pub mod codegen;
 pub mod constants;
@@ -20,6 +22,7 @@ pub mod lexer;
 pub mod lsp;
 pub mod members;
 pub mod modules;
+pub mod packages;
 pub mod names;
 pub mod nest;
 pub mod parser;
@@ -145,16 +148,26 @@ fn check_project(
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    match driver::load_rat_toml_deps(base_dir) {
-        Ok(toml_deps) => {
-            for (name, spec) in toml_deps {
-                if !crate_deps.iter().any(|(n, _)| n == &name) {
-                    crate_deps.push((name, spec));
+    // Packages can need Rust crates too. The program's own choice counts.
+    let mut from_packages: Vec<(String, CrateSpec, String)> = Vec::new();
+    for dir in std::iter::once(base_dir.to_path_buf()).chain(packages::all_folders(base_dir)) {
+        let toml_deps = match driver::load_rat_toml_deps(&dir) {
+            Ok(deps) => deps,
+            Err(msg) => return Err((vec![Diagnostic::new(msg, Span::dummy())], map)),
+        };
+        for (name, spec) in toml_deps {
+            if let Some((_, other, first)) = from_packages.iter().find(|(n, ..)| *n == name) {
+                if *other != spec {
+                    let msg = format!("`{}` and `{}` need different versions of the Rust crate `{}`", first, dir.display(), name);
+                    let help = "write the one to use in `[dependencies]` of your own `rat.toml`";
+                    return Err((vec![Diagnostic::new(msg, Span::dummy()).with_help(help)], map));
+                }
+            } else if !crate_deps.iter().any(|(n, _)| n == &name) {
+                crate_deps.push((name.clone(), spec.clone()));
+                if dir != base_dir {
+                    from_packages.push((name, spec, dir.display().to_string()));
                 }
             }
-        }
-        Err(msg) => {
-            return Err((vec![Diagnostic::new(msg, Span::dummy())], map));
         }
     }
     Ok(CheckedProject {

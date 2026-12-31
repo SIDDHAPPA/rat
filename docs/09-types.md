@@ -7,6 +7,7 @@ Rat knows the type of everything before the program runs. You write types for pa
 | `int` `float` `bool` `str` `None` | basic values |
 | `list[T]` `dict[K, V]` `set[T]` | collections |
 | `tuple[A, B]` | a fixed number of values |
+| `tuple[T, ...]` | any number of values of one type |
 | `T \| None`, `Optional[T]` | a value or nothing |
 | `int \| str`, `Union[int, str]` | one of several types |
 | `Callable[[A, B], R]` | a function |
@@ -14,6 +15,7 @@ Rat knows the type of everything before the program runs. You write types for pa
 | `File` | an open file |
 | `Task[T]`, `Mutex[T]` | see [Threads and `async`](12-concurrency.md) |
 | a class, enum or protocol | |
+| `Any` | anything, checked while the program runs |
 
 An `int` can be used where a `float` is expected. Other conversions are written out: `str(n)`, `int(text)`.
 
@@ -85,6 +87,45 @@ print(sum([x for x in mixed if isinstance(x, int)]))
 ```
 
 Printing, `==`, `in`, `str(x)`, `int(x)` and `float(x)` work without a check. A union can't contain two kinds of list, dict, set or tuple, or a type parameter, and can't be a dict key or set item.
+
+## Any
+
+`Any` stands for every type, as in Python. Rat then checks the value while the program runs, not before. Use it for data whose form you don't know beforehand, such as JSON:
+
+```python
+import json
+from typing import Any
+
+data: Any = json.loads('{"name": "Ann", "tags": ["a", "b"], "age": 31}')
+print(data["name"], len(data["tags"]), data["age"] + 1)
+
+age: int = data["age"]
+for tag in data["tags"]:
+    print(tag, age)
+
+
+def describe(x: Any) -> str:
+    if isinstance(x, list):
+        return f"a list of {len(x)}"
+    return f"{x!r}"
+
+
+print(describe(data["tags"]), describe(1.5))
+```
+
+```text
+Ann 2 32
+a 31
+b 31
+a list of 2 1.5
+```
+
+A variable with a type, such as `age: int` here, checks the value once and is as fast as always from then on. If the value has another type, that is a `TypeError`. Work with `Any` is slower, and mistakes only show up when the program runs, so give things a type where you can.
+
+- For the fields and methods of an object of your own class, check its type first: `if isinstance(x, Person): print(x.name)`. This isn't possible in programs with threads or `async`.
+- `list[Any]` and `dict[str, Any]` work too.
+- Where a number or text is needed, such as for an index, `range` or `math.sqrt`, Rat converts the value, or raises a `TypeError` if it is something else.
+- `Any` can't be used together with `--big-ints`.
 
 ## Names for types
 

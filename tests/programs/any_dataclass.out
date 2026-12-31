@@ -1,0 +1,2 @@
+Ev(name='a', data={'k': [1, 2]}) True
+Ev(name='b', data=5)

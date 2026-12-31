@@ -1,0 +1,19 @@
+import asyncio
+from typing import Any
+
+class P:
+    def __init__(self, n: int):
+        self.n = n
+
+def show(x: Any):
+    if isinstance(x, P):
+        x.n += 1
+        print(x.n)
+    elif isinstance(x, int):
+        print(x)
+
+async def main():
+    show(P(1))
+    show(2)
+
+asyncio.run(main())

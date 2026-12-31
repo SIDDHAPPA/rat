@@ -1,0 +1,10 @@
+from typing import Any
+d: dict[str, Any] = {"n": 1}
+d["n"] += 1
+d["n"] -= 5
+d["s"] = "a"
+d["s"] += "b"
+d["l"] = [1]
+d["l"] += [2]
+d["l"][0] += 10
+print(d)

@@ -1,0 +1,6 @@
+from store import Store
+s = Store()
+a = s.items
+xs: list[int] = a
+xs.append(2)
+print(s.total())

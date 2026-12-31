@@ -1,0 +1,72 @@
+from typing import Any
+import mine
+from mine import Box
+from decimal import Decimal, getcontext
+from fractions import Fraction
+import textwrap
+
+
+class Shop:
+    def __init__(self, box: Box):
+        self.box = box
+        self.sizes: list[int] = []
+
+    def fill(self, n: int):
+        for i in range(n):
+            self.box.add(i)
+        self.sizes.append(len(self.box))
+
+
+b = Box([], name="blue")
+s = Shop(b)
+s.fill(3)
+print(b.items, b.name, len(b), b(1), b(2, times=2), Box.count, s.sizes)
+b.items.append("x")
+b.name = "red"
+print(b.items, b.name, b.items[-1], b.items[1:3])
+b.items[0] = [1, 2]
+del b.items[1]
+print(b.items, "x" in b.items)
+print([x + 1 for x in mine.gen(5)], sum(mine.gen(4)), list(mine.gen(3)))
+total = 0
+for x in mine.gen(5):
+    total += x
+print(total)
+mine.talk("hello")
+print("after")
+mine.talk("again")
+print(mine.keys({"b": 1, "a": 2}))
+x = Decimal("1.10") + Decimal("2.20")
+print(x, x * 2, x == Decimal("3.30"), x > 3, f"{x:.1f}", f"[{x:>8}]")
+print(Fraction(1, 3) + Fraction(1, 6), Fraction(3, 4) * 2 - 1)
+print(mine.big(), mine.big() + 1)
+print(textwrap.fill("the quick brown fox jumps over the lazy dog", width=20))
+m = mine.mixed()
+for v in m:
+    print(v, end=" ")
+print()
+print(m[4][1][0], m[5]["k"], m[5].get("z", 9), m[1].upper(), str(m[1]).strip().join(["1", "2"]))
+nested: dict[str, list[int]] = m[5]
+print(nested["k"][0] + 1)
+try:
+    mine.odd()
+except Exception as e:
+    print("caught", e)
+try:
+    print(b.nothing)
+except AttributeError as e:
+    print(e)
+try:
+    print(m[99])
+except IndexError as e:
+    print(e)
+d: dict[str, Any] = {"box": b, "n": 1}
+print(d["box"].name, d["n"] + 1)
+fs = [Fraction(1, 2), Fraction(1, 3), Fraction(3, 4)]
+print(sorted(fs), min(fs), max(fs), sum(fs))
+print({Fraction(1, 2): "half"}[Fraction(2, 4)])
+b2 = b if len(b) > 2 else None
+print(b2 is not None and b2.name == "red", b2 is None or b2.name)
+print(str(b.name) + "!", b.name + "!", "a" + b.name, b.name * 2, 3 * Fraction(1, 3))
+t: tuple[int, str] = (len(b), b.name)
+print(t)

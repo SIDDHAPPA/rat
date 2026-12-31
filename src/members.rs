@@ -50,6 +50,11 @@ struct Class {
     is_generic: bool,
 }
 
+/// The class that has the variables and the functions of `class`: a copy has none itself.
+fn owner(class: &str) -> &str {
+    crate::bases::original(class)
+}
+
 enum Member {
     Field,
     Variable(String),
@@ -147,13 +152,15 @@ impl Resolver {
             if c.fields.contains(name) {
                 return Some(Member::Field);
             }
-            if c.variables.contains(name) {
-                return Some(Member::Variable(variable(class, name)));
+            let owner = owner(class);
+            let own = self.classes.get(owner).unwrap_or(c);
+            if own.variables.contains(name) {
+                return Some(Member::Variable(variable(owner, name)));
             }
-            if let Some(gets_class) = c.functions.get(name) {
+            if let Some(gets_class) = own.functions.get(name) {
                 let prefix = if *gets_class { CLASS } else { STATIC };
-                let function = format!("{}{}{}", class, prefix, name);
-                return Some(Member::Function(function, class.to_string(), *gets_class));
+                let function = format!("{}{}{}", owner, prefix, name);
+                return Some(Member::Function(function, owner.to_string(), *gets_class));
             }
             class = c.base.as_deref()?;
         }
@@ -164,7 +171,7 @@ impl Resolver {
         let mut class = class;
         for _ in 0..=self.classes.len() {
             match self.classes.get(class).and_then(|c| c.base.as_deref()) {
-                Some(base) if base == from => return true,
+                Some(base) if owner(base) == from => return true,
                 Some(base) => class = base,
                 None => return false,
             }
@@ -175,7 +182,8 @@ impl Resolver {
     /// Does a class that inherits from `class` have its own `name`?
     fn is_overridden(&self, class: &str, name: &str) -> bool {
         self.classes.iter().any(|(c, info)| {
-            (info.variables.contains(name) || info.functions.contains_key(name)) && self.inherits(c, class)
+            let own = self.classes.get(owner(c)).unwrap_or(info);
+            (own.variables.contains(name) || own.functions.contains_key(name)) && self.inherits(c, class)
         })
     }
 
@@ -326,10 +334,10 @@ impl Resolver {
                 continue;
             }
             let mut names: Vec<&String> =
-                self.classes[&c.name].variables.iter().filter(|n| self.left.contains(*n)).collect();
+                self.classes[owner(&c.name)].variables.iter().filter(|n| self.left.contains(*n)).collect();
             names.sort();
             for name in names {
-                let variable = variable(&c.name, name);
+                let variable = variable(owner(&c.name), name);
                 let span = spans.get(&variable).copied().unwrap_or(c.span);
                 let value = Expr { id: fresh(next_id), kind: ExprKind::Name(variable), span };
                 let body = vec![Stmt { id: fresh(next_id), kind: StmtKind::Return(Some(value)), span }];

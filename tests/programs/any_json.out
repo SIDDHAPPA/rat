@@ -1,0 +1,8 @@
+Ann b 4 True True {'user': {'name': 'Ann', 'tags': ['a', 'b']}, 'n': 3, 'ok': True, 'no': None, 'f': 1.5}
+user {'name': 'Ann', 'tags': ['a', 'b']}
+n 3
+ok True
+no None
+f 1.5
+{"user": {"name": "Ann", "tags": ["a", "b"]}, "n": 3, "ok": true, "no": null, "f": 1.5} None 3
+{"a": 3}

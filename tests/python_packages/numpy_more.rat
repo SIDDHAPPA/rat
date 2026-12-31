@@ -1,0 +1,56 @@
+import numpy as np
+import asyncio
+from typing import Any
+
+class P:
+    def __init__(self, n: int):
+        self.n = n
+
+async def work(i: int) -> float:
+    a = np.full(3, i)
+    await asyncio.sleep(0.01)
+    return float((a * 2).sum())
+
+async def main():
+    rs = await asyncio.gather(*[work(i) for i in range(5)])
+    print(rs)
+
+asyncio.run(main())
+a = np.array([1, 2, 3])
+b = a
+print(a[0] if a.size > 2 else 0, (a > 1).all() or "none", (a > 0).all() and "all")
+ok = (a > 0).all()
+if not ok:
+    print("no")
+elif ok and len(a) == 3:
+    print("yes")
+while a.sum() > 3:
+    a = a - 1
+print(a, b)
+vals = {str(k): v for k, v in zip(["a", "b"], a)}
+print(vals)
+nd = a.ndim
+match nd:
+    case 1:
+        print("one")
+    case _:
+        print("more")
+def pick(flag: bool) -> np.ndarray | None:
+    return np.ones(2) if flag else None
+r = pick(True)
+if r is not None:
+    print(r.sum())
+print(pick(False))
+words: list[str] = np.char.upper(["a", "b"]).tolist()
+print(",".join(words), type(a).__name__)
+arrs: list[np.ndarray] = [np.ones(2), np.zeros(1)]
+arrs.append(np.arange(2))
+print([x.size for x in arrs], sum(x.sum() for x in arrs))
+import mine
+x, y = np.meshgrid(np.arange(2), np.arange(2))
+print(x, y, np.nan != np.nan, np.inf > 1)
+
+z = np.array([3, 1, 2])
+z.sort()
+print(z, z[::-1], z[-1:], z.astype(float) / 2, np.sum(z, dtype=float, axis=0), z.dtype == np.int64)
+print("%s and %d" % (z[0], int(z[1])), "{} {:.1f}".format(z[0], float(z[1])))

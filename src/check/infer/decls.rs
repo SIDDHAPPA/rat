@@ -318,16 +318,17 @@ impl<'a> Checker<'a> {
 
         // Compute descendants and dyn_classes (any class with at least one subclass).
         let class_names: Vec<String> = self.typed.classes.keys().cloned().collect();
-        for cname in &class_names {
+        for cname in class_names.iter().filter(|c| !crate::bases::is_copy(c)) {
             let mut cur = self.typed.class_bases.get(cname).and_then(|b| b.clone());
-            while let Some(anc) = cur {
+            while let Some(base) = cur {
+                let anc = crate::bases::original(&base).to_string();
                 self.typed
                     .class_descendants
                     .entry(anc.clone())
                     .or_default()
                     .push(cname.clone());
                 self.typed.dyn_classes.insert(anc.clone());
-                cur = self.typed.class_bases.get(&anc).and_then(|b| b.clone());
+                cur = self.typed.class_bases.get(&base).and_then(|b| b.clone());
             }
         }
         for v in self.typed.class_descendants.values_mut() {
@@ -340,22 +341,18 @@ impl<'a> Checker<'a> {
         let mut checks = Vec::new();
         for item in &self.program.items {
             if let TopItem::Class(c) = item {
-                let Some((bname, _)) = &c.base else {
-                    continue;
-                };
-                if !self.typed.classes.contains_key(bname) {
-                    continue;
-                }
+                // The nearest class has the methods of those above it, unless it is a copy.
+                let above = self.typed.classes_above(&c.name);
+                let is_line = c.base.as_ref().is_some_and(|(b, _)| crate::bases::is_copy(b));
+                let above = &above[..if is_line { above.len() } else { above.len().min(1) }];
                 for m in &c.methods {
                     if m.name == "__init__" || m.name.starts_with("__rat_super_") {
                         continue;
                     }
                     let child_key = format!("{}::{}", c.name, m.name);
-                    let parent_key = format!("{}::{}", bname, m.name);
-                    if let (Some(csig), Some(psig)) = (
-                        self.typed.func_sigs.get(&child_key),
-                        self.typed.func_sigs.get(&parent_key),
-                    ) {
+                    let Some(csig) = self.typed.func_sigs.get(&child_key) else { continue };
+                    for bname in above {
+                        let Some(psig) = self.typed.func_sigs.get(&format!("{}::{}", bname, m.name)) else { continue };
                         let params_match = csig.params.len() == psig.params.len()
                             && csig
                                 .params
@@ -367,6 +364,7 @@ impl<'a> Checker<'a> {
                             || csig.ret == psig.ret;
                         if !params_match || !ret_match {
                             checks.push((m.name.clone(), bname.clone(), m.name_span));
+                            break;
                         }
                     }
                 }
@@ -1044,6 +1042,9 @@ impl<'a> Checker<'a> {
                 matches!((t, m), (Type::Class(t), Type::Class(m)) if t != m && self.typed.is_subtype(t, m))
             })
         };
+        if members.contains(&Type::Any) {
+            return Type::Any;
+        }
         let kept: Vec<Type> = members.iter().filter(|t| !is_covered(t)).cloned().collect();
         let kind = |t: &Type| match t {
             Type::GenericClass(c, _) | Type::Enum(c, _) => Some(unmangle_display(c)),
@@ -1181,12 +1182,22 @@ impl<'a> Checker<'a> {
                     ));
                     Type::Unknown
                 }
-                "Any" => {
-                    self.diags.push(Diagnostic::new(
-                        format!("`{}` isn't supported in Rat yet", name),
-                        ann.span,
-                    ));
+                "Any" | "object" if crate::types::big_ints() && self.has_python => {
+                    let what = if self.typed.own_numpy { "`numpy`" } else { "a Python package" };
+                    let message = format!("{} can't be used with `--big-ints` yet", what);
+                    // Once is enough: every array has this type.
+                    if !self.diags.iter().any(|d| d.message == message) {
+                        self.diags.push(Diagnostic::new(message, ann.span));
+                    }
                     Type::Unknown
+                }
+                "Any" | "object" if crate::types::big_ints() => {
+                    self.diags.push(Diagnostic::new(format!("`{}` can't be used with `--big-ints` yet", name), ann.span));
+                    Type::Unknown
+                }
+                "Any" | "object" => {
+                    self.has_any_type = true;
+                    Type::Any
                 }
                 "Callable" => {
                     self.diags.push(Diagnostic::new(
@@ -1244,7 +1255,7 @@ impl<'a> Checker<'a> {
                     let inner = self.resolve_type_ann(&args[0]);
                     if inner == Type::None {
                         Type::None
-                    } else if matches!(inner, Type::Optional(_)) {
+                    } else if matches!(inner, Type::Optional(_) | Type::Any) {
                         inner
                     } else {
                         Type::Optional(Box::new(inner))
@@ -1302,6 +1313,12 @@ impl<'a> Checker<'a> {
                     Type::Dict(Box::new(k), Box::new(v))
                 }
                 "tuple" | "Tuple" => {
+                    if let [item, TypeAnn { kind: TypeAnnKind::Named(n), .. }] = args.as_slice() {
+                        if n == crate::parser::ANY_LENGTH {
+                            self.has_any_length = true;
+                            return Type::Items(Box::new(self.resolve_type_ann(item)));
+                        }
+                    }
                     let ts: Vec<Type> = args.iter().map(|a| self.resolve_type_ann(a)).collect();
                     Type::Tuple(ts)
                 }

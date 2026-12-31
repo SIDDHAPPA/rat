@@ -1,0 +1,8 @@
+class A:
+    pass
+class C(A, A):
+    pass
+class D(A, int):
+    pass
+class E(A, Nope):
+    pass

@@ -54,7 +54,8 @@ pub fn load_project_as(
     let mut main_from: HashMap<String, String> = HashMap::new(); // local_name -> mod_prefix__orig
     let mut kept_main_items: Vec<TopItem> = Vec::new();
 
-    for item in split_package_imports(split_std_imports(main_prog.items), &base_dir) {
+    let (main_items, python_names) = python_imports(main_prog.items, &base_dir, &mut next_id, &mut diags);
+    for item in split_package_imports(split_std_imports(main_items), &base_dir) {
         match item {
             TopItem::Import(imp) => match &imp {
                 ImportStmt::Import {
@@ -141,6 +142,7 @@ pub fn load_project_as(
     if let Err(diags) = separated {
         return Err((diags, map));
     }
+    main_aliases.extend(python_names.into_iter().map(|n| (n, PYTHON.to_string())));
     rewrite_items(
         &mut kept_main_items,
         &HashMap::new(),
@@ -155,6 +157,9 @@ pub fn load_project_as(
     }
     pick_variants(&mut program, main_name);
     drop_unused(&mut program, &map);
+    if let Err(diags) = crate::bases::put_in_line(&mut program) {
+        return Err((diags, map));
+    }
     match members::resolve(&mut program) {
         Ok(()) => Ok((program, map)),
         Err(diags) => Err((diags, map)),
@@ -280,6 +285,15 @@ fn bundled_module(name: &str) -> Option<&'static str> {
 }
 
 fn module_to_path(base_dir: &Path, module: &str) -> PathBuf {
+    let path = own_module_path(base_dir, module);
+    match path.exists() {
+        true => path,
+        false => crate::packages::module_file(base_dir, module).ok().flatten().unwrap_or(path),
+    }
+}
+
+/// The file of a module of the program itself.
+fn own_module_path(base_dir: &Path, module: &str) -> PathBuf {
     let mut p = base_dir.to_path_buf();
     for seg in module.split('.') {
         p.push(seg);
@@ -307,10 +321,10 @@ pub fn show_module_names(text: &str) -> String {
     out
 }
 
-const BUNDLED: [&str; 35] = [
+const BUNDLED: [&str; 36] = [
     "argparse", "asyncio", "bisect", "collections", "copy", "csv", "dataclasses", "datetime", "enum", "functools", "glob", "heapq",
     "itertools", "json", "logging", "math", "operator", "os", "pathlib", "random", "re", "statistics", "string", "sys", "textwrap",
-    "time", "typing", "abc", "web", "requests", "base64", "hashlib", "hmac", "sqlite3", "subprocess",
+    "time", "typing", "abc", "web", "requests", "base64", "hashlib", "hmac", "sqlite3", "subprocess", "numpy",
 ];
 
 /// Names that programs often use without their import, for messages. Words that a program may well
@@ -373,6 +387,11 @@ fn is_builtin_sys(name: &str) -> bool {
 }
 
 /// Is `name` the full name of something in a bundled module?
+/// Is it a module that comes with Rat?
+pub fn is_rat_module(name: &str) -> bool {
+    BUNDLED.contains(&name) || matches!(name, "math" | "typing" | "os" | "sys")
+}
+
 pub fn is_bundled_name(name: &str) -> bool {
     name.split_once("__").is_some_and(|(module, _)| bundled_module(module).is_some())
 }
@@ -625,7 +644,7 @@ fn split_package_imports(items: Vec<TopItem>, base_dir: &Path) -> Vec<TopItem> {
             continue;
         };
         let is_std = matches!(module.as_str(), "math" | "typing" | "os" | "sys");
-        let is_folder = !is_std && !module_to_path(base_dir, &module).exists();
+        let is_folder = !is_std && !own_module_path(base_dir, &module).exists();
         let (files, names): (Vec<_>, Vec<_>) = names.into_iter().partition(|(name, _)| {
             is_folder && module_to_path(base_dir, &format!("{}.{}", module, name)).exists()
         });
@@ -644,6 +663,74 @@ fn split_package_imports(items: Vec<TopItem>, base_dir: &Path) -> Vec<TopItem> {
     out
 }
 
+/// The module of arrays. Its functions are in `src/numpy`.
+pub const NUMPY: &str = "numpy";
+
+/// The mark of names that stand for Python modules or what is in them.
+const PYTHON: &str = "<python>";
+
+/// Makes `import numpy as np` of a package that `rat.toml` names under `[python]` a variable:
+/// `np: Any = ...`. Gives their names too.
+fn python_imports(items: Vec<TopItem>, base_dir: &Path, next_id: &mut u32, diags: &mut Vec<Diagnostic>) -> (Vec<TopItem>, HashSet<String>) {
+    let mut names = HashSet::new();
+    if !items.iter().any(|i| matches!(i, TopItem::Import(_))) {
+        return (items, names);
+    }
+    let python = crate::packages::python(base_dir);
+    let in_python = |name: &str| python.as_ref().is_some_and(|python| python.packages.iter().any(|p| p == name));
+    let (program, folder) = python.as_ref().map(|p| (p.program.clone(), p.folder.clone())).unwrap_or_default();
+    let mut out = Vec::new();
+    for item in items {
+        let (module, found, span) = match &item {
+            TopItem::Import(ImportStmt::Import { module, alias: Some(alias), span }) => (module, vec![(alias.clone(), ".".to_string())], *span),
+            TopItem::Import(ImportStmt::Import { module, alias: None, span }) => {
+                let first = module.split('.').next().unwrap_or(module).to_string();
+                (module, vec![(first, String::new())], *span)
+            }
+            TopItem::Import(ImportStmt::FromImport { module, names, span }) => {
+                (module, names.iter().map(|(n, alias)| (alias.clone().unwrap_or_else(|| n.clone()), n.clone())).collect(), *span)
+            }
+            _ => {
+                out.push(item);
+                continue;
+            }
+        };
+        let package = module.split('.').next().unwrap_or(module);
+        // Rat has its own `numpy`, for programs that don't ask for the one of Python.
+        let is_own = package == NUMPY && !in_python(package) && !module_to_path(base_dir, package).exists();
+        if !is_own && !in_python(package) {
+            out.push(item);
+            continue;
+        }
+        if is_own && python.is_some() {
+            let d = Diagnostic::new("a program with Python packages needs the `numpy` of Python, too", span);
+            diags.push(d.with_help("run `rat add --python numpy`"));
+        }
+        let (program, folder) = if is_own { Default::default() } else { (program.clone(), folder.clone()) };
+        for (local, what) in found {
+            if local == "LinAlgError" && what == local {
+                // An exception class that Rat has itself.
+                continue;
+            }
+            let mut new = |kind: ExprKind| {
+                *next_id += 1;
+                Expr { id: NodeId(*next_id - 1), kind, span }
+            };
+            let args = [module, &what, &program, &folder];
+            let args = args.map(|a| CallArg { name: None, value: new(ExprKind::Str(a.clone())), span }).to_vec();
+            let callee = Box::new(new(ExprKind::Name(crate::parser::PYTHON_IMPORT.to_string())));
+            let value = new(ExprKind::Call { callee, args });
+            let target = new(ExprKind::Name(local.clone()));
+            let id = target.id;
+            let ann = Some(TypeAnn { kind: TypeAnnKind::Named("Any".to_string()), span });
+            *next_id += 1;
+            out.push(TopItem::Stmt(Stmt { id: NodeId(id.0 + 1), kind: StmtKind::Assign { target, ann, value }, span }));
+            names.insert(local);
+        }
+    }
+    (out, names)
+}
+
 /// Splits `util.f`, or `pkg.util.f` after `import pkg.util`, into the module's prefix and `f`.
 fn split_module<'n>(
     name: &'n str,
@@ -651,6 +738,7 @@ fn split_module<'n>(
 ) -> Option<(String, &'n str)> {
     name.rmatch_indices('.')
         .find_map(|(i, _)| Some((aliases.get(&name[..i])?.clone(), &name[i + 1..])))
+        .filter(|(prefix, _)| prefix != PYTHON)
         .filter(|(prefix, rest)| prefix != MORE_MATH || !is_builtin_math(rest))
         .filter(|(prefix, rest)| prefix != MORE_SYS || !is_builtin_sys(rest))
         .filter(|(prefix, rest)| prefix != MORE_OS || !OS_FUNCTIONS.contains(rest))
@@ -680,6 +768,13 @@ fn load_module(
     }
     let mut path = module_to_path(base_dir, module);
     let bundled = if path.exists() { None } else { bundled_module(module) };
+    if bundled.is_none() && !path.exists() {
+        // It is in `rat.toml`, but can't be used now.
+        if let Err(message) = crate::packages::module_file(base_dir, module) {
+            diags.push(Diagnostic::new(message, imp_span));
+            return;
+        }
+    }
     if bundled.is_some() {
         path = PathBuf::from(format!("<{}>", module));
     }
@@ -695,9 +790,10 @@ fn load_module(
                 imp_span,
             )
             .with_help(format!(
-                "{}Python's own packages don't work in Rat. It has these modules: {}",
+                "{}Rat has these modules: {}. To use one of an installed Python, run `rat add --python {}`",
                 if module.starts_with("urllib") || module.starts_with("http") { "Rat has `requests` for this. " } else { "" },
-                BUNDLED.join(", ")
+                BUNDLED.join(", "),
+                module.split('.').next().unwrap_or(module)
             )));
             return;
         }
@@ -730,7 +826,11 @@ fn load_module(
     let mut own_items: Vec<TopItem> = Vec::new();
     let mut own_names: HashMap<String, String> = HashMap::new();
 
-    let items = if matches!(module, MORE_MATH | MORE_OS | MORE_SYS | OS_PATH) { prog.items } else { split_std_imports(prog.items) };
+    let (items, python_names) = match bundled {
+        Some(_) => (prog.items, HashSet::new()),
+        None => python_imports(prog.items, base_dir, next_id, diags),
+    };
+    let items = if matches!(module, MORE_MATH | MORE_OS | MORE_SYS | OS_PATH) { items } else { split_std_imports(items) };
     for item in split_package_imports(items, base_dir) {
         match item {
             TopItem::Import(imp) => match &imp {
@@ -883,6 +983,7 @@ fn load_module(
             _ => {}
         }
     }
+    mod_aliases.extend(python_names.into_iter().map(|n| (n, PYTHON.to_string())));
     rewrite_items(&mut own_items, &own_names, &mod_from, &mod_aliases);
     merged_items.extend(own_items);
 
@@ -896,6 +997,9 @@ fn rewrite_type_name(
     from: &HashMap<String, String>,
     aliases: &HashMap<String, String>,
 ) -> String {
+    if aliases.get(name.split('.').next().unwrap_or(name)).is_some_and(|m| m == PYTHON) {
+        return "Any".to_string();
+    }
     if let Some((prefix, rest)) = split_module(name, aliases) {
         return match prefix == TYPING {
             // These names are built in.
@@ -955,7 +1059,7 @@ pub fn rewrite_items(
                         *b = rewrite_type_name(b, own, from, aliases);
                     }
                 }
-                if let Some((bname, _)) = &mut c.base {
+                for (bname, _) in c.base.iter_mut().chain(&mut c.more_bases) {
                     *bname = rewrite_type_name(bname, own, from, aliases);
                 }
                 for f in &mut c.fields {
@@ -1316,7 +1420,7 @@ fn rewrite_stmt(
     }
 }
 
-fn collect_pattern_binds(pat: &Pattern, out: &mut HashSet<String>) {
+pub fn collect_pattern_binds(pat: &Pattern, out: &mut HashSet<String>) {
     match &pat.kind {
         PatternKind::Bind(n) => {
             out.insert(n.clone());

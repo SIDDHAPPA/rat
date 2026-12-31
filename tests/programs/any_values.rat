@@ -1,0 +1,6 @@
+from typing import Any
+d: dict[str, Any] = {"n": 3, "s": "hi", "xs": [1, 2, 3], "in": {"deep": {"v": 7}}}
+print(d["n"] + 1, d["n"] * 2.5, d["s"] + "!", d["s"].upper(), d["xs"][0], d["xs"][-1], len(d["xs"]), d["in"]["deep"]["v"])
+for x in d["xs"]:
+    print(x * 2)
+print(d["n"] == 3, d["s"] == "hi", d["n"] > 2, 3 in d["xs"], "deep" in d["in"], "s" in d)

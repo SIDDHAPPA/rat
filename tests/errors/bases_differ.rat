@@ -1,0 +1,9 @@
+class A:
+    def go(self, n: int) -> int:
+        return n
+class B:
+    def go(self) -> int:
+        return 1
+class C(A, B):
+    pass
+print(C().go(3))

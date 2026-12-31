@@ -1,0 +1,11 @@
+3 nm
+inside
+exit None
+2 False
+exit None
+exit None
+exit None
+exit None
+2
+exit <class 'ValueError'>
+got no

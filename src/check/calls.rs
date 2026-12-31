@@ -177,6 +177,16 @@ pub fn changed_places<'a>(expr: &'a Expr, typed: &'a Typed) -> Vec<&'a Expr> {
     places
 }
 
+/// Is `place` an `Any` or a part of one? All copies of that are the same object.
+pub fn is_in_any(place: &Expr, typed: &Typed) -> bool {
+    let whole = typed.narrowed_class.get(&place.id).map(|(t, _)| t).or(typed.node_types.get(&place.id));
+    whole == Some(&Type::Any)
+        || match &place.kind {
+            ExprKind::Attr { value, .. } | ExprKind::Index { value, .. } => is_in_any(value, typed),
+            _ => false,
+        }
+}
+
 /// The property that `place` is a part of, and if that is a class variable.
 fn property_of(place: &Expr) -> Option<(&str, bool)> {
     match &place.kind {
@@ -401,7 +411,7 @@ impl LostChanges<'_, '_> {
                 self.exprs(e.children());
                 for place in changed_places(e, self.typed) {
                     self.report_property(place, e.span);
-                    if let Some(name) = changed_root(place, self.typed) {
+                    if let Some(name) = changed_root(place, self.typed).filter(|_| !is_in_any(place, self.typed)) {
                         self.report(name, e.span);
                     }
                 }
@@ -418,7 +428,7 @@ impl LostChanges<'_, '_> {
             _ => {
                 self.exprs(target.children());
                 self.report_property(target, target.span);
-                if let Some(root) = changed_root(target, self.typed) {
+                if let Some(root) = changed_root(target, self.typed).filter(|_| !is_in_any(target, self.typed)) {
                     self.report(root, target.span);
                 }
             }

@@ -91,7 +91,7 @@ impl<'a> Checker<'a> {
     fn simple_getter(&mut self, ty: &Type, getter: &str) -> Option<Expr> {
         let Type::Class(class) = ty else { return None };
         let read = simple_read(self.fn_defs.get(&format!("{}::{}", class, getter))?)?;
-        let mut below = self.typed.class_bases.keys().filter(|c| *c != class && self.typed.is_subtype(c, class));
+        let mut below = self.typed.class_bases.keys().filter(|c| *c != class && !crate::bases::is_copy(c) && self.typed.is_subtype(c, class));
         let is_same = |c: &String| {
             let f = self.fn_defs.get(&format!("{}::{}", c, getter));
             f.and_then(|f| simple_read(f)).is_some_and(|other| same_read(read, other))
@@ -387,11 +387,30 @@ impl<'a> Checker<'a> {
                 Type::Unknown
             };
         }
+        if let Some(t) = self.check_any_operator(id, op, (left, &rl), (right, &rr), span) {
+            return t;
+        }
+        if let Some(t) = self.check_tuple_operator(id, op, (left, &rl), (right, &rr), span) {
+            return t;
+        }
         if let Some(t) = self.check_operator(id, op, (left, &rl), (right, &rr), span) {
             return t;
         }
 
         match op {
+            BinOp::And | BinOp::Or if !in_cond && rl == Type::Bool && rr == Type::Any => {
+                // `x and y` is `y if x else x`, and `x` is a `bool` here.
+                let cond = Box::new(self.copy_expr(left));
+                let known = self.new_expr(ExprKind::Bool(op == BinOp::Or), left.span);
+                let right = self.copy_expr(right);
+                let [known, right] = [known, right].map(|e| {
+                    let span = e.span;
+                    Box::new(self.any_call("wrap", vec![e], span))
+                });
+                let (then, other) = if op == BinOp::Or { (known, right) } else { (right, known) };
+                let new = self.new_expr(ExprKind::IfElse { cond, then, other }, span);
+                self.put_instead(id, new)
+            }
             BinOp::And | BinOp::Or => {
                 if !in_cond && (rl != Type::Bool || rr != Type::Bool) {
                     self.diags.push(
@@ -519,6 +538,7 @@ impl<'a> Checker<'a> {
                 }
             }
             BinOp::FloorDiv | BinOp::Mod | BinOp::Pow => match (&rl, &rr) {
+                (Type::Int, Type::Int) if op == BinOp::Pow && is_negative_int(right) => Type::Float,
                 (Type::Int, Type::Int) => Type::Int,
                 (Type::Float, Type::Float)
                 | (Type::Int, Type::Float)
@@ -624,6 +644,14 @@ fn put_object(read: &mut Expr, object: &Expr) {
 
 pub(super) fn has_call(e: &Expr) -> bool {
     let mut found = false;
-    e.walk(&mut |x| found |= matches!(x.kind, ExprKind::Call { .. } | ExprKind::Await(_)));
+    // `a:b` in an index runs nothing.
+    let is_part = |f: &Expr| matches!(&f.kind, ExprKind::Name(n) if n == crate::parser::PART || n == crate::parser::DOTS);
+    e.walk(&mut |x| {
+        found |= match &x.kind {
+            ExprKind::Call { callee, .. } => !is_part(callee),
+            ExprKind::Await(_) => true,
+            _ => false,
+        }
+    });
     found
 }

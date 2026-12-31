@@ -7,7 +7,7 @@ use crate::codegen::giving::{Guard, Guarded, How, Waiting};
 use crate::codegen::{Codegen, FnCtx, Frame};
 use crate::parser::YIELD;
 use crate::scope::is_global;
-use crate::types::{escape_rust_ident, escape_rust_type_name, Type};
+use crate::types::{big_ints, escape_rust_ident, escape_rust_type_name, Type};
 
 impl<'a> Codegen<'a> {
     /// How to run `body` so that its exceptions are caught: the code before and after it.
@@ -283,6 +283,18 @@ impl<'a> Codegen<'a> {
     }
 
     pub fn emit_stmt(&mut self, stmt: &Stmt, ctx: &FnCtx) {
+        // The debugger doesn't stop at the imports of modules.
+        if stmt.span.file == 0 || !crate::constants::is_python_import(stmt) {
+            self.emit_debug_line(stmt);
+        }
+        self.emit_stmt_code(stmt, ctx);
+        self.emit_debug_set(stmt);
+        if !matches!(stmt.kind, StmtKind::Assign { .. } | StmtKind::AugAssign { .. } | StmtKind::Expr(_)) {
+            self.debug_starts_with([]);
+        }
+    }
+
+    fn emit_stmt_code(&mut self, stmt: &Stmt, ctx: &FnCtx) {
         let skip_loc = self.in_constant
             || matches!(&stmt.kind, StmtKind::Pass)
             || matches!(&stmt.kind, StmtKind::Expr(e) if matches!(e.kind, ExprKind::Str(_)));
@@ -530,6 +542,10 @@ impl<'a> Codegen<'a> {
                     }
                 }
                 self.frames.push(Frame::Loop);
+                match target {
+                    ForTarget::Name(n, _, _) => self.debug_starts_with([n.clone()]),
+                    ForTarget::Tuple(items) => self.debug_starts_with(items.iter().map(|(n, _, _)| n.clone())),
+                }
                 self.emit_block(body, ctx);
                 self.frames.pop();
                 self.indent -= 1;
@@ -558,6 +574,9 @@ impl<'a> Codegen<'a> {
         let (open, close) = self.protect(body, ctx);
         self.line(&format!("let {}: Result<RatFlow<{}>, RatPayload> = {}", r_var, ret_r, open));
         self.indent += 1;
+        if self.debugs {
+            self.line("let _in_try = RatInTry::new();");
+        }
         self.frames.push(Frame::TryClosure);
         self.emit_block(body, ctx);
         self.frames.pop();
@@ -628,6 +647,7 @@ impl<'a> Codegen<'a> {
                 self.indent += 1;
                 self.frames.push(Frame::TryClosure);
                 self.exc_var_stack.push(caught);
+                self.debug_starts_with(h.name.as_ref().map(|(n, ..)| n.clone()));
                 self.emit_block(&h.body, ctx);
                 self.exc_var_stack.pop();
                 self.frames.pop();
@@ -884,7 +904,9 @@ impl<'a> Codegen<'a> {
 
     /// `place = name(place, rhs)`, where `name` can raise.
     fn emit_aug_checked(&mut self, target: &Expr, name: &str, place: &str, rhs: &str) {
-        let v = self.emit_checked(target.id, name, &format!("{}, {}", place, rhs));
+        let is_int = matches!(name, "rat_floordiv" | "rat_mod" | "rat_ipow" | "rat_shl" | "rat_shr");
+        let read = if is_int && big_ints() { "&" } else { "" };
+        let v = self.emit_checked(target.id, name, &format!("{}{}, {}", read, place, rhs));
         let new = self.fresh_tmp();
         self.line(&format!("let {} = {};", new, v));
         self.line(&format!("{} = {};", place, new));
@@ -957,7 +979,7 @@ impl<'a> Codegen<'a> {
             }
             AugOp::Add => self.line(&format!("{} += {};", place, rhs_tmp)),
             AugOp::Sub if in_place => {
-                self.line(&format!("({}).retain(|x| !{}.contains(x));", place, rhs_tmp))
+                self.line(&format!("rat_set_remove_all(&mut ({}), &{});", place, rhs_tmp))
             }
             AugOp::Sub => self.line(&format!("{} -= {};", place, rhs_tmp)),
             AugOp::Mul => self.line(&format!("{} *= {};", place, rhs_tmp)),
@@ -1156,6 +1178,7 @@ impl<'a> Codegen<'a> {
         self.line(&format!("let {}: Result<RatFlow<{}>, RatPayload> = {}", res_tmp, ret_r, open));
         self.indent += 1;
         self.frames.push(Frame::TryClosure);
+        self.debug_starts_with(var.map(|(n, ..)| n.clone()));
         self.emit_block(body, ctx);
         self.frames.pop();
         self.line("RatFlow::Normal");
@@ -1201,6 +1224,11 @@ impl<'a> Codegen<'a> {
             if let (Some(_), Some(place)) = (same, &place) {
                 self.line(&format!("{} = {}.clone();", place, object));
             }
+        } else if ct == Type::Any {
+            let (exc, result) = (self.fresh_tmp(), self.fresh_tmp());
+            self.line(&format!("let ({}, {}) = rat_with_exc({});", res_tmp, exc, res_tmp));
+            self.line(&format!("let {} = {}.__exit__(&{});", result, ctx_tmp, exc));
+            stops = Some(result);
         }
 
         self.line(&format!("match {} {{", res_tmp));
@@ -1288,11 +1316,13 @@ impl<'a> Codegen<'a> {
                 self.line(&format!("if {} {{", gv));
                 self.indent += 1;
                 self.line(&format!("{} = true;", matched_flag));
+                self.debug_starts_with_pattern(&arm.pattern);
                 self.emit_block(&arm.body, ctx);
                 self.indent -= 1;
                 self.line("}");
             } else {
                 self.line(&format!("{} = true;", matched_flag));
+                self.debug_starts_with_pattern(&arm.pattern);
                 self.emit_block(&arm.body, ctx);
             }
             self.indent -= 1;

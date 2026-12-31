@@ -1,0 +1,21 @@
+from typing import Any
+xs: list[Any] = [1, "a"]
+for k in range(5):
+    try:
+        if k == 0:
+            print(sorted(xs))
+        elif k == 1:
+            print(min(xs))
+        elif k == 2:
+            xs.sort()
+        elif k == 3:
+            print(max(xs))
+        else:
+            print(xs[0] < xs[1])
+    except TypeError as e:
+        print("bad", k)
+gs = [(g, 1) for g in xs]
+print(gs)
+d = {str(g): g for g in xs}
+print(d)
+print(any(g == "a" for g in xs), next(g for g in xs if g == 1))

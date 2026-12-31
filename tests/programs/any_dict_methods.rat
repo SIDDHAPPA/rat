@@ -1,0 +1,12 @@
+from typing import Any, Optional
+d: dict[str, Any] = {"a": 1}
+v = d.pop("a", None)
+print(v, d.pop("q", None), d.setdefault("k", []), d)
+d["k"].append(1)
+d.setdefault("k", []).append(2)
+print(d)
+x = d.get("k")
+print(x[0], x is None)
+def f(a: Optional[Any] = None, b: Any | None = None) -> bool:
+    return a is None and b is None
+print(f(), f(1))

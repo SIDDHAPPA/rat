@@ -22,6 +22,9 @@ use crate::types::Type;
 use std::collections::{HashMap, HashSet};
 
 pub const TOPLEVEL_ID: NodeId = NodeId(u32::MAX);
+/// The field of a tuple of any length with the list of its items.
+pub const TUPLE_ITEMS: &str = "tuple_items";
+
 /// Where `Typed::locals` has the top-level variables that functions use too.
 pub const GLOBALS_ID: NodeId = NodeId(u32::MAX - 1);
 
@@ -38,7 +41,7 @@ pub fn builtin_exception_base(name: &str) -> Option<&'static str> {
         "RecursionError" | "NotImplementedError" => "RuntimeError",
         "ZeroDivisionError" | "OverflowError" | "FloatingPointError" => "ArithmeticError",
         "IndexError" | "KeyError" => "LookupError",
-        "UnicodeError" => "ValueError",
+        "UnicodeError" | "LinAlgError" => "ValueError",
         "UnicodeDecodeError" | "UnicodeEncodeError" => "UnicodeError",
         "ModuleNotFoundError" => "ImportError",
         "UnboundLocalError" => "NameError",
@@ -76,6 +79,7 @@ pub const BUILTIN_EXCEPTIONS: &[&str] = &[
     "StopIteration",
     "AttributeError",
     "BlockingIOError",
+    "LinAlgError",
     "BrokenPipeError",
     "BufferError",
     "ConnectionError",
@@ -295,6 +299,15 @@ pub struct Typed {
     pub dyn_classes: HashSet<String>,
     /// Classes whose values are pointers to shared objects (see `shared`).
     pub shared: HashSet<String>,
+    /// Does the program have an `Any`?
+    pub has_any_type: bool,
+    /// Does the program import a Python package?
+    pub has_python: bool,
+    /// Does it import Rat's own `numpy`? Then `has_python` is true, too.
+    pub own_numpy: bool,
+    /// The uses of Python objects where Python and Rat could each have an own copy of one list, with
+    /// what has to be checked when the program runs.
+    pub python_watch: HashMap<NodeId, copies::Watch>,
     /// What functions may change in shared objects.
     pub effects: shared::Effects,
     /// Comparisons `a is b` of objects.
@@ -414,6 +427,12 @@ pub fn holds_by_value(parts: &HashMap<String, Vec<String>>, outer: &str, inner: 
 }
 
 impl Typed {
+    /// Can Python keep a list of the program, or give one that it keeps itself? Rat's own `numpy`
+    /// always copies.
+    pub fn watches_python(&self) -> bool {
+        self.has_python && !self.own_numpy
+    }
+
     /// Is the variable or field `id` used here as something more specific than its own type?
     pub fn is_specific(&self, id: &NodeId) -> bool {
         self.narrowed_class.contains_key(id) || self.narrowed_union.contains_key(id)
@@ -462,6 +481,9 @@ impl Typed {
             })
             .or_else(|| find(&|m| *m == Type::Exception && self.is_raisable(got)))
             .or_else(|| find(&|m| *m == Type::Float && *got == Type::Int))
+            .or_else(|| {
+                find(&|m| matches!((m, got), (Type::Items(t), Type::Tuple(ts)) if ts.iter().all(|got| self.converts(got, t))))
+            })
             .or_else(|| {
                 let kind = got.builtin_name().filter(|_| got.has_unresolved_var())?;
                 find(&|m| m.builtin_name() == Some(kind))
@@ -609,7 +631,7 @@ impl Typed {
     pub fn is_exception_below(&self, name: &str, target: &str) -> bool {
         let mut at = name;
         loop {
-            if at == target {
+            if crate::bases::original(at) == target {
                 return true;
             }
             at = match self.exception_base(at).or_else(|| builtin_exception_base(at)) {
@@ -619,10 +641,26 @@ impl Typed {
         }
     }
 
+    /// The classes above `class`, in the order in which Python looks for a method.
+    pub fn classes_above(&self, class: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let mut at = self.class_bases.get(class).and_then(|b| b.as_ref());
+        while let Some(base) = at.filter(|_| out.len() <= self.class_bases.len()) {
+            out.push(crate::bases::original(base).to_string());
+            at = self.class_bases.get(base).and_then(|b| b.as_ref());
+        }
+        out
+    }
+
+    /// `class` and the classes above it.
+    pub fn line_of(&self, class: &str) -> Vec<String> {
+        std::iter::once(class.to_string()).chain(self.classes_above(class)).collect()
+    }
+
     pub fn is_subtype(&self, sub: &str, sup: &str) -> bool {
         let mut cur = Some(sub.to_string());
         while let Some(c) = cur {
-            if c == sup {
+            if c == sup || crate::bases::original(&c) == sup {
                 return true;
             }
             cur = self.class_bases.get(&c).and_then(|b| b.clone());
@@ -704,7 +742,12 @@ fn check_program(program: &mut Program, plan: &mut aliases::Plan) -> Result<Type
     modes::analyze_modes(program, &mut typed);
     typed.effects = shared::find_effects(program, &typed);
     calls::check_lost_changes(program, &typed, &mut lost_changes);
-    copies::check_copies(program, &typed, &mut lost_changes);
+    typed.python_watch = copies::check_copies(program, &typed, &mut lost_changes);
+    let mut objects = Vec::new();
+    shared::check_objects_in_any(program, &typed, &mut objects);
+    if !objects.is_empty() {
+        return Err(objects);
+    }
     if !lost_changes.is_empty() {
         *plan = aliases::plan(program, &typed);
     }

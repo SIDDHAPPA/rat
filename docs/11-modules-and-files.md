@@ -40,7 +40,7 @@ For files in folders, use dots: `import shapes.round` or `from shapes import rou
 
 An imported file can only contain functions, classes, imports and constants. A block after `if __name__ == "__main__":` is left out when the file is imported, so a file can be both a module and a program.
 
-The [standard library](14-standard-library.md) is imported in the same way: `import math`, `from random import randint`.
+The [standard library](14-standard-library.md) is imported in the same way: `import math`, `from random import randint`. So are [packages](guides/packages.md) of other people and [packages of Python](guides/python-packages.md).
 
 ## Reading and writing files
 

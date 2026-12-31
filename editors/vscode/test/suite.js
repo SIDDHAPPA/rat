@@ -102,6 +102,57 @@ const tests = {
     const { execution, exitCode } = await ended;
     assert.deepStrictEqual([execution.task.name, exitCode], ["main.rat", 0]);
   },
+  async "the setting for whole numbers of any size"() {
+    const doc = await vscode.workspace.openTextDocument(file("large.rat"));
+    const settings = vscode.workspace.getConfiguration("rat");
+    const exitCode = async () => {
+      const ended = new Promise((r) => {
+        const listener = vscode.tasks.onDidEndTaskProcess((e) => (listener.dispose(), r(e.exitCode)));
+      });
+      await run("rat.run", doc.uri);
+      return ended;
+    };
+    await until("an error", () => errors(doc.uri).length);
+    assert(errors(doc.uri)[0].startsWith("1: "), errors(doc.uri)[0]);
+    assert.strictEqual(await exitCode(), 1);
+    await settings.update("bigInts", true, vscode.ConfigurationTarget.Global);
+    await until("no errors", () => !errors(doc.uri).length);
+    await until("hints", async () => (await run("vscode.executeInlayHintProvider", doc.uri, new vscode.Range(0, 0, 9, 0)))?.length);
+    assert.deepStrictEqual(errors(doc.uri), []);
+    assert.strictEqual(await exitCode(), 0);
+    await settings.update("bigInts", undefined, vscode.ConfigurationTarget.Global);
+    await until("the error again", () => errors(doc.uri).length);
+  },
+  async "the debugger"() {
+    const uri = file("debug.rat");
+    await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri));
+    const { debug } = vscode;
+    const stops = [];
+    const track = debug.registerDebugAdapterTrackerFactory("rat", {
+      createDebugAdapterTracker: () => ({ onDidSendMessage: (m) => m.event === "stopped" && stops.push(m.body.reason) }),
+    });
+    let ended = false;
+    const end = debug.onDidTerminateDebugSession(() => (ended = true));
+    debug.addBreakpoints([new vscode.SourceBreakpoint(new vscode.Location(uri, new vscode.Position(3, 0)))]);
+    assert(await run("rat.debug", uri));
+    await until("the breakpoint", () => stops.length);
+    const session = debug.activeDebugSession;
+    const where = async () => (await session.customRequest("stackTrace", { threadId: 1 })).stackFrames;
+    const calls = await where();
+    assert.deepStrictEqual(calls.map((c) => [c.name, c.line]), [["total", 4], ["main", 9], ["<module>", 12]]);
+    const values = await session.customRequest("variables", { variablesReference: calls[0].id });
+    assert.deepStrictEqual(values.variables.map((v) => `${v.name}=${v.value}`), ["xs=[3, 4]", "t=0", "x=3"]);
+    await session.customRequest("stepOut", { threadId: 1 });
+    await until("the second time", () => stops.length === 2);
+    debug.removeBreakpoints(debug.breakpoints);
+    await session.customRequest("next", { threadId: 1 });
+    await until("the next line", () => stops.length === 3);
+    assert.strictEqual((await where())[0].line, 3 + 2);
+    await session.customRequest("continue", { threadId: 1 });
+    await until("the end", () => ended);
+    track.dispose();
+    end.dispose();
+  },
   async "restarting the language server"() {
     const doc = await vscode.workspace.openTextDocument(file("main.rat"));
     await run("rat.restart");

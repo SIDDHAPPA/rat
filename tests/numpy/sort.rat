@@ -1,0 +1,188 @@
+import numpy as np
+a = np.array([3.0, 1.0, 2.0])
+b = np.array([1, 2, 3])
+m = np.arange(12).reshape(3, 4)
+f = np.array([[1.5, 2.5], [3.5, -4.5]])
+t = np.array([True, False, True])
+q = np.array([[4.0, 1.0], [2.0, 3.0]])
+c = np.arange(24).reshape(2, 3, 4)
+def t0():
+    try:
+        print(0, repr(np.sort(a)) + " | " + repr(np.sort(m[:, ::-1])) + " | " + repr(np.sort(m, axis=0)) + " | " + repr(np.sort([3, 1])))
+    except Exception as e:
+        print(0, 'ERR', type(e).__name__, e)
+t0()
+def t1():
+    try:
+        print(1, repr(np.sort(np.array(["b", "a"]))))
+    except Exception as e:
+        print(1, 'ERR', type(e).__name__, e)
+t1()
+def t2():
+    try:
+        print(2, repr(np.sort(np.array([np.nan, 1, 0]))))
+    except Exception as e:
+        print(2, 'ERR', type(e).__name__, e)
+t2()
+def t3():
+    try:
+        print(3, repr(a.argsort()) + " | " + repr(np.argsort(-a)) + " | " + repr(np.argsort(m[::-1], axis=0)) + " | " + repr(np.argsort([3, 1, 1, 2], kind="stable")))
+    except Exception as e:
+        print(3, 'ERR', type(e).__name__, e)
+t3()
+def t4():
+    try:
+        x = np.array([3, 1, 2])
+        x.sort()
+        print(4, repr(x))
+    except Exception as e:
+        print(4, 'ERR', type(e).__name__, e)
+t4()
+def t5():
+    try:
+        x = np.array([[3, 1], [0, 2]])
+        x.sort(axis=0)
+        print(5, repr(x))
+    except Exception as e:
+        print(5, 'ERR', type(e).__name__, e)
+t5()
+def t6():
+    try:
+        print(6, repr(np.unique([3, 1, 3, 2])))
+    except Exception as e:
+        print(6, 'ERR', type(e).__name__, e)
+t6()
+def t7():
+    try:
+        print(7, repr(np.unique([3, 1, 3, 2], return_counts=True)))
+    except Exception as e:
+        print(7, 'ERR', type(e).__name__, e)
+t7()
+def t8():
+    try:
+        print(8, repr(np.unique([3, 1, 3], return_index=True, return_inverse=True)))
+    except Exception as e:
+        print(8, 'ERR', type(e).__name__, e)
+t8()
+def t9():
+    try:
+        print(9, repr(np.unique(np.array(["b", "a", "b"]))))
+    except Exception as e:
+        print(9, 'ERR', type(e).__name__, e)
+t9()
+def t10():
+    try:
+        print(10, repr(np.unique(np.array([[1, 1], [2, 2], [1, 1]]), axis=0)))
+    except Exception as e:
+        print(10, 'ERR', type(e).__name__, e)
+t10()
+def t11():
+    try:
+        print(11, repr(np.searchsorted([1, 3, 5], 3)) + " | " + repr(np.searchsorted([1, 3, 5], [0, 4], side="right")))
+    except Exception as e:
+        print(11, 'ERR', type(e).__name__, e)
+t11()
+def t12():
+    try:
+        print(12, repr(np.lexsort(([1, 2, 1], [3, 3, 1]))))
+    except Exception as e:
+        print(12, 'ERR', type(e).__name__, e)
+t12()
+def t13():
+    try:
+        print(13, repr(np.partition(np.array([3, 1, 2]), 1)[1]))
+    except Exception as e:
+        print(13, 'ERR', type(e).__name__, e)
+t13()
+def t14():
+    try:
+        print(14, repr(np.argpartition(np.array([3, 1, 2]), 1)[1]))
+    except Exception as e:
+        print(14, 'ERR', type(e).__name__, e)
+t14()
+def t15():
+    try:
+        print(15, repr(np.nonzero(m > 9)) + " | " + repr(np.argwhere(m > 9)) + " | " + repr(np.flatnonzero(b > 1)) + " | " + repr(a.nonzero()))
+    except Exception as e:
+        print(15, 'ERR', type(e).__name__, e)
+t15()
+def t16():
+    try:
+        print(16, repr(np.isin(b, [1, 3])) + " | " + repr(np.isin(m, [1, 3], invert=True)))
+    except Exception as e:
+        print(16, 'ERR', type(e).__name__, e)
+t16()
+def t17():
+    try:
+        print(17, repr(np.intersect1d([1, 2, 3], [2, 3, 4])) + " | " + repr(np.union1d([1, 2], [2, 3])) + " | " + repr(np.setdiff1d([1, 2, 3], [2])) + " | " + repr(np.setxor1d([1, 2], [2, 3])))
+    except Exception as e:
+        print(17, 'ERR', type(e).__name__, e)
+t17()
+def t18():
+    try:
+        print(18, repr(np.take(a, [0, 2])) + " | " + repr(np.take(m, [0, 1], axis=1)) + " | " + repr(a.take([1])))
+    except Exception as e:
+        print(18, 'ERR', type(e).__name__, e)
+t18()
+def t19():
+    try:
+        print(19, repr(np.take_along_axis(m, np.array([[0], [1], [2]]), axis=1)))
+    except Exception as e:
+        print(19, 'ERR', type(e).__name__, e)
+t19()
+def t20():
+    try:
+        print(20, repr(np.put is None))
+    except Exception as e:
+        print(20, 'ERR', type(e).__name__, e)
+t20()
+def t21():
+    try:
+        print(21, repr(np.choose([0, 1], [[1, 2], [3, 4]])))
+    except Exception as e:
+        print(21, 'ERR', type(e).__name__, e)
+t21()
+def t22():
+    try:
+        print(22, repr(np.compress([True, False, True], b)))
+    except Exception as e:
+        print(22, 'ERR', type(e).__name__, e)
+t22()
+def t23():
+    try:
+        print(23, repr(np.extract(b > 1, b)))
+    except Exception as e:
+        print(23, 'ERR', type(e).__name__, e)
+t23()
+def t24():
+    try:
+        print(24, repr(np.unravel_index(5, (3, 4))) + " | " + repr(np.ravel_multi_index((1, 1), (3, 4))))
+    except Exception as e:
+        print(24, 'ERR', type(e).__name__, e)
+t24()
+def t25():
+    try:
+        print(25, repr(np.triu_indices(3)) + " | " + repr(np.tril_indices(2, k=-1)) + " | " + repr(np.diag_indices(2)))
+    except Exception as e:
+        print(25, 'ERR', type(e).__name__, e)
+t25()
+def t26():
+    try:
+        print(26, repr(np.fill_diagonal is None))
+    except Exception as e:
+        print(26, 'ERR', type(e).__name__, e)
+t26()
+def t27():
+    try:
+        x = np.zeros((2, 2))
+        np.fill_diagonal(x, 5)
+        print(27, repr(x))
+    except Exception as e:
+        print(27, 'ERR', type(e).__name__, e)
+t27()
+def t28():
+    try:
+        print(28, repr(np.may_share_memory(a, a)) + " | " + repr(np.shares_memory(a, a[1:])) + " | " + repr(np.shares_memory(a, b)))
+    except Exception as e:
+        print(28, 'ERR', type(e).__name__, e)
+t28()

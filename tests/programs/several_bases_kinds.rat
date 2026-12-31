@@ -1,0 +1,39 @@
+from typing import Protocol
+class Speaks(Protocol):
+    def speak(self) -> str: ...
+class Base:
+    def __init__(self, n: int):
+        self.n = n
+class Dog(Base, Speaks):
+    def speak(self) -> str:
+        return f"woof {self.n}"
+class Left:
+    def go(self) -> str:
+        return "left"
+class Right:
+    def go(self) -> str:
+        return "right"
+    def __eq__(self, o: object) -> bool:
+        return True
+    def __str__(self) -> str:
+        return "R"
+class LR(Left, Right):
+    pass
+class RL(Right, Left):
+    def go(self) -> str:
+        return super().go() + Left.go(self)
+def say(s: Speaks) -> str:
+    return s.speak()
+print(say(Dog(3)))
+print(LR().go(), RL().go(), str(LR()), LR() == LR())
+class Sync:
+    def f(self, k: int = 2) -> int:
+        return k
+class Gen:
+    def items(self):
+        yield 1
+        yield 2
+class SG(Sync, Gen):
+    pass
+s = SG()
+print(s.f(), s.f(k=5), list(s.items()))

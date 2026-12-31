@@ -3,6 +3,7 @@ use crate::parser::{SET_SLICE, SHOW_REPR, SHOW_STR, YIELD};
 pub const BUILTIN_NAMES: &[&str] = &[
     "print",
     "len",
+    "tuple",
     "range",
     "str",
     "bytes",
@@ -28,6 +29,7 @@ pub const BUILTIN_NAMES: &[&str] = &[
     "enumerate",
     "zip",
     "input",
+    crate::codegen::debug::BREAKPOINT,
     "list",
     "set",
     "dict",

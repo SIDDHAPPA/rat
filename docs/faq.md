@@ -4,11 +4,15 @@
 
 ### Is Rat the same as Python?
 
-No. It has Python's syntax, and many simple programs print the same in both. But Rat checks types before running, needs types for parameters, and has no Python packages. See [Differences from Python](15-differences-from-python.md).
+No. It has Python's syntax, and many simple programs print the same in both. But Rat checks types before running, needs types for parameters, and uses [Python packages](guides/python-packages.md) only through a Python next to it. See [Differences from Python](15-differences-from-python.md).
 
 ### Can I use numpy, requests or Django?
 
-Python packages don't work in Rat. For `requests`, Rat has [a module of its own](library/requests.md) that works the same way. You can also use [Rust crates](13-tools-and-rust.md#using-rust-crates) with simple functions.
+NumPy, yes: Rat has [its own `numpy`](library/numpy.md). `import numpy as np` is enough, and no Python is needed.
+
+Many other packages work as well: `rat add --python pandas`, then `import pandas as pd`. For those, Python has to be installed, because the package still runs in Python. See [Use Python packages](guides/python-packages.md).
+
+Packages that call your functions, such as Django, don't work. For `requests`, Rat has [a module of its own](library/requests.md) that needs no Python. You can also use [Rust crates](13-tools-and-rust.md#using-rust-crates) with simple functions.
 
 ### Do I need to know Rust?
 
@@ -57,6 +61,8 @@ It doesn't, unless your program changes one and then reads the other. In Python 
 ### What happens with very large numbers?
 
 An `int` has 64 bits. If a result doesn't fit, the program raises `OverflowError`; it never goes on with a wrong number.
+
+If your program needs larger numbers, run it with `rat run --big-ints app.rat`. An `int` then has any size, as in Python. See [whole numbers of any size](library/numbers.md#whole-numbers-of-any-size).
 
 ### Do I have to free memory?
 

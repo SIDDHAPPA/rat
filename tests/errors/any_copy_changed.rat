@@ -1,0 +1,6 @@
+from typing import Any
+xs = [1, 2]
+def f(x: Any):
+    x.append(3)
+f(xs)
+print(xs)

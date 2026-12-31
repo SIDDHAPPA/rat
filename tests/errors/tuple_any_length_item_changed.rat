@@ -1,0 +1,9 @@
+t: tuple[list[int], ...] = ([1], [2])
+t[0].append(5)
+print(t)
+u = t
+u[1].append(9)
+print(t, u)
+for r in t:
+    r.append(0)
+print(t)

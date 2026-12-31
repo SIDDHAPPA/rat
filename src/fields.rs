@@ -303,6 +303,7 @@ pub fn to_ann(ty: &Type, span: Span) -> Option<TypeAnn> {
         Type::Bool => named("bool"),
         Type::Str => named("str"),
         Type::Bytes => named("bytes"),
+        Type::Any => named("Any"),
         Type::None => TypeAnnKind::None,
         Type::File => named("File"),
         Type::BinaryFile => named("BinaryIO"),
@@ -312,6 +313,10 @@ pub fn to_ann(ty: &Type, span: Span) -> Option<TypeAnn> {
         Type::Mutex(t) => one("Mutex", t)?,
         Type::Dict(k, v) => TypeAnnKind::Generic("dict".to_string(), vec![to_ann(k, span)?, to_ann(v, span)?]),
         Type::Tuple(ts) => generic("tuple", ts)?,
+        Type::Items(t) => {
+            let dots = TypeAnn { kind: named(crate::parser::ANY_LENGTH), span };
+            TypeAnnKind::Generic("tuple".to_string(), vec![to_ann(t, span)?, dots])
+        }
         Type::Class(n) | Type::Protocol(n) | Type::Param(n) => named(n),
         Type::Enum(n, ts) if ts.is_empty() => named(n),
         Type::GenericClass(n, ts) | Type::Enum(n, ts) => generic(n, ts)?,

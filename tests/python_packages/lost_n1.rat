@@ -1,0 +1,7 @@
+from typing import Any
+from store import Store
+s = Store()
+a: Any = [1]
+s.items = a
+a.append(2)
+print(s.total())

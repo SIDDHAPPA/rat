@@ -139,6 +139,12 @@ impl<T: RatJson> RatJson for Vec<T> {
     }
 }
 
+impl<T: RatJson> RatJson for RatTuple<T> {
+    fn write_json(&self, w: &mut RatJsonWriter) {
+        self.tuple_items.write_json(w);
+    }
+}
+
 impl<K: RatJson + PartialOrd + std::hash::Hash + Eq, V: RatJson> RatJson for RatDict<K, V> {
     fn write_json(&self, w: &mut RatJsonWriter) {
         let mut entries: Vec<(&K, &V)> = self.iter().collect();

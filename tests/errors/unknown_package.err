@@ -1,2 +1,2 @@
-module `numpy` not found (looked for `tests/errors/numpy.rat`)
+module `pandas` not found (looked for `tests/errors/pandas.rat`)
 1:1

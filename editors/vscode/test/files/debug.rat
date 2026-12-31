@@ -1,0 +1,12 @@
+def total(xs: list[int]) -> int:
+    t = 0
+    for x in xs:
+        t += x
+    return t
+
+
+def main():
+    print(total([3, 4]))
+
+
+main()

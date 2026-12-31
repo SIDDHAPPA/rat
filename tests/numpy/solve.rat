@@ -1,0 +1,32 @@
+import numpy as np
+from numpy.linalg import solve, inv, det, eigh, LinAlgError
+A = np.array([[4.0, -2, 1], [-2, 4, -2], [1, -2, 4]])
+b = np.array([11.0, -16, 17])
+x = solve(A, b)
+print(x, np.allclose(A @ x, b), round(det(A), 6))
+print(inv(A).round(4))
+w, v = eigh(A)
+print(w.round(6), np.abs(v).round(4))
+q, r = np.linalg.qr(A)
+print(np.allclose(q @ r, A), np.linalg.cholesky(A).round(4))
+print(np.linalg.svd(A)[1].round(5), np.linalg.matrix_rank(A), np.linalg.cond(A).round(4), np.trace(A))
+def power(m: np.ndarray, steps: int = 100) -> tuple[float, np.ndarray]:
+    v = np.ones(m.shape[0])
+    for _ in range(steps):
+        v = m @ v
+        v /= np.linalg.norm(v)
+    return float(v @ m @ v), v
+top, vec = power(A)
+print(f"{top:.6f}", vec.round(4))
+try:
+    solve(np.ones((2, 2)), np.ones(2))
+except LinAlgError as e:
+    print("no solution:", e)
+print(np.linalg.matrix_power(np.array([[1, 1], [1, 0]]), 30), np.outer([1, 2], [3, 4]), np.kron(np.eye(2), [1, 2]))
+print(np.einsum("ij,jk->ik", A, A)[0], np.einsum("ii", A), np.tensordot(A, A, axes=2), np.cross([1, 0, 0], [0, 1, 0]))
+primes = np.ones(50, dtype=bool)
+primes[:2] = False
+for i in range(2, int(50 ** 0.5) + 1):
+    if primes[i]:
+        primes[i * i::i] = False
+print(np.flatnonzero(primes))

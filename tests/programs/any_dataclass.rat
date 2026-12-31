@@ -1,0 +1,13 @@
+from typing import Any
+from dataclasses import dataclass
+@dataclass
+class Ev:
+    name: str
+    data: Any
+e = Ev("a", {"k": [1]})
+e.data["k"].append(2)
+print(e, e == Ev("a", {"k": [1, 2]}))
+f = Ev("b", None)
+if f.data is None:
+    f.data = 5
+print(f)

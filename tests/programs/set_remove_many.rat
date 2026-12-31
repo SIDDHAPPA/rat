@@ -1,0 +1,27 @@
+class Box:
+    def __init__(self) -> None:
+        self.s = set(range(100))
+
+
+def drop(s: set[int], gone: set[int]) -> None:
+    s -= gone
+    s.difference_update({1, 2})
+
+
+a = set(range(50))
+drop(a, {5, 60})
+print(len(a), sorted(a)[:5])
+a -= set(range(10, 50))
+print(sorted(a))
+b = Box()
+b.s -= {3}
+b.s.difference_update(set(range(4, 100)))
+print(sorted(b.s))
+sets = [set("abc"), set("xyz")]
+sets[0] -= {"a"}
+sets[1].difference_update({"x", "q"})
+print([sorted(s) for s in sets])
+d = {"k": {1, 2, 3}}
+d["k"] -= {2}
+d["k"].difference_update([3])
+print(d)

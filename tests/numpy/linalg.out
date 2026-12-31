@@ -1,0 +1,51 @@
+0 ERR ValueError shapes (3,4) and (3,) not aligned: 4 (dim 1) != 3 (dim 0)
+1 ERR ValueError shapes (3,4) and (3,4) not aligned: 4 (dim 1) != 3 (dim 0)
+2 ERR ValueError matmul: Input operand 1 has a mismatch in its core dimension 0, with gufunc signature (n?,k),(k,m?)->(n?,m?) (size 3 is different from 4)
+3 array([[18.,  7.],
+       [14., 11.]]) | np.int64(14) | array([[1, 2, 3],
+       [2, 4, 6],
+       [3, 6, 9]]) | np.float64(30.0)
+4 array([[17., 11.],
+       [11., 13.]]) | array(30.) | array([[18.,  7.],
+       [14., 11.]]) | array([1, 1, 2, 2])
+5 array([[ 0.3, -0.1],
+       [-0.2,  0.4]])
+6 np.float64(10.0)
+7 array([0.1, 0.6])
+8 array([[ 0.3, -0.1],
+       [-0.2,  0.4]])
+9 ERR LinAlgError Singular matrix
+10 ERR LinAlgError Last 2 dimensions of the array must be square
+11 ERR ValueError solve1: Input operand 1 has a mismatch in its core dimension 0, with gufunc signature (m,m),(m)->(m) (size 3 is different from 2)
+12 array([[86., 39.],
+       [78., 47.]]) | array([[1., 0.],
+       [0., 1.]])
+13 array([1., 3.])
+14 array([[0.70710678, 0.70710678],
+       [0.70710678, 0.70710678]])
+15 array([1., 3.])
+16 array([5.11667274, 1.95439508])
+17 array([[4., 1.],
+       [2., 3.]])
+18 array([[4.47213595, 2.23606798],
+       [0.        , 2.23606798]])
+19 array([[2.        , 0.        ],
+       [1.        , 1.41421356]])
+20 ERR LinAlgError Matrix is not positive definite
+21 np.int64(2) | np.int64(2)
+22 array([[-0.3375    , -0.1       ,  0.1375    ],
+       [-0.13333333, -0.03333333,  0.06666667],
+       [ 0.07083333,  0.03333333, -0.00416667],
+       [ 0.275     ,  0.1       , -0.075     ]])
+23 array([0.66666667, 0.5       ])
+24 np.float64(5.116672736) | np.float64(5.477225575051661) | np.float64(6.0) | np.float64(2.61803399)
+25 SlogdetResult(sign=np.float64(1.0), logabsdet=np.float64(2.302585092994046))
+26 array([[86., 39.],
+       [78., 47.]])
+27 array([6., 8.])
+28 np.float64(7.0)
+29 array([[18.,  7.],
+       [14., 11.]])
+30 (2, 3, 2)
+31 array([ 5., 11.], dtype=float32)
+32 np.float64(-754.03235785)

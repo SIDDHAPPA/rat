@@ -1,0 +1,4 @@
+import numpy as np
+from numpy import ndarray as Matrix
+def scale(a: np.ndarray, by: int) -> np.ndarray:
+    return np.asarray(a) * by

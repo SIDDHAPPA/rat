@@ -41,6 +41,9 @@ function ratProgram() {
   return null;
 }
 
+/** The options from the settings, which go right after the command. */
+const options = () => (vscode.workspace.getConfiguration("rat").get("bigInts") === true ? ["--big-ints"] : []);
+
 async function tellMissing() {
   if (toldMissing) return;
   toldMissing = true;
@@ -57,7 +60,7 @@ async function tellMissing() {
 function start() {
   const program = ratProgram();
   if (!program) return void tellMissing();
-  const started = new Client(program, onNotification, (error) => onExit(error));
+  const started = new Client(program, ["lsp", ...options()], onNotification, (error) => onExit(error));
   client = started;
   started.ready.then(
     () => {
@@ -240,11 +243,51 @@ async function run(uri) {
   if (doc?.isDirty && !(await doc.save())) return;
   const folder = vscode.workspace.getWorkspaceFolder(target) || vscode.TaskScope.Workspace;
   const cwd = path.dirname(target.fsPath);
-  const execution = new vscode.ProcessExecution(program, ["run", target.fsPath], { cwd });
+  const execution = new vscode.ProcessExecution(program, ["run", ...options(), target.fsPath], { cwd });
   const task = new vscode.Task({ type: "rat" }, folder, path.basename(target.fsPath), "rat", execution);
   task.presentationOptions = { clear: true, focus: true };
   return vscode.tasks.executeTask(task);
 }
+
+// ---------- The debugger ----------
+
+const CURRENT_FILE = { type: "rat", request: "launch", name: "Rat: current file", program: "${file}" };
+
+async function debug(uri) {
+  const target = uri instanceof vscode.Uri ? uri : vscode.window.activeTextEditor?.document.uri;
+  if (!target || target.scheme !== "file") return;
+  const folder = vscode.workspace.getWorkspaceFolder(target);
+  return vscode.debug.startDebugging(folder, { ...CURRENT_FILE, name: path.basename(target.fsPath), program: target.fsPath });
+}
+
+const configurations = {
+  provideDebugConfigurations: () => [CURRENT_FILE],
+  /** Without a launch.json, the settings are empty: then it is the open file. */
+  resolveDebugConfiguration(_folder, config) {
+    if (!config.type && !config.request && !config.name) {
+      const doc = vscode.window.activeTextEditor?.document;
+      if (!doc || !isRat(doc)) return undefined;
+      Object.assign(config, CURRENT_FILE);
+    }
+    if (config.bigInts === undefined) config.bigInts = options().length > 0;
+    return config;
+  },
+  async resolveDebugConfigurationWithSubstitutedVariables(_folder, config) {
+    const doc = vscode.workspace.textDocuments.find((d) => d.uri.scheme === "file" && d.uri.fsPath === config.program);
+    if (doc?.isDirty && !(await doc.save())) return undefined;
+    return config;
+  },
+};
+
+const adapters = {
+  createDebugAdapterDescriptor() {
+    const program = ratProgram();
+    if (program) return new vscode.DebugAdapterExecutable(program, ["dap"]);
+    toldMissing = false;
+    tellMissing();
+    throw new Error("The `rat` program wasn't found.");
+  },
+};
 
 function activate(context) {
   diagnostics = vscode.languages.createDiagnosticCollection("rat");
@@ -258,7 +301,7 @@ function activate(context) {
     workspace.onDidChangeTextDocument(changed),
     workspace.onDidSaveTextDocument(saved),
     workspace.onDidCloseTextDocument(closed),
-    workspace.onDidChangeConfiguration((e) => e.affectsConfiguration("rat.path") && restart()),
+    workspace.onDidChangeConfiguration((e) => (e.affectsConfiguration("rat.path") || e.affectsConfiguration("rat.bigInts")) && restart()),
     languages.registerHoverProvider(FILES, { provideHover: hover }),
     languages.registerDefinitionProvider(FILES, { provideDefinition: definition }),
     languages.registerCompletionItemProvider(FILES, { provideCompletionItems: completion }, "."),
@@ -269,6 +312,10 @@ function activate(context) {
     }),
     languages.registerDocumentFormattingEditProvider(FILES, { provideDocumentFormattingEdits: format }),
     commands.registerCommand("rat.run", run),
+    commands.registerCommand("rat.debug", debug),
+    vscode.debug.registerDebugConfigurationProvider("rat", configurations),
+    vscode.debug.registerDebugConfigurationProvider("rat", configurations, vscode.DebugConfigurationProviderTriggerKind.Dynamic),
+    vscode.debug.registerDebugAdapterDescriptorFactory("rat", adapters),
     commands.registerCommand("rat.restart", restart)
   );
   start();

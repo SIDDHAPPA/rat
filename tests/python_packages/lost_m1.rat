@@ -1,0 +1,5 @@
+from store import Store
+s = Store()
+xs: list[int] = s.items
+s.items.append(5)
+print(xs)

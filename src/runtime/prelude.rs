@@ -158,7 +158,8 @@ fn rat_exc_parent(kind: &str) -> Option<&'static str> {
 fn rat_exc_matches(exc: &RatException, targets: &[&str]) -> bool {
     let mut cur = Some(exc.kind.as_str());
     while let Some(k) = cur {
-        if targets.contains(&k) {
+        // A class with several bases is below copies of them.
+        if targets.contains(&k) || k.split_once("__rat_copy_").is_some_and(|(class, _)| targets.contains(&class)) {
             return true;
         }
         cur = rat_exc_parent(k);
@@ -251,7 +252,7 @@ fn rat_exc_from_payload(payload: RatPayload) -> RatException {
     } else {
         "runtime error".to_string()
     };
-    if raw.contains("list index out of range")
+    if raw.contains("list index out of range") || raw.contains("tuple index out of range")
         || raw.contains("string index out of range")
         || raw.contains("pop from empty list")
         || raw.contains("pop index out of range")
@@ -291,6 +292,8 @@ fn rat_class_name(kind: &str) -> String {
 
 /// The kind of the exception behind `sys.exit()`. Only a bare `except:` catches it.
 const RAT_SYS_EXIT: &str = "sys.exit";
+/// Was `sys.exit()` called?
+static RAT_EXITS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn rat_report_uncaught(payload: RatPayload) -> ! {
     let exc = rat_exc_from_payload(payload);
@@ -316,7 +319,15 @@ fn rat_print_error(exc: &RatException) {
     if !exc.file.is_empty() && exc.line > 0 {
         eprintln!("  --> {}:{}", exc.file, exc.line);
     }
+    let is_too_large = kind == "OverflowError"
+        && (exc.msg == "integer overflow" || exc.msg.ends_with("doesn't fit in 64 bits") || exc.msg.ends_with("too large for `int`"));
+    if is_too_large && !RAT_BIG_INTS {
+        eprintln!("  = help: for whole numbers of any size, run the program with `rat run --big-ints`");
+    }
 }
+
+/// Was the program compiled with `--big-ints`?
+const RAT_BIG_INTS: bool = false;
 
 fn rat_div_or(a: f64, b: f64) -> Result<f64, RatPayload> {
     if b == 0.0 {
@@ -758,6 +769,26 @@ impl<T: RatShow> RatShow for Vec<T> {
     fn rat_repr(&self) -> String {
         let items: Vec<String> = self.iter().map(|x| x.rat_repr()).collect();
         format!("[{}]", items.join(", "))
+    }
+}
+
+/// A tuple of any length.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct RatTuple<T> {
+    tuple_items: Vec<T>,
+}
+
+impl<T> Default for RatTuple<T> {
+    fn default() -> Self {
+        RatTuple { tuple_items: Vec::new() }
+    }
+}
+
+impl<T: RatShow> RatShow for RatTuple<T> {
+    fn rat_repr(&self) -> String {
+        let items: Vec<String> = self.tuple_items.iter().map(|x| x.rat_repr()).collect();
+        let comma = if items.len() == 1 { "," } else { "" };
+        format!("({}{})", items.join(", "), comma)
     }
 }
 
@@ -1374,6 +1405,20 @@ fn rat_at_or<T>(xs: &Vec<T>, idx: i64) -> Result<&T, RatPayload> {
     }
 }
 
+fn rat_tuple_at<T>(xs: &Vec<T>, idx: i64) -> &T {
+    match rat_norm_index(xs.len(), idx) {
+        Some(i) => &xs[i],
+        None => panic!("tuple index out of range"),
+    }
+}
+
+fn rat_tuple_at_or<T>(xs: &Vec<T>, idx: i64) -> Result<&T, RatPayload> {
+    match rat_norm_index(xs.len(), idx) {
+        Some(i) => Ok(&xs[i]),
+        None => Err(rat_payload("IndexError", "tuple index out of range".to_string())),
+    }
+}
+
 fn rat_at_mut<T>(xs: &mut Vec<T>, idx: i64) -> &mut T {
     match rat_norm_index(xs.len(), idx) {
         Some(i) => &mut xs[i],
@@ -1797,7 +1842,7 @@ fn rat_ipow(base: i64, exp: i64) -> i64 {
 
 fn rat_ipow_or(base: i64, exp: i64) -> Result<i64, RatPayload> {
     if exp < 0 {
-        return Err(rat_payload("ValueError", "negative exponent in integer power".to_string()));
+        return Err(rat_payload("ValueError", "negative exponent in integer power; use a float such as 10.0 ** n".to_string()));
     }
     let small = match u32::try_from(exp) {
         Ok(e) => base.checked_pow(e),
@@ -2709,7 +2754,7 @@ fn rat_min_of<T: PartialOrd>(items: impl Iterator<Item = T>) -> T {
 }
 
 fn rat_min_of_or<T: PartialOrd>(items: impl Iterator<Item = T>) -> Result<T, RatPayload> {
-    rat_best_of(items, "min", |a, b| a < b)
+    rat_best_of(items, "min", |a, b| b > a)
 }
 
 fn rat_max_of<T: PartialOrd>(items: impl Iterator<Item = T>) -> T {
@@ -2773,6 +2818,17 @@ fn rat_merge_sort<T: PartialOrd>(xs: &[T], reverse: bool) -> Vec<usize> {
         size *= 2;
     }
     from
+}
+
+/// `xs -= gone`. Doesn't look at all of `xs` to remove a few.
+fn rat_set_remove_all<T: Ord>(xs: &mut std::collections::BTreeSet<T>, gone: &std::collections::BTreeSet<T>) {
+    if gone.len() < xs.len() / 8 {
+        gone.iter().for_each(|x| {
+            xs.remove(x);
+        });
+    } else {
+        xs.retain(|x| !gone.contains(x));
+    }
 }
 
 fn rat_sort_list<T: PartialOrd>(xs: &mut Vec<T>, reverse: bool, may_be_odd: bool) {
@@ -3559,6 +3615,16 @@ impl<T: Clone + Default> RatGlobal<T> {
         rat_raise("NameError", format!("name '{}' is not defined", self.name))
     }
 
+    /// The value, if there is one and nothing is changing it.
+    fn peek(&self) -> Option<RatSnapshot<T>> {
+        let _held = self.hold();
+        // SAFETY: as in `with`.
+        match unsafe { &*self.state.get() } {
+            RatGlobalState::Set(v) => Some(v.clone()),
+            _ => None,
+        }
+    }
+
     #[inline(always)]
     fn get(&self) -> RatSnapshot<T> {
         let value = self.with(|state| match state {
@@ -4341,6 +4407,7 @@ fn rat_sys_argv() -> Vec<String> {
 }
 
 fn rat_sys_exit(code: i64) -> ! {
+    RAT_EXITS.store(true, std::sync::atomic::Ordering::Relaxed);
     rat_raise(RAT_SYS_EXIT, code.to_string());
 }
 

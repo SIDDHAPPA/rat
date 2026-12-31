@@ -1,0 +1,14 @@
+from typing import Any, Optional
+x: Any = 1
+if isinstance(x, int):
+    x = "s"
+    print(x.upper())
+if not isinstance(x, str):
+    print("no")
+else:
+    print(x + "!")
+def g(x: Any) -> str:
+    if not isinstance(x, str):
+        return "not"
+    return x.lower()
+print(g("AB"), g(2))

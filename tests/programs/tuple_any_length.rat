@@ -1,0 +1,30 @@
+
+# 1
+a: tuple[int, ...] = (3, 1, 2)
+print(a, str(a), f"{a}", [a], {"k": a}, len(a), a[0], a[-1], 3 in a, 9 in a, 9 not in a)
+# 2
+a: tuple[int, ...] = (3, 1, 2)
+print(sum(a), max(a), min(a), sorted(a), any(a), all(a), a[1:], a[::-1], a[:1])
+# 3
+a: tuple[int, ...] = (3, 1, 2)
+print(list(a), set(a), list(enumerate(a)), list(reversed(a)), tuple(sorted(a)))
+# 4
+a: tuple[int, ...] = (3, 1, 2)
+print(list(zip(a, a)), list(zip([1], a)), list(map(str, a)), [x + 1 for x in a], tuple(x * 2 for x in a))
+# 5
+a: tuple[int, ...] = (3, 1, 2)
+x, y, z = a
+print(x, y, z)
+first, *rest = a
+print(first, rest)
+# 6
+a: tuple[int, ...] = (3, 1, 2)
+d: dict[tuple[int, ...], int] = {a: 1}
+print(d[(3, 1, 2)], d[a], a == (3, 1, 2), a != (3, 1), a < (4,), a != a, a >= a)
+# 7
+a: tuple[int, ...] = (3, 1, 2)
+print(a + a, a * 2, 2 * a, a + (5,), (0,) + a, a.count(3), a.index(2), bool(a), not a)
+# 8
+a: tuple[int, ...] = (3, 1, 2)
+w: tuple[str, ...] = ("x", "y")
+print([*a], [0, *a], ",".join(w), "x" in w)

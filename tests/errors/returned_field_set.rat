@@ -1,0 +1,14 @@
+class P:
+    def __init__(self, n: int):
+        self.n = n
+class Box:
+    def __init__(self):
+        self.ps: list[P] = [P(1), P(2)]
+    def get(self, i: int) -> P:
+        return self.ps[i]
+b = Box()
+b.get(0).n = 5
+b.get(1).n += 5
+p = b.get(0)
+p.n += 1
+print(b.ps[0].n, b.ps[1].n)

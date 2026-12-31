@@ -1,0 +1,11 @@
+class A:
+    def f(self):
+        yield 1
+class B(A):
+    pass
+class C(B):
+    def f(self):
+        yield 3
+xs: list[A] = [A(), B(), C()]
+for x in xs:
+    print(list(x.f()))

@@ -1,0 +1,18 @@
+from typing import Any
+def f(x: Any) -> str:
+    match x:
+        case True:
+            return "yes"
+        case 1 | 2:
+            return "low"
+        case int(n) if n > 50:
+            return f"big {n + 1}"
+        case str() | None:
+            return "text"
+        case list():
+            return "list" + str(len(x))
+        case other:
+            return f"other {other}"
+vs: list[Any] = [True, 1, 60, 7, "a", None, [1], 2.5]
+for v in vs:
+    print(f(v))

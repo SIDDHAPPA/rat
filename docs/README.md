@@ -23,11 +23,11 @@ New to Rat? Read pages 1 to 5 in order. If you know Python, start with [Differen
 
 ## Get something done
 
-[How-to guides](guides/README.md): command-line programs, files, JSON, CSV, text, dates, logging, data structures, testing, speed, and [moving from Python](guides/from-python.md)
+[How-to guides](guides/README.md): command-line programs, files, JSON, CSV, text, dates, logging, data structures, testing, debugging, packages, speed, and [moving from Python](guides/from-python.md)
 
 ## Look up
 
-- [13. Tools and Rust interop](13-tools-and-rust.md): the `rat` command, tests, formatting, editor support, Rust crates
+- [13. Tools and Rust interop](13-tools-and-rust.md): the `rat` command, tests, debugger, formatting, editor support, Rust crates
 - [14. Standard library](14-standard-library.md): every built-in function, type and module
 - [15. Differences from Python](15-differences-from-python.md): and how objects are copied and shared
 - [16. Language reference](16-reference.md): keywords, operators and statements

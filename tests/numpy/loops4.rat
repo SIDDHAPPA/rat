@@ -1,0 +1,44 @@
+import numpy as np
+xs = [1, 2]
+xs = np.array(xs)
+print(xs * 2)
+name = "a"
+for t in np.array(["p", "q"]):
+    name = t
+print(name + "!", len(name))
+def grow(n: int) -> float:
+    out = []
+    for i in range(n):
+        out.append(i * 0.5)
+    out = np.array(out)
+    return float(out.sum())
+print(grow(4))
+found = None
+for v in np.arange(3):
+    if v == 1:
+        found = v
+print(found)
+count = 0
+for v in np.arange(5):
+    if v % 2 == 0:
+        count += 1
+print(count, type(count).__name__)
+k = 0
+def add():
+    global k
+    k += np.float64(1.5)
+add()
+print(k)
+flag = False
+flag = np.any(np.arange(3) > 1)
+print(flag, not flag)
+s = 0
+for i in range(3):
+    s += np.arange(3)[i]
+    if s > 1:
+        s = 0
+print(s, [10, 20, 30][s])
+d = {}
+for w in np.array([3, 3, 4]):
+    d[int(w)] = d.get(int(w), 0) + 1
+print(d)

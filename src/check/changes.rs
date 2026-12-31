@@ -95,7 +95,8 @@ fn visit_replaced(stmts: &[Stmt], out: &mut HashSet<String>) {
     }
 }
 
-/// For each function, the names of the fields that a call of it can give a new value.
+/// For each function, the names of the fields and global variables that a call of it can give a
+/// new value.
 pub fn replaced_in_calls(program: &Program, typed: &Typed) -> HashMap<String, HashSet<String>> {
     let any = replaced_fields(program);
     let mut out = HashMap::new();
@@ -103,6 +104,13 @@ pub fn replaced_in_calls(program: &Program, typed: &Typed) -> HashMap<String, Ha
     for (key, f) in super::calls::bodies(program, typed) {
         let mut names = HashSet::new();
         visit_replaced(&f.body, &mut names);
+        for s in &f.body {
+            assigned_names(s, &mut |n| {
+                if is_global(n) {
+                    names.insert(n.to_string());
+                }
+            });
+        }
         walk_stmts(&f.body, &mut |e| {
             let Some(info) = typed.call_info.get(&e.id) else { return };
             match (&info.kind, info.kind.function_key()) {

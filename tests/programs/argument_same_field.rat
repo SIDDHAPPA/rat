@@ -1,0 +1,22 @@
+# `simplify` replaces `kids` of another object, so nothing gets lost.
+class Part:
+    def __init__(self, kids: list[int]):
+        self.kids = kids
+    def simplify(self) -> int:
+        self.kids = self.kids[:1]
+        return len(self.kids)
+
+class Whole:
+    def __init__(self):
+        self.kids: list[int] = [0]
+        self.part = Part([1, 2, 3])
+    def add(self, other: Part) -> None:
+        self.kids.append(other.simplify())
+        self.kids.append(self.part.simplify())
+        self.kids[other.simplify()] += 5
+
+w = Whole()
+p = Part([4, 5])
+w.add(p)
+w.kids.append(p.simplify())
+print(w.kids, p.kids, w.part.kids)

@@ -27,6 +27,7 @@ Import a module before you use it: `import math`, or `from math import sqrt`.
 | [`math`](library/math.md) | roots, logarithms, angles, rounding |
 | [`random`](library/random.md) | numbers and choices by chance |
 | [`statistics`](library/statistics.md) | averages and spread |
+| [`numpy`](library/numpy.md) | arrays, matrices and random numbers, as in NumPy |
 
 ## Text
 
@@ -87,6 +88,6 @@ Import a module before you use it: `import math`, or `from math import sqrt`.
 
 ## Not included
 
-`contextlib`, `threading` (use [`spawn` and `Mutex`](library/threads.md)), `shlex`, `signal`, and `socket`. For a web server, use [`web`](library/web.md) instead of Python's `http.server`, and [`requests`](library/requests.md) instead of `urllib.request`. Python packages such as `numpy` don't work in Rat. For Rust crates, see [Tools and Rust interop](13-tools-and-rust.md#using-rust-crates).
+`contextlib`, `threading` (use [`spawn` and `Mutex`](library/threads.md)), `shlex`, `signal`, and `socket`. For a web server, use [`web`](library/web.md) instead of Python's `http.server`, and [`requests`](library/requests.md) instead of `urllib.request`. For packages of Python, such as pandas, see [Use Python packages](guides/python-packages.md), and for Rust crates [Tools and Rust interop](13-tools-and-rust.md#using-rust-crates).
 
 Next: [Differences from Python](15-differences-from-python.md)

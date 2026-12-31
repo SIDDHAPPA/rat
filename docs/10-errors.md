@@ -107,7 +107,7 @@ shop problem: 1 more milk needed
 | `KeyError` | a dict has no such key |
 | `ValueError` | a value makes no sense, as in `int("abc")` |
 | `ZeroDivisionError` | dividing by zero |
-| `OverflowError` | a number doesn't fit in 64 bits |
+| `OverflowError` | a number doesn't fit in 64 bits; [`--big-ints`](library/numbers.md#whole-numbers-of-any-size) allows larger ones |
 | `RecursionError` | functions call each other too deeply |
 | `AssertionError` | an `assert` is false |
 | `FileNotFoundError`, `PermissionError` and other `OSError`s | files |

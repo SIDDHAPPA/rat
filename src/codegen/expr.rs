@@ -8,6 +8,7 @@ use crate::check::bytes_methods::{bytes_function, bytes_method, is_binary_mode, 
 use crate::check::text_methods::{text_method, Arg};
 use crate::check::{AttrKind, CallKind, FormatPart, ParamMode};
 use crate::codegen::giving::{is_super_init_key, version_suffix};
+use crate::codegen::big;
 use crate::codegen::raising::RETURNS_ERR;
 use crate::codegen::{Codegen, FnCtx, SHARED_OBJECT};
 use crate::constants::constant_read;
@@ -16,7 +17,7 @@ use crate::parser::{AT_LEAST, COLUMNS, EXACTLY, EXCEPTION, FOLD, FORMAT, JSON_DU
 use crate::nest::is_shared;
 use crate::parser::YIELD;
 use crate::scope::is_global;
-use crate::types::{escape_rust_ident, escape_rust_type_name, Type};
+use crate::types::{big_ints, escape_rust_ident, escape_rust_type_name, Type};
 use std::collections::HashSet;
 
 /// Takes a shared variable to change it. Nothing can read it until that is dropped.
@@ -49,6 +50,11 @@ impl<'a> Codegen<'a> {
             true => format!("(*{}{})", escape_rust_ident(name), CHANGE),
             false => self.emit_place_name(name, ctx),
         }
+    }
+
+    /// Can the value of the name with this id be moved, because nothing reads it later?
+    fn is_last_use(&self, id: &NodeId) -> bool {
+        !self.debugs && self.typed.moved_nodes.contains(id)
     }
 
     /// Takes the value out of a global variable, which can be used again right after it.
@@ -99,7 +105,11 @@ impl<'a> Codegen<'a> {
         }
         if let Some((_, c)) = class {
             let suffix = if mutable { "_mut" } else { "" };
-            p = format!("(*({}).__rat_as_{}{}())", p, escape_rust_type_name(c), suffix);
+            let name = match self.typed.classes.contains_key(c) {
+                true => escape_rust_type_name(c),
+                false => c.clone(),
+            };
+            p = format!("(*({}).__rat_as_{}{}())", p, name, suffix);
         }
         p
     }
@@ -178,7 +188,8 @@ impl<'a> Codegen<'a> {
                     false => self.emit_expr_val(index, ctx),
                 };
                 self.before_read = before;
-                if is_place_expr(value) && !self.is_repeatable(index) && !matches!(vt, Type::Tuple(_)) {
+                let is_later = is_place_expr(value) && !self.is_repeatable(index) && !matches!(vt, Type::Tuple(_));
+                if is_later && !self.leaves_place(value, index) {
                     return self.emit_item_after(expr, value, index, idx, ctx);
                 }
                 // The list is only needed until the item is found.
@@ -187,7 +198,8 @@ impl<'a> Codegen<'a> {
                 let place = match vt {
                     Type::List(_) => {
                         let base = self.emit_ref(value, ctx);
-                        format!("(*{})", self.emit_checked(expr.id, "rat_at", &format!("{}, {}", base, idx)))
+                        let function = if is_tuple_list(value) { "rat_tuple_at" } else { "rat_at" };
+                        format!("(*{})", self.emit_checked(expr.id, function, &format!("{}, {}", base, only_read(idx))))
                     }
                     Type::Dict(_, _) => {
                         let base = self.emit_ref(value, ctx);
@@ -271,6 +283,9 @@ impl<'a> Codegen<'a> {
             Some((_, _, field)) => !self.replaced_by(&later).contains(&field.to_string()),
             None => self.keeps_object(value, &later) || !self.is_touched(value, later.iter()),
         };
+        // Calls in `value` run before those in `index`.
+        let is_replaced = root_name(value).is_some_and(|r| is_global(r) && self.replaced_by(&later).iter().any(|n| *n == r));
+        let is_kept = is_kept && !is_replaced && self.is_repeatable(value);
         let at = self.fresh_tmp();
         let base = match is_kept {
             true => {
@@ -292,7 +307,10 @@ impl<'a> Codegen<'a> {
             Type::Dict(_, _) => self.emit_checked(expr.id, "rat_dict_ref", &format!("{}, &({})", base, at)),
             Type::Bytes => return format!("{{ {}rat_bytes_at({}, {}) }}", lets, base, at),
             Type::Str => return format!("{{ {}{} }}", lets, self.emit_checked(expr.id, "rat_str_at", &format!("{}, {}", base, at))),
-            _ => self.emit_checked(expr.id, "rat_at", &format!("{}, {}", base, at)),
+            _ => {
+                let function = if is_tuple_list(value) { "rat_tuple_at" } else { "rat_at" };
+                self.emit_checked(expr.id, function, &format!("{}, {}", base, only_read(at)))
+            }
         };
         let item_tmp = self.fresh_tmp();
         format!("{{ {}let {} = (*{}).clone(); {} }}", lets, item_tmp, item, item_tmp)
@@ -488,6 +506,21 @@ impl<'a> Codegen<'a> {
         }
     }
 
+    /// A reference to `e` as an `Any`. If nothing can change a variable meanwhile (`is_calm`), one
+    /// of the function needs no copy.
+    fn emit_any_arg(&mut self, e: &Expr, is_calm: bool, ctx: &FnCtx) -> String {
+        if self.node_type(e) != Type::Any || !is_place_expr(e) || self.typed.is_specific(&e.id) {
+            return format!("&({})", self.emit_value_coerced(e, Some(&Type::Any), ctx));
+        }
+        let place = self.emit_ref(e, ctx);
+        // The name alone: a call would lock something until the end of the statement.
+        let name = place.trim_matches(['&', '*', '(', ')', ' ']);
+        if is_calm && !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return format!("&*({})", place);
+        }
+        format!("&({}).clone()", place)
+    }
+
     pub fn emit_value_coerced(
         &mut self,
         expr: &Expr,
@@ -519,6 +552,14 @@ impl<'a> Codegen<'a> {
     pub fn coerce(&self, v: String, got: &Type, want: &Type) -> String {
         if got == want {
             return v;
+        }
+        let is_any = |t: &Type| t.replaced(&|t| (*t == Type::Any).then_some(Type::Unknown)) != *t;
+        if *got != Type::Unknown && (is_any(got) || is_any(want)) {
+            let value = if *got == Type::Any { v } else { format!("rat_any::<{}>({})", self.rt(got), v) };
+            return match want {
+                Type::Any => value,
+                want => format!("rat_any_to::<{}>(&({}), {:?})", self.rt(want), value, want.display()),
+            };
         }
         match (got, want) {
             (Type::None, Type::Optional(_)) => format!("{{ let _ = {}; None }}", v),
@@ -559,6 +600,11 @@ impl<'a> Codegen<'a> {
             (_, Type::Optional(w)) => self.wrap_some(self.coerce(v, got, w), w),
             (Type::Class(_), Type::Exception) => format!("({}).rat_exc()", v),
             (Type::Int, Type::Float) => format!("({} as f64)", v),
+            (Type::Tuple(ts), Type::Items(t)) => {
+                let parts = ts.iter().enumerate().map(|(i, got)| self.coerce(format!("__rat_t.{}", i), got, t));
+                let parts: Vec<String> = parts.collect();
+                format!("{{ let __rat_t = {}; RatTuple::<{}> {{ tuple_items: vec![{}] }} }}", v, self.rt(t), parts.join(", "))
+            }
             (Type::Class(sub), Type::Class(sup))
                 if sub != sup && self.typed.dyn_classes.contains(sup) =>
             {
@@ -592,6 +638,7 @@ impl<'a> Codegen<'a> {
                 format!("(match {} {{ {}_ => false }})", r, arms.collect::<String>())
             }
             Type::Tuple(ts) if ts.is_empty() => "false".to_string(),
+            Type::Items(_) => format!("(!{}.tuple_items.is_empty())", r),
             // No value at all, like the items of `all([])`.
             Type::None | Type::Unknown | Type::Var(_) => "false".to_string(),
             _ => "true".to_string(),
@@ -667,7 +714,8 @@ impl<'a> Codegen<'a> {
             "enumerate" => {
                 let items = self.emit_items(arg(0)?, ctx);
                 let start = arg(1).map(|e| self.emit_expr_val(e, ctx)).unwrap_or("0i64".to_string());
-                Some(format!("({}).zip({}..).map(|(x, i)| (i, x))", items, start))
+                let numbers = if big_ints() { format!("rat_int_from({})", start) } else { format!("{}..", start) };
+                Some(format!("({}).zip({}).map(|(x, i)| (i, x))", items, numbers))
             }
             "zip" => Some(self.emit_zip(args, ctx)),
             _ => None,
@@ -710,7 +758,8 @@ impl<'a> Codegen<'a> {
         }
         let text = self.emit_ref(text, ctx);
         let start = start.map_or("0i64".to_string(), |e| self.emit_expr_val(e, ctx));
-        Some(format!("{}({}).zip({}..).map(|(x, i)| (i, x))", chars, text, start))
+        let numbers = if big_ints() { format!("rat_int_from({})", start) } else { format!("{}..", start) };
+        Some(format!("{}({}).zip({}).map(|(x, i)| (i, x))", chars, text, numbers))
     }
 
     /// `for c in text` and `for i, c in enumerate(text)`: what to go over, and which part of an
@@ -795,7 +844,7 @@ impl<'a> Codegen<'a> {
             // Generic code holds `T | None` without a box.
             (Type::Optional(d), Type::Optional(a)) => !matches!(**d, Type::Param(_)) && Self::fits(d, a),
             (Type::Param(_), a) => !matches!(a, Type::Unknown),
-            (Type::List(d), Type::List(a)) | (Type::Set(d), Type::Set(a)) => Self::fits(d, a),
+            (Type::List(d), Type::List(a)) | (Type::Set(d), Type::Set(a)) | (Type::Items(d), Type::Items(a)) => Self::fits(d, a),
             (Type::Dict(dk, dv), Type::Dict(ak, av)) => {
                 Self::fits(dk, ak) && Self::fits(dv, av)
             }
@@ -979,7 +1028,7 @@ impl<'a> Codegen<'a> {
                 }
                 let p = self.emit_place_name(n, ctx);
                 let is_stored = self.stored_params.contains_key(n);
-                let is_moved = self.typed.moved_nodes.contains(&expr.id) && !is_stored;
+                let is_moved = self.is_last_use(&expr.id) && !is_stored;
                 if is_moved || self.is_taken(expr) {
                     let v = if is_global(n) {
                         Self::take_global(&format!("&mut {}", self.emit_mut_place_name(n, ctx)))
@@ -1069,7 +1118,7 @@ impl<'a> Codegen<'a> {
                 if vt == Type::Str {
                     // rat_str_at already returns owned String.
                     p
-                } else if self.typed.moved_nodes.contains(&expr.id) {
+                } else if self.is_last_use(&expr.id) {
                     p
                 } else if !ty.is_copy() {
                     format!("({}).clone()", p)
@@ -1266,6 +1315,11 @@ impl<'a> Codegen<'a> {
                         .collect();
                     format!("vec![{}]", items.join(", "))
                 }
+            }
+            ExprKind::Tuple(elts) if matches!(ty, Type::Items(_)) => {
+                let Type::Items(item) = &ty else { return String::new() };
+                let items: Vec<String> = elts.iter().map(|e| self.emit_value_coerced(e, Some(item), ctx)).collect();
+                format!("RatTuple::<{}> {{ tuple_items: vec![{}] }}", self.rt(item), items.join(", "))
             }
             ExprKind::Tuple(elts) => {
                 let tys = match &ty {
@@ -1629,10 +1683,15 @@ impl<'a> Codegen<'a> {
         if op == BinOp::Div {
             let l = self.emit_expr_val(left, ctx);
             let r = self.emit_expr_val(right, ctx);
+            if big_ints() && lt == Type::Int && rt == Type::Int {
+                let (l, r) = self.int_refs(l, r, right);
+                return self.emit_checked(id, "big_rat_int_div", &format!("{}, {}", l, r));
+            }
             return self.emit_checked(id, "rat_div", &format!("({}) as f64, ({}) as f64", l, r));
         }
 
-        let is_float = lt == Type::Float || rt == Type::Float;
+        // `10 ** -5` is a float.
+        let is_float = lt == Type::Float || rt == Type::Float || op == BinOp::Pow && is_negative_int(right);
         let (lv, rv) = if is_float {
             let l = self.emit_expr_val(left, ctx);
             let r = self.emit_expr_val(right, ctx);
@@ -1649,6 +1708,10 @@ impl<'a> Codegen<'a> {
             (l_f, r_f)
         } else {
             (self.emit_expr_val(left, ctx), self.emit_expr_val(right, ctx))
+        };
+        let (lv, rv) = match big_ints() && !is_float && lt == Type::Int && rt == Type::Int {
+            true => self.int_refs(lv, rv, right),
+            false => (lv, rv),
         };
 
         match op {
@@ -1715,6 +1778,13 @@ impl<'a> Codegen<'a> {
             BinOp::Shr => self.emit_checked(id, "rat_shr", &format!("{}, {}", lv, rv)),
             BinOp::Div | BinOp::And | BinOp::Or | BinOp::MatMul => unreachable!(),
         }
+    }
+
+    /// Two `int`s of any size, which arithmetic only needs to look at.
+    fn int_refs(&self, l: String, r: String, right: &Expr) -> (String, String) {
+        // `right` could change what is in `left`.
+        let l = if self.is_repeatable(right) { only_read(l) } else { l };
+        (l, only_read(r))
     }
 
     fn emit_compare(&mut self, left: &Expr, ops: &[(CmpOp, Expr)], ctx: &FnCtx) -> String {
@@ -1967,7 +2037,11 @@ impl<'a> Codegen<'a> {
                 }
                 let (mut l, r) = (self.operand_ref(a, ctx), self.operand_ref(b, ctx));
                 if b.ty == Type::Bytes {
-                    let part = if a.ty == Type::Int { format!("[rat_byte(*{})]", l) } else { format!("({}).clone()", l) };
+                    let part = match a.ty {
+                        Type::Int if big_ints() => format!("[rat_byte(({}).clone())]", l),
+                        Type::Int => format!("[rat_byte(*{})]", l),
+                        _ => format!("({}).clone()", l),
+                    };
                     return format!("({}{{ let __rat_b = {}; rat_bytes_has({}, &__rat_b) }})", neg, part, r);
                 }
                 if matches!((&a.source, &b.source), (OperandSource::Expr(e), OperandSource::Expr(o))
@@ -2336,6 +2410,11 @@ impl<'a> Codegen<'a> {
             return "()".to_string();
         };
         match &cinfo.kind {
+            CallKind::UserFn(f) if f == "copy__deepcopy" && self.typed.has_any_type => {
+                let value = self.emit_ref(&args[0].value, ctx);
+                let copy = if self.typed.shared.is_empty() { "Clone::clone" } else { "rat_deepcopy" };
+                format!("{{ let __rat_x = {}; rat_any_deepcopy(|| {}(__rat_x)) }}", value, copy)
+            }
             CallKind::UserFn(f) if f == "copy__deepcopy" && !self.typed.shared.is_empty() => {
                 format!("rat_deepcopy({})", self.emit_ref(&args[0].value, ctx))
             }
@@ -2376,9 +2455,20 @@ impl<'a> Codegen<'a> {
                         ai.map(|ai| (ai, &args[ai].value, t))
                     })
                     .collect();
-                let (pre, rendered) = self.emit_in_call_order(&vals, ctx);
-                format!("{}{}({})", pre, rust_path, rendered.join(", "))
-                    .with_optional_block(!pre.is_empty())
+                let (pre, mut rendered) = self.emit_in_call_order(&vals, ctx);
+                // Functions of the runtime get their numbers from `replace_ints`.
+                let is_rust = big_ints() && (rust_path.contains("::") || !rust_path.starts_with("rat_"));
+                if is_rust {
+                    for (v, t) in rendered.iter_mut().zip(&types) {
+                        *v = big::convert(v, &self.rt(t), false, false);
+                    }
+                }
+                let mut call = format!("{}({})", rust_path, rendered.join(", "));
+                if is_rust {
+                    let ret = self.typed.node_types.get(&call_id).map_or(String::new(), |t| self.rt(t));
+                    call = big::convert(&call, &ret, true, false);
+                }
+                format!("{}{}", pre, call).with_optional_block(!pre.is_empty())
             }
             CallKind::ClassInit(cname) => {
                 let key = format!("{}::__init__", cname);
@@ -2800,7 +2890,7 @@ impl<'a> Codegen<'a> {
             return false;
         }
         // A moved variable is never read again.
-        if self.typed.moved_nodes.contains(&arg.id) {
+        if self.is_last_use(&arg.id) {
             return false;
         }
         if root == "self" && ctx.has_self {
@@ -2814,6 +2904,23 @@ impl<'a> Codegen<'a> {
     /// Can `expr` be evaluated twice with the same result and no extra side effects?
     pub fn is_repeatable(&self, expr: &Expr) -> bool {
         self.calls_only(expr, &|_, _| false)
+    }
+
+    /// Is it clear that the calls in `index` only read, so that `value` can be in use meanwhile?
+    fn leaves_place(&self, value: &Expr, index: &Expr) -> bool {
+        // Other functions could change a global variable or a shared object.
+        let is_local = self.typed.shared.is_empty() && root_name(value).is_some_and(|r| !is_global(r));
+        self.calls_only(index, &|kind, _| match kind {
+            CallKind::ClassMethod { class_name, method } if class_name == "collections__deque" => {
+                matches!(method.as_str(), "side" | "offset" | "__len__")
+            }
+            CallKind::UserFn(_) | CallKind::ClassMethod { .. } if is_local => {
+                let is_dyn = matches!(kind, CallKind::ClassMethod { class_name, .. } if self.typed.dyn_classes.contains(class_name));
+                let sig = kind.function_key().and_then(|k| self.typed.func_sigs.get(&k));
+                !is_dyn && sig.is_some_and(|s| !s.self_mut && !s.is_async && s.param_modes.iter().all(|m| *m != ParamMode::BorrowMut))
+            }
+            _ => false,
+        })
     }
 
     /// Are all calls inside `expr` to side-effect-free builtins, or accepted by `also`?
@@ -3295,7 +3402,7 @@ impl<'a> Codegen<'a> {
                     let tmp = in_temp(self, v);
                     if is_place_expr(expr_ref)
                         && self.is_repeatable(expr_ref)
-                        && !self.typed.moved_nodes.contains(&expr_ref.id)
+                        && !self.is_last_use(&expr_ref.id)
                     {
                         let place = if is_self {
                             "self".to_string()
@@ -3420,7 +3527,7 @@ impl<'a> Codegen<'a> {
         }
     }
 
-    fn is_instance_class(&self, class: &str, target: &str) -> bool {
+    pub fn is_instance_class(&self, class: &str, target: &str) -> bool {
         self.typed.is_subtype(class, target)
             || self.typed.is_exception_below(class, target)
             || self.typed.protocol_impls.get(target).is_some_and(|v| v.iter().any(|c| c == class))
@@ -3447,7 +3554,8 @@ impl<'a> Codegen<'a> {
             Type::List(_) => "list",
             Type::Set(_) => "set",
             Type::Dict(..) => "dict",
-            Type::Tuple(_) => "tuple",
+            Type::Tuple(_) | Type::Items(_) => "tuple",
+            Type::Any => return format!("rat_any_type_name(&({}))", p),
             Type::Fn(..) => "function",
             Type::Gen(_) => "generator",
             Type::Range => "range",
@@ -3522,6 +3630,7 @@ impl<'a> Codegen<'a> {
                 return format!("(match &({}) {{ {}_ => false }})", p, arms);
             }
             Type::Exception => return format!("rat_exc_matches(&({}), &[{:?}])", p, target),
+            Type::Any => return format!("({}).is_a({:?})", p, crate::types::unmangle_display(target)),
             t => return t.is_builtin(target).to_string(),
         };
         classes.retain(|c| self.is_instance_class(c, target));
@@ -3760,6 +3869,7 @@ impl<'a> Codegen<'a> {
                     }
                     let found = format!("({}).get({}).cloned()", r, k);
                     match v_ty.as_ref() {
+                        Type::Any => format!("{}.unwrap_or(RatAny::None)", found),
                         t if self.typed.is_boxed(t) => {
                             format!("{}.map(std::boxed::Box::new)", found)
                         }
@@ -3786,6 +3896,7 @@ impl<'a> Codegen<'a> {
                             format!("{}.map(std::boxed::Box::new)", found)
                         }
                         (ExprKind::None, Type::Optional(_)) => format!("{}.flatten()", found),
+                        (ExprKind::None, Type::Any) => format!("{}.unwrap_or(RatAny::None)", found),
                         (ExprKind::None, _) => found,
                         _ => format!("{}.unwrap_or({})", found, arg_tmps[1]),
                     }
@@ -3862,7 +3973,7 @@ impl<'a> Codegen<'a> {
                     format!("({}).retain(|x| {}.contains(x))", self.emit_mut_ref(recv, ctx), arg_tmps[0])
                 }
                 "difference_update" => {
-                    format!("({}).retain(|x| !{}.contains(x))", self.emit_mut_ref(recv, ctx), arg_tmps[0])
+                    format!("rat_set_remove_all(&mut *({}), &{})", self.emit_mut_ref(recv, ctx), arg_tmps[0])
                 }
                 "symmetric_difference_update" => format!(
                     "{{ let __rat_set = {}; for x in {} {{ if !__rat_set.remove(&x) {{ __rat_set.insert(x); }} }} }}",
@@ -4215,6 +4326,10 @@ impl<'a> Codegen<'a> {
                     _ => ("0x", "x"),
                 };
                 let number = self.emit_number(&args[0].value, &Type::Int, ctx);
+                if big_ints() {
+                    let radix = match name { "bin" => 2, "oct" => 8, _ => 16 };
+                    return format!("rat_big_radix({}, {:?}, {})", number, prefix, radix);
+                }
                 format!(
                     "{{ let __rat_n: i64 = {}; format!(\"{{}}{}{{:{}}}\", if __rat_n < 0 {{ \"-\" }} else {{ \"\" }}, __rat_n.unsigned_abs()) }}",
                     number, prefix, format
@@ -4251,9 +4366,9 @@ impl<'a> Codegen<'a> {
                     }
                 };
                 let key = self.emit_expr_val(&key.value, ctx);
-                let args = format!("__rat_items, &{}, {:?}", key, name);
+                let args = format!("__tuple_items, &{}, {:?}", key, name);
                 let best = self.emit_checked(call_id, "rat_best_by_key", &args);
-                format!("{{ let __rat_items = {}; {} }}", items, best)
+                format!("{{ let __tuple_items = {}; {} }}", items, best)
             }
             "min" | "max" => {
                 if let [a] = args {
@@ -4362,7 +4477,7 @@ impl<'a> Codegen<'a> {
                     _ => format!("{}.collect::<Vec<_>>()", self.emit_items(a0, ctx)),
                 };
                 // In the order they are written.
-                let mut lets = format!("let mut __rat_items = {}; ", items);
+                let mut lets = format!("let mut __tuple_items = {}; ", items);
                 for a in &args[1..] {
                     let v = self.emit_expr_val(&a.value, ctx);
                     let name = a.name.as_deref().unwrap_or("reverse");
@@ -4371,12 +4486,12 @@ impl<'a> Codegen<'a> {
                 let reverse = if param(2).is_some() { "__rat_reverse" } else { "false" };
                 let odd = self.may_order_oddly(result, args);
                 let sort = if param(1).is_some() {
-                    let args = format!("&mut __rat_items, &__rat_key, {}, {}, None", reverse, odd);
+                    let args = format!("&mut __tuple_items, &__rat_key, {}, {}, None", reverse, odd);
                     self.emit_checked(call_id, "rat_sort_by_key", &args)
                 } else {
-                    format!("rat_sort_list(&mut __rat_items, {}, {})", reverse, odd)
+                    format!("rat_sort_list(&mut __tuple_items, {}, {})", reverse, odd)
                 };
-                format!("{{ {}{}; __rat_items }}", lets, sort)
+                format!("{{ {}{}; __tuple_items }}", lets, sort)
             }
             "reversed" => format!(
                 "{{ let mut __rat_v = {}.collect::<Vec<_>>(); __rat_v.reverse(); __rat_v }}",
@@ -4402,7 +4517,10 @@ impl<'a> Codegen<'a> {
             JSON_DUMPS => {
                 let value = self.emit_ref(&args[0].value, ctx);
                 let indent = self.emit_expr_val(&args[1].value, ctx);
-                let spaces = "|n: i64| \" \".repeat(n.max(0) as usize)";
+                let spaces = match big_ints() {
+                    true => "|n: i64| \" \".repeat(n.nearest().max(0) as usize)",
+                    false => "|n: i64| \" \".repeat(n.max(0) as usize)",
+                };
                 let indent = match self.node_type(&args[1].value) {
                     Type::Int => format!("Some(({})({}))", spaces, indent),
                     Type::Str => format!("Some({})", indent),
@@ -4483,6 +4601,7 @@ impl<'a> Codegen<'a> {
                 };
                 format!("rat_columns({}.map({}).collect())", rows, row)
             }
+            crate::codegen::debug::BREAKPOINT => "rat_breakpoint()".to_string(),
             "input" => {
                 if args.is_empty() {
                     "rat_input(\"\")".to_string()
@@ -4500,6 +4619,63 @@ impl<'a> Codegen<'a> {
                     format!("{}.collect::<Vec<_>>()", self.emit_items(&args[0].value, ctx))
                 }
             }
+            _ if name.starts_with(crate::parser::ANY) => {
+                let mut parts = Vec::new();
+                // The place of the argument that is a name or a sign.
+                let word = match &name[crate::parser::ANY.len()..] {
+                    "op" | "unary" => Some(0),
+                    "attr" | "setattr" | "method" | "round" | "format" => Some(1),
+                    _ => None,
+                };
+                // Without a call, nothing can change a variable meanwhile.
+                let mut is_calm = true;
+                args.iter().for_each(|a| a.value.walk(&mut |x| {
+                    is_calm &= match &x.kind {
+                        ExprKind::Call { callee, .. } => matches!(&callee.kind, ExprKind::Name(n) if matches!(n.strip_prefix(crate::parser::ANY), Some("index" | "op" | "wrap"))),
+                        ExprKind::Await(_) => false,
+                        _ => true,
+                    };
+                }));
+                if let ("index", true, [object, at]) = (&name[crate::parser::ANY.len()..], self.typed.own_numpy, args) {
+                    if self.node_type(&at.value) == Type::Int {
+                        let object = self.emit_any_arg(&object.value, is_calm, ctx);
+                        return format!("rat_np_index1({}, {})", object, self.emit_value_coerced(&at.value, Some(&Type::Int), ctx));
+                    }
+                }
+                if let ("index", true, [object, CallArg { value: Expr { id, kind: ExprKind::Tuple(ks), .. }, .. }]) = (&name[crate::parser::ANY.len()..], self.typed.own_numpy, args) {
+                    // `a[i, j]` needs no tuple.
+                    if let ([i, j], false) = (&ks[..], self.typed.operator_calls.contains_key(id)) {
+                        if [i, j].iter().all(|k| self.node_type(k) == Type::Int) {
+                            let object = self.emit_any_arg(&object.value, is_calm, ctx);
+                            let [i, j] = [i, j].map(|k| self.emit_value_coerced(k, Some(&Type::Int), ctx));
+                            return format!("rat_np_index2({}, {}, {})", object, i, j);
+                        }
+                    }
+                }
+                for (i, a) in args.iter().enumerate() {
+                    if let (true, ExprKind::Str(text)) = (word == Some(i), &a.value.kind) {
+                        parts.push(format!("{:?}", text));
+                        continue;
+                    }
+                    parts.push(self.emit_any_arg(&a.value, is_calm, ctx));
+                }
+                match &name[crate::parser::ANY.len()..] {
+                    "or" => format!("{{ let __rat_l = {}.clone(); if rat_any_truth(&__rat_l) {{ __rat_l }} else {{ {}.clone() }} }}", parts[0].replacen('&', "", 1), parts[1].replacen('&', "", 1)),
+                    "and" => format!("{{ let __rat_l = {}.clone(); if rat_any_truth(&__rat_l) {{ {}.clone() }} else {{ __rat_l }} }}", parts[0].replacen('&', "", 1), parts[1].replacen('&', "", 1)),
+                    _ => match self.typed.python_watch.get(&call_id) {
+                        // The arguments are worked out first: they can use Python too.
+                        Some(watch) => {
+                            let lists: Vec<String> = watch.lists.iter().map(|n| n.to_string()).collect();
+                            let own = crate::check::copies::list_number(call_id, false);
+                            let names: Vec<String> = (0..parts.len()).map(|i| format!("__rat_a.{}", i)).collect();
+                            let call = format!("{}({})", &name["__".len()..], names.join(", "));
+                            format!("(match ({},) {{ __rat_a => {{ rat_python_watch({}, {}, &[{}]); let __rat_r = {}; rat_python_watch(0, 0, &[]); __rat_r }} }})", parts.join(", "), watch.marks, own, lists.join(", "), call)
+                        }
+                        None => format!("{}({})", &name["__".len()..], parts.join(", ")),
+                    },
+                }
+            }
+            "tuple" => format!("RatTuple {{ tuple_items: {} }}", self.emit_expr_val(&args[0].value, ctx)),
             "set" => {
                 if args.is_empty() {
                     let t = self.rt(result);
@@ -4750,6 +4926,20 @@ pub fn join_lets(temps: Vec<(String, String)>) -> String {
     temps.into_iter().map(|(n, v)| format!("let {} = {}; ", n, v)).collect()
 }
 
+/// With `--big-ints`, `value` for code that only looks at it: `(x).clone()` isn't copied then.
+fn only_read(value: String) -> String {
+    let inner = value.strip_prefix('(').and_then(|v| v.strip_suffix(").clone()"));
+    let Some(inner) = inner.filter(|v| big_ints() && !v.contains(['"', '\''])) else {
+        return value;
+    };
+    let mut depth = 0;
+    let is_whole = inner.chars().all(|c| {
+        depth += (c == '(') as i32 - (c == ')') as i32;
+        depth >= 0
+    });
+    if is_whole { format!("&({})", inner) } else { value }
+}
+
 /// The value of an index written as a number, such as `0` or `-1`.
 pub fn literal_index(index: &Expr) -> Option<i64> {
     match &index.kind {
@@ -4898,7 +5088,7 @@ pub fn constant_getter(name: &str) -> String {
 }
 
 /// The name of a class as Python shows it.
-fn short_name(class: &str) -> String {
+pub fn short_name(class: &str) -> String {
     let shown = crate::types::unmangle_display(class);
     shown.rsplit('.').next().unwrap_or_default().to_string()
 }
@@ -4943,6 +5133,7 @@ fn json_reader(t: &Type) -> String {
         Type::Optional(t) => inner("rat_json_option", t),
         Type::List(t) => inner("rat_json_list", t),
         Type::Dict(_, t) => inner("rat_json_dict", t),
+        Type::Any => "rat_json_any".to_string(),
         Type::Union(ts) => {
             // An int only becomes a float if there is no better type for it.
             let (last, first): (Vec<&Type>, Vec<&Type>) = ts.iter().partition(|t| **t == Type::Float);
@@ -4973,6 +5164,14 @@ fn hash_of(ty: &Type, x: &str) -> String {
             format!("rat_hash_all(&[{}])", parts.join(", "))
         }
         Type::None => "0".to_string(),
+        Type::Items(t) => {
+            format!("rat_hash_all(&({}).tuple_items.iter().map(|x| {}).collect::<Vec<_>>())", x, hash_of(t, "(*x)"))
+        }
         _ => format!("rat_hash_value(&{})", x),
     }
+}
+
+/// Is `e` the list inside a tuple of any length?
+fn is_tuple_list(e: &Expr) -> bool {
+    matches!(&e.kind, ExprKind::Attr { name, .. } if name == crate::check::TUPLE_ITEMS)
 }

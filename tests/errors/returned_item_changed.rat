@@ -1,0 +1,8 @@
+class Box:
+    def __init__(self):
+        self.rows: list[list[int]] = [[1], [2]]
+    def get(self, i: int) -> list[int]:
+        return self.rows[i]
+b = Box()
+b.get(0).append(9)
+print(b.rows)

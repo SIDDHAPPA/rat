@@ -1,0 +1,10 @@
+from store import Store
+s = Store()
+s.items.append(9)
+s.d["a"].append(4)
+s.d["b"] = [7]
+xs = s.items
+xs.append(10)
+ys = s.get()
+ys += [1]
+print(s.total(), s.d, xs)

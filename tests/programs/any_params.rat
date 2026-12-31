@@ -1,0 +1,17 @@
+from typing import Any
+def add(x: Any, v: Any):
+    x.append(v)
+a: Any = [1]
+add(a, 2)
+add(a, a)
+print(len(a), a[1])
+def deep(x: Any):
+    add(x, 9)
+b: Any = []
+deep(b)
+print(b)
+print(a)
+d: Any = {"k": 1}
+d["d"] = d
+d["a"] = a
+print(d)

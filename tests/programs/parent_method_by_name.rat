@@ -1,0 +1,12 @@
+class A:
+    def __init__(self, n: int):
+        self.n = n
+    def hi(self) -> str:
+        return f"A{self.n}"
+class B(A):
+    def __init__(self, n: int):
+        A.__init__(self, n)
+        self.k = 1
+    def hi(self) -> str:
+        return "B" + A.hi(self)
+print(B(3).hi())

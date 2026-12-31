@@ -1,0 +1,6 @@
+from store import Store
+s = Store()
+xs = [5]
+s.items = xs
+s.items.append(6)
+print(xs)

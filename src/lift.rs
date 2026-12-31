@@ -29,6 +29,25 @@ struct Lifter<'a> {
     diags: Vec<Diagnostic>,
 }
 
+/// All classes above each class, without copies.
+fn classes_above(program: &Program) -> HashMap<String, Vec<String>> {
+    let classes = program.items.iter().filter_map(|i| match i {
+        TopItem::Class(c) => Some((c.name.as_str(), c.base.as_ref().map(|(b, _)| b.as_str()))),
+        _ => None,
+    });
+    let bases: HashMap<&str, Option<&str>> = classes.collect();
+    let line = |class: &str| {
+        let mut out = Vec::new();
+        let mut at = bases.get(class).copied().flatten();
+        while let Some(base) = at {
+            out.push(crate::bases::original(base).to_string());
+            at = bases.get(base).copied().flatten();
+        }
+        out
+    };
+    bases.keys().map(|c| (c.to_string(), line(c))).collect()
+}
+
 pub fn lift_methods(program: &mut Program, protocols: &HashSet<String>) -> Result<(), Vec<Diagnostic>> {
     let mut next_id = program.next_id;
     let mut lifter = Lifter { next_id: &mut next_id, diags: Vec::new() };
@@ -36,10 +55,11 @@ pub fn lift_methods(program: &mut Program, protocols: &HashSet<String>) -> Resul
     // The `async` methods of every class with a base: (base, class, method).
     let mut inherited: Vec<(String, String, FnDef)> = Vec::new();
     lifter.check_overrides(program);
+    let above = classes_above(program);
     for item in &mut program.items {
-        let (name, type_params, methods, base) = match item {
-            TopItem::Class(c) => (&c.name, &c.type_params, &mut c.methods, c.base.as_ref()),
-            TopItem::Enum(e) => (&e.name, &e.type_params, &mut e.methods, None),
+        let (name, type_params, methods) = match item {
+            TopItem::Class(c) => (&c.name, &c.type_params, &mut c.methods),
+            TopItem::Enum(e) => (&e.name, &e.type_params, &mut e.methods),
             _ => continue,
         };
         let (moved, kept) = std::mem::take(methods).into_iter().partition(|m: &FnDef| m.is_async || m.is_generator);
@@ -50,7 +70,7 @@ pub fn lift_methods(program: &mut Program, protocols: &HashSet<String>) -> Resul
                 lifter.error(format!("a protocol can't have {} yet", what), m.name_span);
                 continue;
             }
-            if let Some((base, _)) = base {
+            for base in above.get(name).into_iter().flatten() {
                 inherited.push((base.clone(), name.clone(), m.clone()));
             }
             lifted.extend(lifter.lift(name, type_params, m));
@@ -90,7 +110,7 @@ impl Lifter<'_> {
             })
             .collect();
         for c in classes.values() {
-            let base = c.base.as_ref().and_then(|(b, _)| classes.get(b.as_str()));
+            let base = c.base.as_ref().and_then(|(b, _)| classes.get(crate::bases::original(b)));
             for (m, old) in c.methods.iter().filter_map(|m| {
                 let old = base?.methods.iter().find(|old| old.name == m.name)?;
                 let is_same = old.is_async == m.is_async && old.is_generator == m.is_generator;

@@ -1,0 +1,24 @@
+import copy
+from store import Store
+s = Store()
+xs: list[int] = copy.deepcopy(s.items)
+xs.append(4)
+ys = [1]
+s.items = ys[:]
+ys.append(2)
+print(s.total(), xs, ys)
+zs = [3, 4]
+s.items = zs
+print(s.total(), zs, len(zs))
+qs: list[int] = s.items
+print(s.total(), qs)
+for i in range(3):
+    now: list[int] = s.items
+    print(now)
+    s.items.append(i)
+def f(s: Store) -> list[int]:
+    r: list[int] = s.items
+    r2: list[int] = list(s.items)
+    r2.append(100)
+    return r2
+print(f(s))

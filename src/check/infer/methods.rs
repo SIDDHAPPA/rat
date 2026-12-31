@@ -8,6 +8,9 @@ use crate::parser::{CHAIN_NAME, FOLD, FORMAT};
 
 /// Classes of the bundled `collections` with a dict inside. What they don't define themselves,
 /// they do like that dict.
+const DEQUE: &str = "collections__deque";
+/// The field of a `deque` with its two lists of items.
+pub const DEQUE_SIDES: &str = "rat_sides";
 const DICT_LIKE: &[&str] = &["collections__defaultdict", "collections__Counter"];
 const COUNTER: &str = "collections__Counter";
 /// Makes sure that there is a value for a key, and gives back the object.
@@ -139,6 +142,10 @@ impl Checker<'_> {
         } else if self.is_dict_like(&found) {
             let copy = self.copy_expr(value);
             self.inner_dict(copy)
+        } else if let Some(items) = self.as_item_list(value, &found) {
+            return items;
+        } else if let Some(items) = self.check_any_items(value, &found) {
+            return items;
         } else {
             return ty;
         };
@@ -263,7 +270,26 @@ impl Checker<'_> {
 
     /// Checks `value[index]` if the class of `value` defines it.
     pub(super) fn check_subscript(&mut self, expr: &Expr, value: &Expr, index: &Expr, ty: &Type) -> Option<Type> {
-        let new = if self.has_special(ty, "__getitem__") {
+        let is_deque = matches!(ty, Type::GenericClass(c, items) if c == DEQUE && items.iter().any(|t| t.is_mutable_value()));
+        let mut is_simple = true;
+        index.walk(&mut |e| match &e.kind {
+            ExprKind::Call { callee, .. } => is_simple &= matches!(&callee.kind, ExprKind::Name(n) if n == "len"),
+            ExprKind::Await(_) => is_simple = false,
+            _ => {}
+        });
+        let new = if is_deque && is_simple {
+            // The place itself, so that `d[0].append(x)` changes the item.
+            let span = expr.span;
+            let mut part = |method: &str| {
+                let (object, index) = (self.copy_expr(value), self.copy_expr(index));
+                self.method_call(object, method, vec![index], span)
+            };
+            let (side, offset) = (part("side"), part("offset"));
+            let object = self.copy_expr(value);
+            let sides = self.new_expr(ExprKind::Attr { value: Box::new(object), name: DEQUE_SIDES.to_string() }, span);
+            let items = self.new_expr(ExprKind::Index { value: Box::new(sides), index: Box::new(side) }, span);
+            self.new_expr(ExprKind::Index { value: Box::new(items), index: Box::new(offset) }, span)
+        } else if self.has_special(ty, "__getitem__") {
             let (object, index) = (self.copy_expr(value), self.copy_expr(index));
             self.method_call(object, "__getitem__", vec![index], expr.span)
         } else if self.is_dict_like(ty) {
@@ -484,7 +510,7 @@ impl Checker<'_> {
         is_object.then_some((value, index, ty))
     }
 
-    fn put_stmt(&mut self, stmt: &Stmt, kind: StmtKind) {
+    pub(super) fn put_stmt(&mut self, stmt: &Stmt, kind: StmtKind) {
         let new = Stmt { id: self.synthetic_id(), kind, span: stmt.span };
         self.check_stmt(&new);
         self.typed.operator_stmts.insert(stmt.id, new);
@@ -632,7 +658,14 @@ impl Checker<'_> {
     /// The type of `value` as a condition, if its class has `__bool__` or `__len__`.
     pub(super) fn as_condition(&mut self, value: &Expr, ty: &Type) -> Option<Type> {
         let object = |c: &mut Self| c.copy_expr(value);
-        let new = if self.has_special(ty, "__bool__") {
+        let new = if matches!(ty, Type::Items(_)) {
+            let object = object(self);
+            let left = Box::new(self.hidden_call("len", vec![object]));
+            let zero = self.new_expr(ExprKind::Int(0), value.span);
+            self.new_expr(ExprKind::Compare { left, ops: vec![(CmpOp::NotEq, zero)] }, value.span)
+        } else if *ty == Type::Any {
+            self.any_condition(value)
+        } else if self.has_special(ty, "__bool__") {
             let object = object(self);
             self.method_call(object, "__bool__", Vec::new(), value.span)
         } else if self.is_dict_like(ty) || self.has_special(ty, "__len__") {
@@ -655,6 +688,11 @@ impl Checker<'_> {
         self.diags.truncate(errors);
         if matches!(ty, Type::Bool | Type::Unknown | Type::Var(_)) {
             return None;
+        }
+        if self.has_python && ty == Type::Any {
+            let args = vec![self.copy_expr(left), self.copy_expr(right)];
+            let new = self.any_call(if op == BinOp::Or { "or" } else { "and" }, args, e.span);
+            return Some(self.put_instead(e.id, new));
         }
         let either = |c: &mut Self, left: &Expr| {
             let (cond, again, right) = (c.copy_expr(left), c.copy_expr(left), c.copy_expr(right));
@@ -694,7 +732,7 @@ impl Checker<'_> {
 
     /// Checks an f-string with a value whose class has `__format__`.
     pub(super) fn check_formats(&mut self, e: &Expr, parts: &[FStringPart]) -> Option<Type> {
-        if !self.typed.func_sigs.keys().any(|k| k.ends_with("__format__")) {
+        if !self.has_python && !self.typed.func_sigs.keys().any(|k| k.ends_with("__format__")) {
             return None;
         }
         let mut new = Vec::new();
@@ -708,6 +746,11 @@ impl Checker<'_> {
             let ty = self.check_expr(expr, None, false);
             let ty = self.store.deep_resolve(&ty);
             self.diags.truncate(errors);
+            if let Some(text) = self.python_format(expr, format_spec.as_deref().unwrap_or_default(), &ty) {
+                is_changed = true;
+                new.push(FStringPart::Expr { expr: Box::new(text), format_spec: None, spec_span: None });
+                continue;
+            }
             let value = self.copy_expr(expr);
             if !self.has_special(&ty, "__format__") {
                 new.push(FStringPart::Expr { expr: Box::new(value), format_spec: format_spec.clone(), spec_span: None });

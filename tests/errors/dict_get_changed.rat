@@ -1,0 +1,4 @@
+d = {"a": [1]}
+d.get("a", []).append(2)
+max(d.values()).append(3)
+print(d)

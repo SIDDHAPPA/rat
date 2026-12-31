@@ -1,0 +1,2 @@
+this changes the value that `get` gives, but not `b.ps[...]`, which has its own copy
+10:1

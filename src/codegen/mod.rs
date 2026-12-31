@@ -1,6 +1,8 @@
+mod big;
 pub mod expr;
 pub mod stmt;
 mod giving;
+pub mod debug;
 mod raising;
 mod resized;
 
@@ -13,7 +15,7 @@ use crate::check::{CallKind, FuncSig, ParamMode, Typed, GLOBALS_ID, TOPLEVEL_ID}
 use crate::nest::is_shared;
 use crate::scope::original_names;
 use crate::diagnostics::SourceMap;
-use crate::types::{escape_rust_ident, escape_rust_type_name, unmangle_display, Type};
+use crate::types::{big_ints, escape_rust_ident, escape_rust_type_name, unmangle_display, Type};
 use std::collections::{HashMap, HashSet};
 
 use crate::check::hashable::HASHABLE;
@@ -34,6 +36,16 @@ pub struct Codegen<'a> {
     pub typed: &'a Typed,
     pub source_map: Option<&'a SourceMap>,
     pub last_loc: (&'a str, usize),
+    /// Does the program get a debugger? Then no variable loses its value to another place.
+    pub debugs: bool,
+    /// Does the function that is being written have a `RatFrame`?
+    pub has_frame: bool,
+    pub last_line: (&'a str, usize),
+    /// Variables that got a value since the last line that the debugger knows.
+    pub new_names: Vec<String>,
+    pub debug_lines: debug::Lines,
+    /// The classes with a function that shows their fields.
+    pub looks: std::collections::BTreeSet<String>,
     pub out: String,
     pub indent: usize,
     pub tmp_counter: u32,
@@ -189,6 +201,12 @@ pub fn generate_with_mode(
         typed,
         source_map,
         last_loc: ("", 0),
+        debugs: debug::has_debugger(program, typed),
+        has_frame: false,
+        last_line: ("", 0),
+        new_names: Vec::new(),
+        debug_lines: Default::default(),
+        looks: Default::default(),
         out: String::new(),
         indent: 0,
         tmp_counter: 0,
@@ -221,16 +239,45 @@ pub fn generate_with_mode(
     };
 
     cg.self_reads = find_self_reads(&cg, program);
-    cg.giving = find_giving(&cg, program);
+    match cg.debugs {
+        // Exceptions unwind, so that the debugger sees where they come from.
+        true => cg.raising = Default::default(),
+        false => cg.giving = find_giving(&cg, program),
+    }
 
     cg.line("#![allow(warnings, arithmetic_overflow, unconditional_panic)]");
     // Long expressions become deeply nested macros.
     cg.line("#![recursion_limit = \"8192\"]");
-    cg.out.push_str(PRELUDE);
+    match cg.debugs {
+        true => {
+            cg.out.push_str(PRELUDE);
+            cg.out.push_str(include_str!("../runtime/debug.rs"));
+        }
+        false => cg.out.push_str(PRELUDE),
+    }
     if !typed.shared.is_empty() {
         cg.out.push_str(include_str!("../runtime/shared.rs"));
         let uses_deepcopy = typed.call_info.values().any(|c| matches!(&c.kind, CallKind::UserFn(f) if f == "copy__deepcopy"));
         cg.line(&format!("const RAT_USES_DEEPCOPY: bool = {};", uses_deepcopy));
+    }
+    if typed.has_any_type {
+        cg.out.push_str(include_str!("../runtime/any.rs"));
+        let uses_deepcopy = typed.call_info.values().any(|c| matches!(&c.kind, CallKind::UserFn(f) if f == "copy__deepcopy"));
+        cg.line(&format!("const RAT_ANY_DEEPCOPY: bool = {};", uses_deepcopy));
+        if !typed.own_numpy {
+            cg.out.push_str(include_str!("../runtime/no_numpy.rs"));
+        }
+        if typed.own_numpy {
+            cg.line(crate::driver::NUMPY_CRATE);
+            cg.out.push_str(include_str!("../runtime/numpy.rs"));
+        } else if typed.has_python {
+            cg.line("const RAT_PYTHON: bool = true;");
+            cg.line(&format!("const RAT_PYTHON_HELPER: &str = {:?};", include_str!("../runtime/python_helper.py")));
+            cg.line(&format!("const RAT_PYTHON_ERRORS: &str = {:?};", crate::check::BUILTIN_EXCEPTIONS.join(",")));
+            cg.out.push_str(include_str!("../runtime/python.rs"));
+        } else {
+            cg.out.push_str(include_str!("../runtime/no_python.rs"));
+        }
     }
     let uses = |modules: &str| {
         let is_in = |name: &str| modules.split(' ').any(|m| name.starts_with(m));
@@ -255,9 +302,16 @@ pub fn generate_with_mode(
         ("web__", include_str!("../runtime/web.rs")),
     ] {
         if uses(module) {
-            cg.out.push_str(code);
+            match big_ints() {
+                true => cg.out.push_str(&big::module(module, code)),
+                false => cg.out.push_str(code),
+            }
         }
     }
+    if typed.has_any_type && uses("json__ requests__") {
+        cg.out.push_str(include_str!("../runtime/any_json.rs"));
+    }
+    let runtime_end = cg.out.len();
     let uses_rust = |i: &TopItem| match i {
         TopItem::ExternFunc(f) => !crate::modules::is_bundled_name(&f.name),
         i => matches!(i, TopItem::RustUse { .. } | TopItem::CrateDep { .. }),
@@ -318,13 +372,15 @@ pub fn generate_with_mode(
     // Emit classes first (skipping user exception classes and protocols).
     for item in &program.items {
         if let TopItem::Class(c) = item {
-            if !typed.classes.contains_key(&c.name) {
+            if !typed.classes.contains_key(&c.name) || crate::bases::is_copy(&c.name) {
                 continue;
             }
             cg.emit_class(c);
             cg.out.push('\n');
         }
     }
+
+    cg.emit_looks(program);
 
     // Emit algebraic enums.
     for item in &program.items {
@@ -342,6 +398,10 @@ pub fn generate_with_mode(
         cg.out.push('\n');
     }
     cg.emit_class_views();
+    if typed.has_any_type {
+        cg.emit_any_classes();
+        cg.emit_any_views();
+    }
     cg.emit_union();
 
     // Emit protocol traits, trait impls, and protocol dynamic-dispatch enums.
@@ -384,6 +444,8 @@ pub fn generate_with_mode(
         cg.last_loc = ("", 0);
         let ctx = FnCtx::empty();
         cg.emit_hoisted_locals(TOPLEVEL_ID, &ctx);
+        cg.emit_toplevel_frame(TOPLEVEL_ID, &ctx);
+        cg.last_line = ("", 0);
         for s in top_stmts {
             cg.emit_stmt(s, &ctx);
         }
@@ -392,8 +454,21 @@ pub fn generate_with_mode(
         cg.out.push('\n');
     }
 
+    let program_end = cg.out.len();
+    if cg.debugs {
+        let table = cg.debug_table();
+        cg.out.push_str(&table);
+    }
     if ["RatBytes", "rat_bytes", "rat_text_encode", "rat_bin_", "rat_open_binary", "rat_int_"].iter().any(|n| cg.out.contains(n)) {
         cg.out.push_str(include_str!("../runtime/bytes.rs"));
+    }
+    if big_ints() {
+        let mut runtime = cg.out[..runtime_end].to_string();
+        runtime.push_str(&cg.out[program_end..]);
+        let (program, more) = big::replace_ints(&cg.out[runtime_end..program_end], &runtime);
+        runtime = runtime.replace("const RAT_BIG_INTS: bool = false;", "const RAT_BIG_INTS: bool = true;");
+        runtime.push_str(&big::runtime_for(&runtime));
+        cg.out = format!("{}\n{}\n{}", runtime, more, program);
     }
 
     // Emit entry point.
@@ -405,6 +480,9 @@ pub fn generate_with_mode(
     cg.line("fn rat_start() {");
     cg.indent += 1;
     cg.line("rat_init();");
+    if cg.debugs {
+        cg.line("rat_debug_start();");
+    }
     match mode {
         CodegenMode::TestHarness(tests) => {
             if has_top_stmts {
@@ -736,9 +814,10 @@ impl<'a> Codegen<'a> {
             lines.push("}".to_string());
         }
         if self.is_key_type(type_name) && self.typed.has_own_hash(type_name) {
+            let hash = if big_ints() { "self.__hash__().hash(h)" } else { "h.write_i64(self.__hash__())" };
             lines.push(format!("impl Eq for {} {{}}", rust_type));
             lines.push(format!("impl std::hash::Hash for {} {{", rust_type));
-            lines.push("    fn hash<H: std::hash::Hasher>(&self, h: &mut H) { h.write_i64(self.__hash__()); }".to_string());
+            lines.push(format!("    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {{ {}; }}", hash));
             lines.push("}".to_string());
             // Any order will do for a set, if only equal values are the same.
             lines.push(format!("impl Ord for {} {{", rust_type));
@@ -873,6 +952,20 @@ impl RatShow for RatUnion {{
         for l in code.lines().filter(|l| !l.is_empty()) {
             self.line(l);
         }
+        if self.typed.has_any_type {
+            let is_plain = |t: &Type| !matches!(t, Type::GenericClass(..) | Type::Exception | Type::Fn(..) | Type::Task(_) | Type::Gen(_) | Type::Mutex(_));
+            let into: String = members.iter().filter(|(_, t)| is_plain(t)).map(|(v, _)| format!("Self::{v}(x) => x.into_any(), ")).collect();
+            let from: String = members
+                .iter()
+                .filter(|(_, t)| is_plain(t) && ***t != Type::Float)
+                .chain(members.iter().filter(|(_, t)| ***t == Type::Float))
+                .map(|(v, t)| match t.is_boxed_member() {
+                    true => format!("if let Some(x) = RatAnyValue::from_any(v) {{ return Some(Self::{v}(std::boxed::Box::new(x))); }} "),
+                    false => format!("if let Some(x) = RatAnyValue::from_any(v) {{ return Some(Self::{v}(x)); }} "),
+                })
+                .collect();
+            self.line(&format!("impl RatAnyValue for RatUnion {{ fn into_any(self) -> RatAny {{ match self {{ {into} _ => RatAny::None }} }} fn from_any(v: &RatAny) -> Option<Self> {{ {from} None }} }}"));
+        }
         if self.typed.func_sigs.contains_key("json__dumps") {
             self.line("impl RatJson for RatUnion {");
             self.line("    fn write_json(&self, w: &mut RatJsonWriter) {");
@@ -888,6 +981,104 @@ impl RatShow for RatUnion {{
             self.line("}");
         }
         self.out.push('\n');
+    }
+
+    /// What a `RatAny` needs to know about the classes and enums of the program.
+    fn emit_any_classes(&mut self) {
+        let mut lines = Vec::new();
+        let into = "fn into_any(self) -> RatAny";
+        let from = "fn from_any(v: &RatAny) -> Option<Self>";
+        let mut names: Vec<(&String, Type)> = Vec::new();
+        for (name, c) in &self.typed.classes {
+            if c.type_params.is_empty() && !crate::bases::is_copy(name) {
+                names.push((name, Type::Class(name.clone())));
+            }
+        }
+        for (name, e) in &self.typed.enums {
+            if e.type_params.is_empty() {
+                names.push((name, Type::Enum(name.clone(), Vec::new())));
+            }
+        }
+        names.sort_by_key(|(n, _)| n.to_string());
+        for (name, ty) in &names {
+            let rt = match ty {
+                Type::Class(_) => escape_rust_type_name(name),
+                ty => self.rt(ty),
+            };
+            let bases: Vec<String> = names
+                .iter()
+                .filter(|(n, _)| n == name || matches!(ty, Type::Class(_)) && self.is_instance_class(name, n))
+                .map(|(n, _)| format!("{:?}", unmangle_display(n)))
+                .collect();
+            let shown = unmangle_display(name);
+            let has_own_truth = ["__bool__", "__len__"].iter().any(|m| {
+                matches!(ty, Type::Class(_))
+                    && names.iter().any(|(n, _)| (n == name || self.is_instance_class(name, n)) && self.typed.func_sigs.keys().any(|k| *k == format!("{}::{}", n, m) || *k == crate::lift::method_fn(n, m)))
+            });
+            let truth = match has_own_truth {
+                true => format!("rat_raise(\"TypeError\", \"check the type of this `{}` with isinstance before using it as a condition\".to_string())", shown),
+                false => "true".to_string(),
+            };
+            lines.push(format!("impl RatAnyClass for {rt} {{ fn class(&self) -> &'static str {{ {shown:?} }} fn is_a(&self, name: &str) -> bool {{ matches!(name, {}) }} fn same(&self, other: &Self) -> bool {{ self == other }} fn truth(&self) -> bool {{ {truth} }} }}", bases.join(" | ")));
+            lines.push(format!("impl RatAnyValue for {rt} {{ {into} {{ rat_any_object(self) }} {from} {{ v.object::<Self>().cloned() }} }}"));
+        }
+        for (holder, classes) in self.typed.holders() {
+            let arms: Vec<String> = classes
+                .iter()
+                .filter(|c| !crate::bases::is_copy(c))
+                .map(|c| format!("{}::{}(x) => x.into_any(),", holder, escape_rust_type_name(c)))
+                .collect();
+            let tries: Vec<String> = classes
+                .iter()
+                .filter(|c| !crate::bases::is_copy(c))
+                .map(|c| {
+                    let rc = escape_rust_type_name(c);
+                    format!("if let Some(x) = v.object::<{}>() {{ return Some({}::{}({})); }}", rc, holder, rc, self.held(c, "x.clone()"))
+                })
+                .collect();
+            lines.push(format!("impl RatAnyValue for {holder} {{ {into} {{ match self {{ {} _ => RatAny::None }} }} {from} {{ {} None }} }}", arms.join(" "), tries.join(" ")));
+        }
+        for l in lines {
+            self.line(&l);
+        }
+    }
+
+    /// The object in a `RatAny` seen as a `class`, after `isinstance`.
+    fn emit_any_views(&mut self) {
+        let classes: std::collections::BTreeSet<String> = self
+            .typed
+            .narrowed_class
+            .values()
+            .filter(|(t, c)| *t == Type::Any && self.typed.classes.contains_key(c))
+            .map(|(_, c)| c.clone())
+            .collect();
+        for class in classes {
+            let rc = escape_rust_type_name(&class);
+            let fail = format!("rat_raise(\"TypeError\", \"not a {}\".to_string())", unmangle_display(&class));
+            let mut lines = Vec::new();
+            if self.typed.dyn_classes.contains(&class) {
+                let to = format!("{}Dyn", rc);
+                let subclasses = self.typed.class_descendants.get(&class).into_iter().flatten();
+                let (mut reads, mut writes) = (String::new(), String::new());
+                for c in std::iter::once(&class).chain(subclasses).filter(|c| !crate::bases::is_copy(c)) {
+                    let n = escape_rust_type_name(c);
+                    let read = self.held(c, "unsafe { std::ptr::read(p) }");
+                    let object = if self.boxed_classes.contains(c) { "*o" } else { "o" };
+                    reads.push_str(&format!("if let Some(p) = self.object_ptr::<{n}>() {{ return RatView::new({to}::{n}({read})); }} "));
+                    writes.push_str(&format!("if let Some(p) = self.object_ptr::<{n}>() {{ return RatAnyViewMut {{ value: std::mem::ManuallyDrop::new({to}::{n}({read})), back: std::boxed::Box::new(move |v| if let {to}::{n}(o) = v {{ unsafe {{ std::ptr::write(p, {object}) }} }}) }}; }} "));
+                }
+                lines.push(format!("fn __rat_as_{rc}(&self) -> RatView<'_, {to}> {{ {reads} {fail} }}"));
+                lines.push(format!("fn __rat_as_{rc}_mut(&mut self) -> RatAnyViewMut<{to}> {{ {writes} {fail} }}"));
+            } else {
+                lines.push(format!("fn __rat_as_{rc}(&self) -> &{rc} {{ self.object::<{rc}>().unwrap_or_else(|| {fail}) }}"));
+                lines.push(format!("fn __rat_as_{rc}_mut(&mut self) -> &mut {rc} {{ match self.object_ptr::<{rc}>() {{ Some(p) => unsafe {{ &mut *p }}, None => {fail} }} }}"));
+            }
+            self.line("impl RatAny {");
+            for l in &lines {
+                self.line(l);
+            }
+            self.line("}");
+        }
     }
 
     /// Methods that see a value of a base class or protocol as one of its classes,
@@ -1865,6 +2056,7 @@ impl {cname} {{
         let needs_stack_check = self.typed.recursive_fns.contains(sig_key);
         self.tmp_counter = 0;
         self.last_loc = ("", 0);
+        self.last_line = ("", 0);
         self.rebound_params = self.typed.rebound_params.get(sig_key).cloned().unwrap_or_default();
 
         let mut params = Vec::new();
@@ -1953,6 +2145,7 @@ impl {cname} {{
             }
             self.emit_shared(f, sig, class_name);
             self.emit_hoisted_locals(f.id, &ctx);
+            self.emit_frame(f, sig_key, &ctx);
             self.line("'rat_body: {");
             self.indent += 1;
             if needs_stack_check {
@@ -1987,6 +2180,7 @@ impl {cname} {{
             }
             self.emit_shared(f, sig, class_name);
             self.emit_hoisted_locals(f.id, &ctx);
+            self.emit_frame(f, sig_key, &ctx);
             self.emit_block(&f.body, &ctx);
             if self.returns_err && matches!(sig.ret, Type::Optional(_) | Type::None) {
                 self.line("return Ok(Default::default());");

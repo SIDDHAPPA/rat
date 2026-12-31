@@ -115,7 +115,7 @@ impl Found {
     pub fn choose(&self, left: &[(String, Span)]) -> HashMap<String, TypeAnnKind> {
         let fits = |id: &str, ty: &Type| {
             let is_tuple = split(id).is_some_and(|(_, name)| name.eq_ignore_ascii_case(TUPLE));
-            !ty.has_unresolved_var() && ty.with_params_as("") == *ty && (!is_tuple || matches!(ty, Type::Tuple(_)))
+            !ty.has_unresolved_var() && ty.with_params_as("") == *ty && (!is_tuple || matches!(ty, Type::Tuple(_) | Type::Items(_)))
         };
         let pick = |get: &dyn Fn(&str) -> Option<Type>| -> HashMap<String, TypeAnnKind> {
             left.iter()

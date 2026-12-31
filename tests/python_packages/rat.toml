@@ -1,0 +1,2 @@
+[python]
+packages = ["numpy", "mine", "store", "decimal", "fractions", "difflib"]

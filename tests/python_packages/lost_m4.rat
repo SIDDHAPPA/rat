@@ -1,0 +1,9 @@
+from store import Store
+def f(s: Store) -> list[int]:
+    return s.items
+def g(s: Store) -> None:
+    s.items.append(1)
+s = Store()
+a = f(s)
+g(s)
+print(a)

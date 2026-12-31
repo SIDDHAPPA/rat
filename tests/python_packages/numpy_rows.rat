@@ -1,0 +1,16 @@
+import numpy as np
+m = np.arange(6).reshape(2, 3)
+rows: list[list[int]] = m.tolist()
+rows[0].append(7)
+for row in m.tolist():
+    r: list[int] = row
+    r.append(1)
+    print(r)
+b = m.tolist()
+c: list[int] = b[0]
+c.append(5)
+print(m.sum(), rows, c)
+xs = [1.5, 2.5]
+for i in range(3):
+    xs.append(float(np.mean(xs)))
+print(xs, np.sum(xs))

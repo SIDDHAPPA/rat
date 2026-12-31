@@ -1,0 +1,25 @@
+class M:
+    def __init__(self):
+        self.g = [[1, 2], [3, 4]]
+        self.d = {"a": {"b": 1}}
+        self.n = 0
+    def nxt(self) -> int:
+        self.n += 1
+        self.g = [[self.n * 10, 5], [self.n * 10 + 1, 6]]
+        return 0
+    def key(self) -> str:
+        self.n += 1
+        self.d = {"a": {"b": self.n * 100}}
+        return "b"
+    def go(self) -> int:
+        return self.g[self.nxt()][self.nxt()]
+m = M()
+print(m.g[m.nxt()][m.nxt()], m.g)
+print(m.go(), m.g)
+print(m.g[0][m.nxt()], m.g)
+print(m.g[m.nxt()][0], m.g)
+print(m.d["a"][m.key()], m.d)
+def set_it(m: M) -> int:
+    return m.nxt()
+print(m.g[set_it(m)][set_it(m)], m.g)
+print(m.g[m.nxt()][m.nxt()] + m.g[m.nxt()][m.nxt()], m.g)

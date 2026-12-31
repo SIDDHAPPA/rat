@@ -1,0 +1,15 @@
+class M:
+    def __init__(self):
+        self.g = [[1, 2], [3, 4]]
+        self.n = 0
+    def nxt(self) -> int:
+        self.n += 1
+        self.g = [[self.n * 10, 5], [self.n * 10 + 1, 6]]
+        return self.n % 2
+m = M()
+m.g[m.nxt()][m.nxt()] = 99
+print(m.g)
+m.g[m.nxt()][m.nxt()] += 1
+print(m.g)
+m.g[m.nxt()].append(m.nxt())
+print(m.g)

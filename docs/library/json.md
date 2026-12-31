@@ -44,7 +44,7 @@ print(json.dumps({"width": 80}, indent=2))
 
 ### `loads(text: str) -> T`
 
-Reads JSON text. Rat needs to know which type to expect, so write it at the variable: `x: list[int] = json.loads(text)`. If the text isn't JSON, it raises `JSONDecodeError`.
+Reads JSON text. Write the type that you expect at the variable: `x: list[int] = json.loads(text)`. Then Rat checks the text while it reads, and the values are as fast as others. Without a type, the result is [`Any`](../09-types.md#any). If the text isn't JSON, it raises `JSONDecodeError`.
 
 ### `load(file: File) -> T`
 

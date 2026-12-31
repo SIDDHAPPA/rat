@@ -1,0 +1,5 @@
+from typing import Any
+xs = [1, 2]
+d: dict[str, Any] = {"a": xs}
+d["a"].append(3)
+print(xs)

@@ -1,0 +1,16 @@
+from typing import Iterator
+class Box:
+    def __init__(self):
+        self.rows: list[list[int]] = [[1], [2]]
+    def __iter__(self) -> Iterator[list[int]]:
+        for r in self.rows:
+            yield r
+    def each(self) -> Iterator[list[int]]:
+        yield self.rows[0]
+b = Box()
+for r in b:
+    r.append(9)
+print(b.rows)
+for r in b.each():
+    r.append(8)
+print(b.rows)

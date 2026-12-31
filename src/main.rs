@@ -1,5 +1,6 @@
 use rat_lang::diagnostics::render_with;
 use rat_lang::driver::{compile_project_to_binary, run_binary};
+use rat_lang::types::{set_big_ints, set_debugs};
 use rat_lang::{compile_project_ext, compile_test_project_ext, fmt, CompiledProject};
 use std::collections::HashSet;
 use std::fs;
@@ -12,14 +13,26 @@ Rat — Python syntax, Rust speed and safety
 Usage:
     rat run <file.rat> [args...]     Compile and run a Rat program
     rat build <file.rat> [-o out]    Compile a Rat program to a native binary
+    rat debug <file.rat> [args...]   Run it line by line, and look at the variables
     rat emit <file.rat>              Print the generated Rust source
     rat check <file.rat>             Type-check without compiling
     rat test [path]                  Discover and run `def test_*()` tests
     rat fmt [--check] <path...>      Format Rat source files
     rat lsp                          Start the built-in LSP server (stdio)
+    rat dap                          Start the debugger for editors (stdio)
     rat --version                    Print version
     rat help                         Show this message
+
+Packages:
+{}
+Options:
+    --big-ints                       Whole numbers of any size, as in Python, which are slower
+                                     (after `run`, `debug`, `build`, `check`, `emit` or `test`)
 ";
+
+fn usage() -> String {
+    USAGE.replacen("{}", rat_lang::packages::USAGE, 1)
+}
 
 fn read_source(path: &str) -> Result<String, ExitCode> {
     fs::read_to_string(path).map_err(|e| {
@@ -55,9 +68,14 @@ fn main() -> ExitCode {
 }
 
 fn run_command() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // Only before the file: what is after it belongs to the program.
+    if args.get(1).is_some_and(|a| a == "--big-ints") && matches!(args[0].as_str(), "run" | "debug" | "build" | "check" | "emit" | "test" | "lsp") {
+        args.remove(1);
+        set_big_ints(true);
+    }
     if args.is_empty() {
-        eprint!("{}", USAGE);
+        eprint!("{}", usage());
         return ExitCode::FAILURE;
     }
 
@@ -66,8 +84,18 @@ fn run_command() -> ExitCode {
             println!("rat {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
+        command @ ("new" | "add" | "remove" | "install" | "update") => match rat_lang::packages::run(command, &args[1..]) {
+            Ok(text) => {
+                print!("{}", text);
+                ExitCode::SUCCESS
+            }
+            Err(message) => {
+                eprintln!("error: {}", message);
+                ExitCode::FAILURE
+            }
+        },
         "help" | "--help" | "-h" => {
-            print!("{}", USAGE);
+            print!("{}", usage());
             ExitCode::SUCCESS
         }
         "check" => {
@@ -89,7 +117,16 @@ fn run_command() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        "dap" => match rat_lang::dap::run_stdio() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(msg) => {
+                eprintln!("error: {}", msg);
+                ExitCode::FAILURE
+            }
+        },
         "fmt" => {
+            // Large numbers are fine here: the option only matters for running.
+            set_big_ints(true);
             let mut check_only = false;
             let mut paths = Vec::new();
             for a in &args[1..] {
@@ -263,7 +300,8 @@ fn run_command() -> ExitCode {
                 }
             }
         }
-        "run" => {
+        "run" | "debug" => {
+            set_debugs(args[0] == "debug");
             let Some(file) = args.get(1) else {
                 eprintln!("error: missing input file");
                 return ExitCode::FAILURE;
@@ -288,7 +326,7 @@ fn run_command() -> ExitCode {
             }
         }
         other => {
-            eprintln!("error: unknown command `{}`\n\n{}", other, USAGE);
+            eprintln!("error: unknown command `{}`\n\n{}", other, usage());
             ExitCode::FAILURE
         }
     }
@@ -313,7 +351,7 @@ fn collect_rat_files(
         let p = entry.path();
         if p.is_dir() {
             let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
-            if matches!(name, "target" | ".git" | "node_modules") {
+            if matches!(name, "target" | ".git" | "node_modules" | rat_lang::packages::FOLDER) {
                 continue;
             }
             collect_rat_files(&p, tests_only, visited, out)?;

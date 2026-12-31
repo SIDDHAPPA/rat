@@ -1,0 +1,402 @@
+import numpy as np
+a = np.array([3.0, 1.0, 2.0])
+b = np.array([1, 2, 3])
+m = np.arange(12).reshape(3, 4)
+f = np.array([[1.5, 2.5], [3.5, -4.5]])
+t = np.array([True, False, True])
+q = np.array([[4.0, 1.0], [2.0, 3.0]])
+c = np.arange(24).reshape(2, 3, 4)
+def t0():
+    try:
+        print(0, repr(a[0]) + " | " + repr(a[-1]) + " | " + repr(a[5]))
+    except Exception as e:
+        print(0, 'ERR', type(e).__name__, e)
+t0()
+def t1():
+    try:
+        print(1, repr(a[1:]) + " | " + repr(a[::-1]) + " | " + repr(a[:2]) + " | " + repr(a[::2]) + " | " + repr(a[5:]))
+    except Exception as e:
+        print(1, 'ERR', type(e).__name__, e)
+t1()
+def t2():
+    try:
+        print(2, repr(m[1]) + " | " + repr(m[1, 2]) + " | " + repr(m[1][2]) + " | " + repr(m[-1, -1]) + " | " + repr(m[:, 1]) + " | " + repr(m[1:, 1:3]) + " | " + repr(m[::2, ::-1]) + " | " + repr(m[..., 1]))
+    except Exception as e:
+        print(2, 'ERR', type(e).__name__, e)
+t2()
+def t3():
+    try:
+        print(3, repr(m[3]))
+    except Exception as e:
+        print(3, 'ERR', type(e).__name__, e)
+t3()
+def t4():
+    try:
+        print(4, repr(m[0, 9]))
+    except Exception as e:
+        print(4, 'ERR', type(e).__name__, e)
+t4()
+def t5():
+    try:
+        print(5, repr(m[0, 0, 0]))
+    except Exception as e:
+        print(5, 'ERR', type(e).__name__, e)
+t5()
+def t6():
+    try:
+        print(6, repr(m[(1, 2)]))
+    except Exception as e:
+        print(6, 'ERR', type(e).__name__, e)
+t6()
+def t7():
+    try:
+        print(7, repr(m[[0, 2]]) + " | " + repr(m[[0, 2], [1, 3]]) + " | " + repr(m[:, [0, 2]]) + " | " + repr(m[[True, False, True]]) + " | " + repr(m[np.array([0, 1])]))
+    except Exception as e:
+        print(7, 'ERR', type(e).__name__, e)
+t7()
+def t8():
+    try:
+        print(8, repr(m[np.ix_([0, 2], [1, 3])]))
+    except Exception as e:
+        print(8, 'ERR', type(e).__name__, e)
+t8()
+def t9():
+    try:
+        print(9, repr(m[m > 5]) + " | " + repr(m[m[:, 0] > 3]) + " | " + repr(m[m[:, 0] > 3, 1]) + " | " + repr(a[t]) + " | " + repr(a[~t]) + " | " + repr(a[a > 100]))
+    except Exception as e:
+        print(9, 'ERR', type(e).__name__, e)
+t9()
+def t10():
+    try:
+        print(10, repr(a[[True, False]]))
+    except Exception as e:
+        print(10, 'ERR', type(e).__name__, e)
+t10()
+def t11():
+    try:
+        print(11, repr(a[1.5]))
+    except Exception as e:
+        print(11, 'ERR', type(e).__name__, e)
+t11()
+def t12():
+    try:
+        print(12, repr(a["x"]))
+    except Exception as e:
+        print(12, 'ERR', type(e).__name__, e)
+t12()
+def t13():
+    try:
+        print(13, repr(a[np.int64(1)]) + " | " + repr(a[b - 1]))
+    except Exception as e:
+        print(13, 'ERR', type(e).__name__, e)
+t13()
+def t14():
+    try:
+        print(14, repr(c[0, :, 1]) + " | " + repr(c[:, 1, :]) + " | " + repr(c[1, 1:, 2:]) + " | " + repr(c[..., 0].shape) + " | " + repr(c[0][1][2]) + " | " + repr(c[:, [0, 2], 1]))
+    except Exception as e:
+        print(14, 'ERR', type(e).__name__, e)
+t14()
+def t15():
+    try:
+        print(15, repr(c[[0, 1], :, [1, 2]]))
+    except Exception as e:
+        print(15, 'ERR', type(e).__name__, e)
+t15()
+def t16():
+    try:
+        x = np.arange(5)
+        x[0] = 9
+        print(16, repr(x))
+    except Exception as e:
+        print(16, 'ERR', type(e).__name__, e)
+t16()
+def t17():
+    try:
+        x = np.arange(5)
+        x[1:3] = 9
+        print(17, repr(x))
+    except Exception as e:
+        print(17, 'ERR', type(e).__name__, e)
+t17()
+def t18():
+    try:
+        x = np.arange(5)
+        x[1:3] = [7, 8]
+        print(18, repr(x))
+    except Exception as e:
+        print(18, 'ERR', type(e).__name__, e)
+t18()
+def t19():
+    try:
+        x = np.arange(5)
+        x[1:3] = [7, 8, 9]
+        print(19, repr(x))
+    except Exception as e:
+        print(19, 'ERR', type(e).__name__, e)
+t19()
+def t20():
+    try:
+        x = np.arange(5)
+        x[x > 2] = 0
+        print(20, repr(x))
+    except Exception as e:
+        print(20, 'ERR', type(e).__name__, e)
+t20()
+def t21():
+    try:
+        x = np.arange(5)
+        x[x > 2] *= 2
+        print(21, repr(x))
+    except Exception as e:
+        print(21, 'ERR', type(e).__name__, e)
+t21()
+def t22():
+    try:
+        x = np.arange(5)
+        x[[0, 1]] += 10
+        print(22, repr(x))
+    except Exception as e:
+        print(22, 'ERR', type(e).__name__, e)
+t22()
+def t23():
+    try:
+        x = np.arange(5)
+        x[0] = 1.9
+        print(23, repr(x))
+    except Exception as e:
+        print(23, 'ERR', type(e).__name__, e)
+t23()
+def t24():
+    try:
+        x = np.arange(5)
+        x[9] = 1
+        print(24, repr(x))
+    except Exception as e:
+        print(24, 'ERR', type(e).__name__, e)
+t24()
+def t25():
+    try:
+        x = np.arange(5)
+        x[0] = "a"
+        print(25, repr(x))
+    except Exception as e:
+        print(25, 'ERR', type(e).__name__, e)
+t25()
+def t26():
+    try:
+        x = np.zeros((2, 3))
+        x[0] = 1
+        x[:, 1] = [5, 6]
+        x[1, 2] = 7
+        print(26, repr(x))
+    except Exception as e:
+        print(26, 'ERR', type(e).__name__, e)
+t26()
+def t27():
+    try:
+        x = np.zeros((2, 3))
+        x[:] = np.arange(3)
+        print(27, repr(x))
+    except Exception as e:
+        print(27, 'ERR', type(e).__name__, e)
+t27()
+def t28():
+    try:
+        x = np.zeros((2, 3))
+        x[..., 0] = 4
+        print(28, repr(x))
+    except Exception as e:
+        print(28, 'ERR', type(e).__name__, e)
+t28()
+def t29():
+    try:
+        x = np.arange(5)
+        y = x[1:3]
+        y[0] = 100
+        print(29, repr(x))
+    except Exception as e:
+        print(29, 'ERR', type(e).__name__, e)
+t29()
+def t30():
+    try:
+        x = np.arange(5)
+        y = x[1:3].copy()
+        y[0] = 100
+        print(30, repr(x))
+    except Exception as e:
+        print(30, 'ERR', type(e).__name__, e)
+t30()
+def t31():
+    try:
+        x = np.arange(5)
+        y = x
+        y[0] = 100
+        print(31, repr(x))
+    except Exception as e:
+        print(31, 'ERR', type(e).__name__, e)
+t31()
+def t32():
+    try:
+        x = np.arange(6).reshape(2, 3)
+        y = x.T
+        y[0, 1] = 100
+        print(32, repr(x))
+    except Exception as e:
+        print(32, 'ERR', type(e).__name__, e)
+t32()
+def t33():
+    try:
+        x = np.arange(6)
+        x[1:] = x[:-1]
+        print(33, repr(x))
+    except Exception as e:
+        print(33, 'ERR', type(e).__name__, e)
+t33()
+def t34():
+    try:
+        x = np.arange(6)
+        x[::2] = -1
+        print(34, repr(x))
+    except Exception as e:
+        print(34, 'ERR', type(e).__name__, e)
+t34()
+def t35():
+    try:
+        x = np.arange(6)
+        x.fill(3)
+        print(35, repr(x))
+    except Exception as e:
+        print(35, 'ERR', type(e).__name__, e)
+t35()
+def t36():
+    try:
+        x = np.arange(6)
+        np.put(x, [0, 1], [9, 8])
+        print(36, repr(x))
+    except Exception as e:
+        print(36, 'ERR', type(e).__name__, e)
+t36()
+def t37():
+    try:
+        x = np.arange(6)
+        np.add.at(x, [0, 0], 1)
+        print(37, repr(x))
+    except Exception as e:
+        print(37, 'ERR', type(e).__name__, e)
+t37()
+def t38():
+    try:
+        x = np.arange(4.0)
+        np.copyto(x, 1)
+        print(38, repr(x))
+    except Exception as e:
+        print(38, 'ERR', type(e).__name__, e)
+t38()
+def t39():
+    try:
+        x = np.arange(4)
+        x[1:3] += 5
+        print(39, repr(x))
+    except Exception as e:
+        print(39, 'ERR', type(e).__name__, e)
+t39()
+def t40():
+    try:
+        x = np.zeros((2, 2))
+        x[0, 0] += 5
+        print(40, repr(x))
+    except Exception as e:
+        print(40, 'ERR', type(e).__name__, e)
+t40()
+def t41():
+    try:
+        print(41, repr([int(v) for v in b]))
+    except Exception as e:
+        print(41, 'ERR', type(e).__name__, e)
+t41()
+def t42():
+    try:
+        print(42, repr([v for v in b]))
+    except Exception as e:
+        print(42, 'ERR', type(e).__name__, e)
+t42()
+def t43():
+    try:
+        print(43, repr([list(r) for r in q]))
+    except Exception as e:
+        print(43, 'ERR', type(e).__name__, e)
+t43()
+def t44():
+    try:
+        print(44, repr([(i, float(v)) for i, v in enumerate(a)]))
+    except Exception as e:
+        print(44, 'ERR', type(e).__name__, e)
+t44()
+def t45():
+    try:
+        print(45, repr([(int(x), float(y)) for x, y in zip(b, a)]))
+    except Exception as e:
+        print(45, 'ERR', type(e).__name__, e)
+t45()
+def t46():
+    try:
+        print(46, repr(list(b)) + " | " + repr(tuple(b)) + " | " + repr(set(b.tolist())) + " | " + repr(sorted(b, reverse=True)))
+    except Exception as e:
+        print(46, 'ERR', type(e).__name__, e)
+t46()
+def t47():
+    try:
+        print(47, repr(2 in b) + " | " + repr(9 in b) + " | " + repr(9 not in b))
+    except Exception as e:
+        print(47, 'ERR', type(e).__name__, e)
+t47()
+def t48():
+    try:
+        print(48, repr(dict(zip(["a"], b))))
+    except Exception as e:
+        print(48, 'ERR', type(e).__name__, e)
+t48()
+def t49():
+    try:
+        print(49, repr([x.shape for x in c]))
+    except Exception as e:
+        print(49, 'ERR', type(e).__name__, e)
+t49()
+def t50():
+    try:
+        print(50, repr(list(np.ndenumerate(q))))
+    except Exception as e:
+        print(50, 'ERR', type(e).__name__, e)
+t50()
+def t51():
+    try:
+        print(51, repr(list(np.ndindex(2, 2))))
+    except Exception as e:
+        print(51, 'ERR', type(e).__name__, e)
+t51()
+def t52():
+    try:
+        x, y = np.array([1, 2])
+        print(52, repr(x + y))
+    except Exception as e:
+        print(52, 'ERR', type(e).__name__, e)
+t52()
+def t53():
+    try:
+        r, k = m.shape
+        print(53, repr(r * k))
+    except Exception as e:
+        print(53, 'ERR', type(e).__name__, e)
+t53()
+def t54():
+    try:
+        print(54, repr(m.item(5)) + " | " + repr(m.item(1, 1)))
+    except Exception as e:
+        print(54, 'ERR', type(e).__name__, e)
+t54()
+def t55():
+    try:
+        print(55, repr(b.tolist() + [4]))
+    except Exception as e:
+        print(55, 'ERR', type(e).__name__, e)
+t55()

@@ -1,3 +1,4 @@
+mod any;
 mod builtin_calls;
 pub use builtin_calls::is_json;
 mod calls;
@@ -9,11 +10,13 @@ mod facts;
 mod functions;
 mod helpers;
 mod methods;
+pub use methods::DEQUE_SIDES;
 mod operators;
 mod processes;
 mod star;
 mod stmts;
 mod system;
+mod tuples;
 mod uploads;
 
 use crate::bare::{is_bare, Found};
@@ -103,6 +106,12 @@ struct Checker<'a> {
     /// Types of operands that are part of an operator being checked.
     known_types: HashMap<NodeId, Type>,
     /// The last id given to an expression that isn't in the source.
+    /// Does the program have tuples of any length?
+    has_any_length: bool,
+    /// Does the program have an `Any`?
+    has_any_type: bool,
+    /// Then an `Any` can be a Python object.
+    has_python: bool,
     next_synthetic: u32,
     /// The position and name of the `*values` parameter of each function that has one.
     rest_params: HashMap<String, (usize, String)>,
@@ -240,6 +249,12 @@ fn infer_with(
 }
 
 fn check_all<'a>(program: &'a Program, widened: &HashSet<NodeId>, none_first: &NoneFirst) -> Checker<'a> {
+    let imports: Vec<&Stmt> = program.items.iter().filter_map(|i| match i {
+        TopItem::Stmt(s) if crate::constants::is_python_import(s) => Some(s),
+        _ => None,
+    }).collect();
+    let has_python = !imports.is_empty();
+    let own_numpy = imports.iter().any(|s| crate::constants::is_own_numpy(s));
     let mut checker = Checker {
         program,
         store: TypeStore::new(),
@@ -266,6 +281,10 @@ fn check_all<'a>(program: &'a Program, widened: &HashSet<NodeId>, none_first: &N
             user_exceptions: Vec::new(),
             dyn_classes: HashSet::new(),
             shared: HashSet::new(),
+            has_any_type: false,
+            python_watch: HashMap::new(),
+            has_python,
+            own_numpy,
             effects: Default::default(),
             same_objects: Vec::new(),
             class_descendants: HashMap::new(),
@@ -306,6 +325,9 @@ fn check_all<'a>(program: &'a Program, widened: &HashSet<NodeId>, none_first: &N
         last_loop: Default::default(),
         lost_facts: Vec::new(),
         known_types: HashMap::new(),
+        has_any_length: false,
+        has_any_type: has_python,
+        has_python,
         next_synthetic: 1 << 31,
         rest_params: HashMap::new(),
         named_rest_params: HashMap::new(),
@@ -406,6 +428,7 @@ fn finish(mut checker: Checker) -> (Result<Typed, Vec<Diagnostic>>, HashSet<Node
         *ty = checker.store.deep_resolve(ty);
     }
 
+    checker.typed.has_any_type = checker.has_any_type;
     for sig in checker.typed.func_sigs.values_mut() {
         sig.ret = checker.store.deep_resolve(&sig.ret);
         for p in &mut sig.params {

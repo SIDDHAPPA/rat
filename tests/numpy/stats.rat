@@ -1,0 +1,22 @@
+import numpy as np
+data = {"north": np.array([12.5, 15.0, 11.2, np.nan, 18.4]), "south": np.array([22.1, 19.8, 25.0, 21.3, 20.2])}
+print(f"{'region':<8}{'n':>4}{'mean':>9}{'std':>8}{'max':>7}")
+for name, v in data.items():
+    ok = v[~np.isnan(v)]
+    print(f"{name:<8}{ok.size:>4}{ok.mean():>9.2f}{ok.std(ddof=1):>8.3f}{ok.max():>7.1f}")
+    print(np.percentile(ok, [25, 50, 75]), np.nanmean(v), np.where(np.isnan(v))[0])
+scores = np.array([88, 92, 79, 93, 85, 67, 92])
+order = np.argsort(-scores, kind="stable")
+for place, i in enumerate(order[:3], 1):
+    print(place, i, scores[i])
+u, c = np.unique(scores, return_counts=True)
+print(dict(zip(u.tolist(), c.tolist())), u[c > 1])
+hist, edges = np.histogram(scores, bins=4)
+for n, lo, hi in zip(hist, edges[:-1], edges[1:]):
+    print(f"{lo:6.2f}-{hi:6.2f} {'*' * int(n)}")
+print(np.corrcoef(np.arange(7), scores).round(4))
+print(np.cumsum(scores), np.diff(scores), np.gradient(scores.astype(float)))
+w = 3
+print(np.convolve(scores, np.ones(w) / w, mode="valid").round(2))
+print(np.interp([0.5, 2.25], np.arange(7), scores), np.digitize(scores, [70, 80, 90]))
+print(np.quantile(scores, 0.9), np.median(scores), np.var(scores), np.ptp(scores))

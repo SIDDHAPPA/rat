@@ -1,0 +1,12 @@
+from typing import Any
+rows: list[Any] = [[1, 2], (3, 4), "ab"]
+for a, b in rows:
+    print(a, b)
+print([a for a, b in rows])
+v: Any = (1, "x")
+n, s = v
+print(n, s)
+try:
+    q, r, t = v
+except ValueError as e:
+    print("bad")

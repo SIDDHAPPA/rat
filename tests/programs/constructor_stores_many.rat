@@ -65,7 +65,7 @@ class H:
     def grow(self, k: int):
         t = Two(self.xs, self.ys, k % 2 == 0)
         self.xs = t.x
-        self.ys = Two(t.y, self.ys, False).x
+        self.ys = Two(t.y, self.ys, False).x[:]
         self.xs.append(k)
 
 h = H(None, None, [1], [2])

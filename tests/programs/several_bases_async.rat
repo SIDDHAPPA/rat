@@ -1,0 +1,51 @@
+import asyncio
+class Base:
+    async def run(self) -> str:
+        return "base"
+    def items(self):
+        yield "base"
+    def name(self) -> str:
+        return "base"
+class L(Base):
+    async def run(self) -> str:
+        return "L"
+    def name(self) -> str:
+        return "L>" + super().name()
+class R(Base):
+    async def run(self) -> str:
+        return "R"
+    def items(self):
+        yield "R"
+    def name(self) -> str:
+        return "R>" + super().name()
+class B1(L, R):
+    pass
+class B2(B1):
+    def name(self) -> str:
+        return "B2>" + super().name()
+    def items(self):
+        yield "B2"
+class M:
+    tag = "m"
+    @classmethod
+    def make(cls) -> str:
+        return "made"
+class Z(R, L, M):
+    def name(self) -> str:
+        return "Z"
+async def show(b: Base) -> None:
+    print(await b.run(), list(b.items()), b.name())
+async def main() -> None:
+    xs: list[Base] = [Base(), L(), R(), B1(), B2()]
+    for x in xs:
+        await show(x)
+    rs: list[R] = [R(), B1(), B2()]
+    for r in rs:
+        print(await r.run(), list(r.items()), r.name())
+asyncio.run(main())
+print(Z().name(), M.make(), Z.tag, Z().tag)
+def pick(flag: bool) -> str:
+    x = [B1(), B2()]
+    y = B1() if flag else R()
+    return x[1].name() + y.name()
+print(pick(True))

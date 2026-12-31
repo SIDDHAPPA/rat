@@ -506,7 +506,7 @@ impl<'a> Finder<'_, 'a> {
         fn is_plain(ty: &Type) -> bool {
             match ty {
                 Type::Int | Type::Float | Type::Bool | Type::Str | Type::Bytes | Type::None => true,
-                Type::List(t) | Type::Set(t) | Type::Optional(t) => is_plain(t),
+                Type::List(t) | Type::Set(t) | Type::Items(t) | Type::Optional(t) => is_plain(t),
                 Type::Dict(k, v) => is_plain(k) && is_plain(v),
                 Type::Tuple(ts) | Type::Union(ts) => ts.iter().all(is_plain),
                 _ => false,

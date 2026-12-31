@@ -1,0 +1,13 @@
+from typing import Any
+import copy
+x: Any = {"a": [1]}
+y = copy.deepcopy(x)
+y["a"].append(2)
+print(x, y)
+z = x.copy()
+z["b"] = 1
+print(x, z)
+xs = [1, 2]
+q: Any = copy.deepcopy(xs)
+q.append(3)
+print(xs, q)

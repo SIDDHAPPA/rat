@@ -1,0 +1,21 @@
+import numpy as np
+
+def kmeans(points: np.ndarray, k: int, steps: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
+    rng = np.random.default_rng(seed)
+    centers = points[rng.choice(len(points), size=k, replace=False)]
+    labels = np.zeros(len(points), dtype=int)
+    for step in range(steps):
+        dist = np.linalg.norm(points[:, None, :] - centers[None, :, :], axis=2)
+        labels = dist.argmin(axis=1)
+        new = np.array([points[labels == j].mean(axis=0) for j in range(k)])
+        if np.allclose(new, centers):
+            print("stopped after", step)
+            break
+        centers = new
+    return centers, labels
+
+rng = np.random.default_rng(0)
+points = np.vstack([rng.normal(loc=c, scale=0.3, size=(30, 2)) for c in [(0, 0), (3, 3), (0, 4)]])
+centers, labels = kmeans(points, 3, 20, 1)
+print(np.round(centers[np.lexsort(centers.T)], 3))
+print(np.bincount(labels), points.shape, labels.dtype)

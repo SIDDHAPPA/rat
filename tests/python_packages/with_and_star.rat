@@ -1,0 +1,24 @@
+
+import mine
+from mine import Box
+xs = [3, 2]
+print(mine.larger(*xs), Box(*[xs, "nm"]).name)
+with Box([]):
+    print("inside")
+b = Box([1])
+with b as c:
+    c.add(5)
+    print(len(c), c is None)
+def f(b: Box) -> int:
+    with b:
+        for i in range(3):
+            with b as q:
+                if i == 1:
+                    return len(q)
+    return 0
+print(f(b))
+try:
+    with b:
+        raise ValueError("no")
+except ValueError as e:
+    print("got", e)

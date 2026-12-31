@@ -108,6 +108,9 @@ impl<'a> Checker<'a> {
         args: &[CallArg],
         span: Span,
     ) -> Type {
+        if let Some(ty) = self.check_python_call(call_id, callee, args, span) {
+            return ty;
+        }
         if let Some(ty) = self.check_fromkeys(call_id, callee, args, span) {
             return ty;
         }
@@ -187,6 +190,12 @@ impl<'a> Checker<'a> {
                 if self.typed.func_sigs.contains_key(&function) {
                     return self.check_lifted_call(call_id, callee, value, function, args, span);
                 }
+            }
+            if let Some(ty) = self.check_any_method(call_id, (value, &rr), name, args, span) {
+                return ty;
+            }
+            if let Some(ty) = self.check_tuple_method(call_id, (value, &rr), name, args, span) {
+                return ty;
             }
             if let Some(ty) = self.check_counts_method(call_id, (value, &rr), name, args, span) {
                 return ty;
@@ -521,6 +530,9 @@ impl<'a> Checker<'a> {
                 ));
                 return Type::Bool;
             }
+            if let Some(ty) = self.check_python_isinstance(call_id, args, span) {
+                return ty;
+            }
             let ty = self.check_expr(&args[0].value, None, false);
             if let Type::Param(p) = self.store.deep_resolve(&ty) {
                 self.diags.push(Diagnostic::new(
@@ -771,6 +783,9 @@ impl<'a> Checker<'a> {
                 self.typed.operator_calls.entry(call_id).or_insert(power);
                 return ty;
             }
+        }
+        if name.starts_with(crate::parser::ANY) {
+            return self.check_any_call(call_id, name, args);
         }
         if BUILTIN_NAMES.contains(&name.as_str()) || matches!(name.as_str(), AT_LEAST | COLUMNS | EXACTLY | FORMAT | JSON_DUMPS | JSON_LOADS | MERGE | NO_NAMES | TYPE_NAME | UNPACK) {
             return self.check_builtin_call(call_id, name, args, span);
@@ -1064,6 +1079,7 @@ impl<'a> Checker<'a> {
         }
         for a in args {
             let t = self.check_expr(&a.value, Some(&Type::Float), false);
+            let t = self.out_of_any(&a.value, &Type::Float, t);
             let rt = self.store.deep_resolve(&t);
             if !rt.is_numeric() && rt != Type::Unknown {
                 self.diags.push(Diagnostic::new(
@@ -1382,16 +1398,11 @@ impl<'a> Checker<'a> {
         if self.typed.has_method(class, name) {
             return None;
         }
-        let mut owner = class.to_string();
-        let (function, prefix) = loop {
-            let find = |prefix| (format!("{}{}{}", owner, prefix, name), prefix);
-            let found = [find(STATIC), find(CLASS)].into_iter().find(|(f, _)| self.typed.func_sigs.contains_key(f));
-            match found {
-                Some(found) => break found,
-                None => owner = self.typed.class_bases.get(&owner)?.clone()?,
-            }
-        };
-        let below = self.typed.class_bases.keys().filter(|c| *c != class && self.typed.is_subtype(c, class));
+        let (owner, function, prefix) = self.typed.line_of(class).into_iter().find_map(|owner| {
+            let find = |prefix| (owner.clone(), format!("{}{}{}", owner, prefix, name), prefix);
+            [find(STATIC), find(CLASS)].into_iter().find(|(_, f, _)| self.typed.func_sigs.contains_key(f))
+        })?;
+        let below = self.typed.class_bases.keys().filter(|c| *c != class && !crate::bases::is_copy(c) && self.typed.is_subtype(c, class));
         let mut others = below.map(|c| format!("{}{}{}", c, prefix, name));
         let is_certain = match prefix {
             CLASS => owner == class && others.next().is_none(),

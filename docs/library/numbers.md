@@ -58,7 +58,30 @@ OverflowError
 1.8446744073709552e+19
 ```
 
-For larger numbers, use a `float` if about 16 exact digits are enough. For large powers with a remainder, use [`pow(a, b, mod)`](functions.md#pow).
+For large powers with a remainder, use [`pow(a, b, mod)`](functions.md#pow). If about 16 exact digits are enough, use a `float`. For everything else, there is an option:
+
+## Whole numbers of any size
+
+<!-- skip -->
+```python
+print(2 ** 100)
+print(123456789012345678901234567890 * 10)
+```
+
+```bash
+rat run --big-ints example.rat
+```
+
+```text
+1267650600228229401496703205376
+1234567890123456789012345678900
+```
+
+With `--big-ints`, every `int` in the program can have any size, as in Python. Nothing in the program changes. The option goes before the file, and `rat build`, `rat check`, `rat test` and `rat emit` have it too. A program made with `rat build --big-ints` needs no option when it runs.
+
+- **Speed:** the [ten benchmarks](https://github.com/SIDDHAPPA/rat/tree/main/benchmarks) take between the same time and 1.8 times as long. They are still 3 to 33 times as fast as in Python. Without the option, programs are as fast as before.
+- **Still 64 bits:** numbers in SQLite, as in Python, and numbers for Rust functions (`extern def`). A larger one raises `OverflowError`. To keep a larger number in a database, store it as text: `str(n)`, and `int(text)` to get it back.
+- **Editors:** in VS Code, turn on the setting `rat.bigInts`. Large numbers in the code are then no error, and the run button uses the option. Other editors can start `rat lsp --big-ints`.
 
 ## Dividing by zero
 

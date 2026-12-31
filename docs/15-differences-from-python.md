@@ -9,16 +9,15 @@ Rat looks like Python, and most simple programs give the same output in both. It
 | Types | checked while running | checked before running |
 | A variable | can change its type | keeps one type |
 | Parameters | types optional | types needed; `list` alone is enough if the calls show what it holds |
-| `int` | any size | 64 bits, `OverflowError` beyond |
+| `int` | any size | 64 bits, `OverflowError` beyond; any size with [`--big-ints`](library/numbers.md#whole-numbers-of-any-size) |
 | `b = a` for a list | second name for one list | a copy; an error where it matters |
 | `set` | no fixed order | sorted |
 | `map`, `filter` | lazy | give a list |
 | An `int` where a `float` is expected | stays an `int`: `0` | becomes a `float`: `0.0` |
-| `2 ** -1` | `0.5` | `ValueError`; write `2.0 ** -1` |
-| Base classes | several | one |
+| `2 ** n` for a negative `n` in a variable | a `float` | `ValueError`; write `2.0 ** n` (`2 ** -1` works) |
 | Line ends in files on Windows | writes `\r\n` | writes `\n`, as on every system |
 | Runs as | interpreted | native program |
-| Python packages | yes | no |
+| Python packages | yes | through an installed Python, [with limits](guides/python-packages.md) |
 
 ## Whole numbers become `float`
 
@@ -134,6 +133,44 @@ error: this changes `team.members`, but not `names`, which has its own copy
 
 Store a copy with `self.members = members[:]`, or use only `team.members` afterwards.
 
+### Values that a method returns
+
+A method that returns a list from inside its object gives a copy of it. Changing that copy is an error if the program uses the original again:
+
+```python
+class Box:
+    def __init__(self) -> None:
+        self.rows = [[1], [2]]
+
+    def get(self, i: int) -> list[int]:
+        return self.rows[i]
+
+
+def main():
+    box = Box()
+    box.get(0).append(9)
+    print(box.rows)
+```
+
+```text
+error: this changes the value that `get` gives, but not `box.rows[...]`, which has its own copy
+  --> example.rat:11:5
+    |
+ 11 |     box.get(0).append(9)
+    |     ^^^^^^^^^^^^^^^^^^^^
+    = help: in Python they are one object. Change the original itself, such as `box.rows[0].append(x)`, or do that in a method of its class. If you want a copy, write `copy.deepcopy(...)`
+```
+
+Change the original itself with `box.rows[0].append(9)`, or write a method that does it, such as `box.add(0, 9)`. The same holds for items from `a, b = rows`, `[r for r in rows]`, `rows + more` and generators.
+
+### Lists in an `Any`
+
+A list that you put in a variable of type `Any`, or take out of one into a variable with a type, is a copy as well. Rat gives an error where a change would get lost.
+
+### Items that are the same list
+
+In Python, `[[0] * 3] * 3` is one row, three times. In Rat it would be three rows, so changing one of them is an error. Write `[[0] * 3 for _ in range(3)]`. It is the same if you append one list several times: write `rows.append(row[:])`.
+
 ### Nodes are shared
 
 Objects of a class that can contain objects of the same class, such as `next: Node | None` or `children: list[Node]`, are shared as in Python. Linked lists, trees and graphs work the usual way, with `prev` and `parent` links and with `is`:
@@ -187,9 +224,9 @@ The memory of nodes that point at each other in a circle is only freed when the 
 
 ## Not supported yet
 
-- Python packages, `bytearray`
+- `bytearray`
 - `raise SystemExit(...)` and `except SystemExit`: use `sys.exit(...)`
-- several base classes, classes inside classes
+- classes inside classes
 - default values in a `lambda`
 - `x = yield`, and `yield` in an `async def`
 - generic protocols, `async` methods in protocols, inheritance with generic classes

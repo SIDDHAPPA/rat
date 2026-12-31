@@ -1,0 +1,6 @@
+a = [1]
+b = [2]
+def pick(c: bool) -> list[int]:
+    return a if c else b
+pick(True).append(3)
+print(a, b)

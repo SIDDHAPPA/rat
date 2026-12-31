@@ -1,0 +1,23 @@
+class M:
+    def __init__(self):
+        self.g = [[1, 2], [3, 4]]
+        self.n = 0
+    def nxt(self) -> int:
+        self.n += 1
+        self.g = [[self.n * 10, 5], [self.n * 10 + 1, 6]]
+        return self.n % 2
+    def up(self) -> int:
+        self.n += 1
+        return self.n % 2
+m = M()
+m.g.append([m.nxt()])
+print(m.g)
+m.g[0].append(m.nxt())
+print(m.g)
+m.g[m.up()][m.up()] = 7
+m.g[m.up()].append(m.up())
+m.g[m.up()][0] += 1
+print(m.g)
+i = m.nxt()
+m.g[i][m.up()] = 8
+print(m.g)

@@ -1,0 +1,13 @@
+from typing import Any
+class Bag:
+    def __init__(self):
+        self.items: list[Any] = []
+    def put(self, x: Any):
+        self.items.append(x)
+b = Bag()
+y: Any = [1]
+b.put(y)
+y.append(2)
+print(b.items)
+b.put(3)
+print(b.items, y)

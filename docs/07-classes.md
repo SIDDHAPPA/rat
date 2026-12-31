@@ -193,7 +193,7 @@ print(b.id, b.title, Ticket.count, Ticket.is_valid(""))
 
 ## Inheritance
 
-A class can have one base class. A method of the subclass replaces the one of the base class, and `super()` calls the original.
+A method of the subclass replaces the one of the base class, and `super()` calls the original.
 
 ```python
 class Animal:
@@ -264,6 +264,47 @@ print(sum([s.area() for s in shapes]))
 
 ```text
 13.0
+```
+
+### Several base classes
+
+A class can have more than one base class. As in Python, a method is looked for in the class itself, then in its base classes from left to right, and `super()` goes on to the next one in that order.
+
+```python
+class Animal:
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def moves(self) -> list[str]:
+        return []
+
+
+class Walker(Animal):
+    def moves(self) -> list[str]:
+        return ["walk"] + super().moves()
+
+
+class Swimmer(Animal):
+    def moves(self) -> list[str]:
+        return ["swim"] + super().moves()
+
+
+class Duck(Walker, Swimmer):
+    pass
+
+
+def race(s: Swimmer) -> None:
+    print(s.name, "swims")
+
+
+d = Duck("Don")
+print(d.moves(), isinstance(d, Walker), isinstance(d, Swimmer))
+race(d)
+```
+
+```text
+['walk', 'swim'] True True
+Don swims
 ```
 
 ## Dataclasses

@@ -1,0 +1,66 @@
+from collections import defaultdict, Counter
+from dataclasses import dataclass
+from functools import lru_cache
+import json
+
+# 19
+a: tuple[int, ...] = (3, 1, 2)
+print(json.dumps(a), json.dumps({"s": a}))
+print(repr(a), type(a).__name__, isinstance(a, tuple))
+# 20
+a: tuple[int, ...] = (3, 1, 2)
+@lru_cache(maxsize=None)
+def best(xs: tuple[int, ...]) -> int:
+    if not xs:
+        return 0
+    return max(xs[0] + best(xs[2:]), best(xs[1:]))
+print(best((3, 9, 4, 1, 7)))
+# 21
+a: tuple[int, ...] = (3, 1, 2)
+rows: list[tuple[int, ...]] = [(1, 2), (3, 4)]
+for x, y in rows:
+    print(x + y)
+print([x * y for x, y in rows])
+print((1, 2) in rows, () in rows, (9, 9) not in rows)
+# 22
+a: tuple[int, ...] = (3, 1, 2)
+d = defaultdict(list)
+for w in ["tea", "eat", "tan"]:
+    d[tuple(sorted(w))].append(w)
+print(dict(d))
+c = Counter(tuple(sorted(w)) for w in ["ab", "ba", "c"])
+print(c)
+# 23
+a: tuple[int, ...] = (3, 1, 2)
+seen = set()
+seen.add(tuple([1, 2]))
+seen.add((1, 2))
+print(len(seen), seen)
+st = [[1, 2], [1, 2], [3]]
+print(len({tuple(r) for r in st}), sorted(set(map(tuple, st))))
+# 24
+a: tuple[int, ...] = (3, 1, 2)
+@dataclass(frozen=True)
+class S:
+    dims: tuple[int, ...]
+    n: str = "x"
+s = S((2, 3))
+print(s, s == S((2, 3)), {s: 1}[S((2, 3))])
+# 25
+a: tuple[int, ...] = (3, 1, 2)
+g: dict[str, tuple[str, ...]] = {"a": ("b", "c"), "d": ()}
+for k, v in g.items():
+    print(k, v, len(v))
+print(g.get("a", ()), g.get("z", ()))
+g["z"] = ("q",)
+print(g)
+# 26
+a: tuple[int, ...] = (3, 1, 2)
+def visit(path: tuple[str, ...], n: int) -> list[tuple[str, ...]]:
+    if n == 0:
+        return [path]
+    out = []
+    for c in "ab":
+        out.extend(visit(path + (c,), n - 1))
+    return out
+print(visit((), 2))

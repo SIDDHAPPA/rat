@@ -1,0 +1,24 @@
+from typing import Any
+x: Any = 5
+try:
+    x.append(1)
+except AttributeError as e:
+    print(e)
+try:
+    print(x + "a")
+except TypeError as e:
+    print(e)
+try:
+    print(x[0])
+except TypeError as e:
+    print(e)
+d: dict[str, Any] = {}
+try:
+    print(d["q"])
+except KeyError as e:
+    print(e)
+try:
+    for q in x:
+        print(q)
+except TypeError as e:
+    print(e)

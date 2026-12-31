@@ -1,0 +1,30 @@
+# An `Any` where Rat needs a number or a text is converted.
+import json
+import math
+from typing import Any
+
+data: Any = json.loads('{"at": 1, "n": 2, "name": "b", "x": 6.25}')
+at = data["at"]
+n = data["n"]
+xs = [1, 2, 3, 4]
+grid = [[1, 2, 3], [4, 5, 6]]
+names = {1: "x", 2: "y"}
+ages = {"a": 1, "b": 2}
+print(xs[at], xs[at:], xs[:at], xs[at:n], xs[::n], grid[at][n], "hello"[at], b"abc"[at])
+xs[at] = 7
+xs[at] += 7
+del xs[n]
+print(xs, names[at], names.get(at), ages[data["name"]], at in names, at in xs)
+names[n] = "z"
+xs.insert(at, 9)
+print(names, xs, xs.pop(at), xs)
+for i in range(at, n + 1):
+    print(i, end=" ")
+print([i for i in range(n)], "abc".center(n + 5) + "|", chr(at + 64), hex(n))
+print(math.sqrt(data["x"]), math.floor(data["x"]), min(at, n), max(at, 5), max(n, 0.5))
+for i, x in enumerate(xs, n):
+    print(i, x)
+try:
+    print(xs[data["x"]])
+except TypeError:
+    print("no index")

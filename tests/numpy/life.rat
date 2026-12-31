@@ -1,0 +1,14 @@
+import numpy as np
+
+def step(g: np.ndarray) -> np.ndarray:
+    n = sum(np.roll(np.roll(g, dy, 0), dx, 1) for dy in (-1, 0, 1) for dx in (-1, 0, 1) if (dy, dx) != (0, 0))
+    return ((n == 3) | ((g == 1) & (n == 2))).astype(int)
+
+g = np.zeros((8, 8), dtype=int)
+g[1, 2] = g[2, 3] = 1
+g[3, 1:4] = 1
+for i in range(5):
+    print(f"step {i}: {g.sum()} alive")
+    for row in g:
+        print("".join("#" if c else "." for c in row))
+    g = step(g)

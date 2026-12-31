@@ -284,6 +284,7 @@ impl<'a> Scan<'a> {
                     None | Some(CallKind::Spawn(_) | CallKind::IsInstance { .. }) => return,
                     Some(CallKind::Builtin(name)) => {
                         self.raises |= match name.as_str() {
+                            name if name.starts_with(crate::parser::ANY) => true,
                             "map" | "filter" | crate::parser::FOLD | crate::parser::FORMAT | "int" | "float" | "open" | "round" | "divmod" | "ord" | "chr" | "pow" => true,
                             crate::parser::AT_LEAST | crate::parser::EXACTLY | crate::parser::JSON_LOADS | crate::parser::NO_NAMES | crate::parser::UNPACK => true,
                             crate::check::bytes_methods::SQL_ROWS | crate::check::bytes_methods::SQL_ONE | crate::check::bytes_methods::SQL_AS => true,

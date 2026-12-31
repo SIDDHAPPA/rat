@@ -1,7 +1,8 @@
 use crate::ast::*;
 use crate::diagnostics::{Diagnostic, Span};
-use crate::lexer::{lex_fragment, FStringRawPart, Token, TokenKind};
+use crate::lexer::{int_too_large, lex_fragment, FStringRawPart, Token, TokenKind};
 use crate::members::{CLASS, GET, PUT, STATIC};
+use crate::types::big_ints;
 use crate::nest::{flatten, InnerClass, Inside};
 use std::collections::HashMap;
 
@@ -103,6 +104,23 @@ pub const COLUMNS: &str = "__rat_columns";
 /// `(xs, n)`: the list `xs`, if it has just `n` items.
 pub const EXACTLY: &str = "__rat_exactly";
 /// The items of a list as a tuple of a certain length, for `a, b = xs`.
+/// Starts the names of the functions that work on an `Any`.
+pub const ANY: &str = "__rat_any_";
+/// The second part of `tuple[int, ...]`.
+pub const ANY_LENGTH: &str = "...";
+/// `a:b:c` and `...` in an index with more parts, for Python objects.
+pub const PART: &str = "__rat_any_part";
+pub const DOTS: &str = "__rat_any_dots";
+/// `import x` of a Python package.
+pub const PYTHON_IMPORT: &str = "__rat_any_import";
+
+/// One of the parts of `x[a, b:c, ...]`.
+enum IndexPart {
+    Value(Expr),
+    Slice(Box<[Option<Expr>; 3]>, Span),
+    Dots(Span),
+}
+
 pub const UNPACK: &str = "__rat_unpack";
 /// With the name of its class, this makes an exception without raising it: `err = ValueError("no")`.
 pub const EXCEPTION: &str = "__rat_exception_";
@@ -1036,6 +1054,7 @@ impl Parser {
         mut type_params: Vec<TypeParam>,
     ) -> Result<TopItem, Diagnostic> {
         let mut formatters: Vec<FieldDef> = Vec::new();
+        let mut more_bases: Vec<(String, Span)> = Vec::new();
         let base = if matches!(self.peek_kind(), TokenKind::LParen) {
             self.advance();
             if matches!(self.peek_kind(), TokenKind::RParen) {
@@ -1086,7 +1105,7 @@ impl Parser {
                             });
                         }
                         _ if found.is_some() => {
-                            return Err(Diagnostic::new("multiple inheritance isn't supported in Rat yet", bspan));
+                            more_bases.push((bname, bspan));
                         }
                         _ => found = Some((bname, bspan)),
                     }
@@ -1246,6 +1265,7 @@ impl Parser {
             name,
             type_params,
             base,
+            more_bases,
             exc_base: None,
             is_dataclass: false,
             is_frozen: false,
@@ -1445,6 +1465,12 @@ impl Parser {
                     self.advance();
                     let mut args = Vec::new();
                     while !matches!(self.peek_kind(), TokenKind::RBracket) {
+                        // `tuple[int, ...]`
+                        if matches!(self.peek_kind(), TokenKind::Ellipsis) && args.len() == 1 && matches!(name.as_str(), "tuple" | "Tuple") {
+                            let dots = self.advance();
+                            args.push(TypeAnn { kind: TypeAnnKind::Named(ANY_LENGTH.to_string()), span: dots.span });
+                            break;
+                        }
                         args.push(self.parse_type_ann()?);
                         if matches!(self.peek_kind(), TokenKind::Comma) {
                             self.advance();
@@ -1833,7 +1859,7 @@ impl Parser {
                     span: tok.span,
                 })
             }
-            TokenKind::MinInt => Err(Diagnostic::new(crate::lexer::INT_TOO_LARGE, tok.span)),
+            TokenKind::MinInt => Err(int_too_large(tok.span)),
             TokenKind::Float(v) => {
                 self.advance();
                 Ok(Pattern {
@@ -2451,6 +2477,13 @@ impl Parser {
         parts
     }
 
+    fn parse_exception_type(&mut self) -> Result<(String, Span), Diagnostic> {
+        let (name, span) = self.parse_dotted_name("exception type")?;
+        // The one of `numpy.linalg` counts as built in.
+        let name = if name.ends_with(".LinAlgError") { "LinAlgError".to_string() } else { name };
+        Ok((name, span))
+    }
+
     fn parse_dotted_name(&mut self, what: &str) -> Result<(String, Span), Diagnostic> {
         let (mut name, mut span) = self.expect_ident(what)?;
         while matches!(self.peek_kind(), TokenKind::Dot) {
@@ -2478,7 +2511,7 @@ impl Parser {
                 if matches!(self.peek_kind(), TokenKind::LParen) {
                     self.advance();
                     while !matches!(self.peek_kind(), TokenKind::RParen) {
-                        types.push(self.parse_dotted_name("exception type")?);
+                        types.push(self.parse_exception_type()?);
                         if matches!(self.peek_kind(), TokenKind::Comma) {
                             self.advance();
                         } else {
@@ -2487,7 +2520,7 @@ impl Parser {
                     }
                     self.expect(&TokenKind::RParen, "`)`")?;
                 } else {
-                    types.push(self.parse_dotted_name("exception type")?);
+                    types.push(self.parse_exception_type()?);
                 }
                 if matches!(self.peek_kind(), TokenKind::As) {
                     self.advance();
@@ -3698,75 +3731,88 @@ impl Parser {
                 }
                 TokenKind::LBracket => {
                     self.advance();
-                    let start = if matches!(self.peek_kind(), TokenKind::Colon) {
-                        None
-                    } else {
-                        Some(self.parse_expr()?)
-                    };
-                    if matches!(self.peek_kind(), TokenKind::Colon) {
-                        self.advance();
-                        let stop = if matches!(
-                            self.peek_kind(),
-                            TokenKind::Colon | TokenKind::RBracket
-                        ) {
-                            None
-                        } else {
-                            Some(self.parse_expr()?)
-                        };
-                        let step = if matches!(self.peek_kind(), TokenKind::Colon) {
-                            self.advance();
-                            if matches!(self.peek_kind(), TokenKind::RBracket) {
-                                None
-                            } else {
-                                Some(self.parse_expr()?)
-                            }
-                        } else {
-                            None
-                        };
-                        let rb = self.expect(&TokenKind::RBracket, "`]`")?;
-                        let span = expr.span.merge(rb.span);
-                        expr = Expr {
-                            id: self.fresh_id(),
-                            kind: ExprKind::Slice {
-                                value: Box::new(expr),
-                                start: start.map(Box::new),
-                                stop: stop.map(Box::new),
-                                step: step.map(Box::new),
-                            },
-                            span,
-                        };
-                    } else {
-                        let mut index = start.unwrap();
-                        if matches!(self.peek_kind(), TokenKind::Comma) {
-                            // `m[1, 2]` is `m[(1, 2)]`.
-                            let first = index.span;
-                            let mut items = vec![index];
-                            while matches!(self.peek_kind(), TokenKind::Comma) {
-                                self.advance();
-                                if matches!(self.peek_kind(), TokenKind::RBracket) {
-                                    break;
-                                }
-                                items.push(self.parse_expr()?);
-                            }
-                            let span = items.last().map_or(first, |e| first.merge(e.span));
-                            index = Expr { id: self.fresh_id(), kind: ExprKind::Tuple(items), span };
+                    let first = self.parse_index_part()?;
+                    let has_more = matches!(self.peek_kind(), TokenKind::Comma);
+                    let kind = match first {
+                        IndexPart::Slice(ends, _) if !has_more => {
+                            let [start, stop, step] = ends.map(|e| e.map(Box::new));
+                            ExprKind::Slice { value: Box::new(expr.clone()), start, stop, step }
                         }
-                        let rb = self.expect(&TokenKind::RBracket, "`]`")?;
-                        let span = expr.span.merge(rb.span);
-                        expr = Expr {
-                            id: self.fresh_id(),
-                            kind: ExprKind::Index {
-                                value: Box::new(expr),
-                                index: Box::new(index),
-                            },
-                            span,
-                        };
-                    }
+                        first => {
+                            let mut index = self.index_value(first);
+                            if has_more {
+                                // `m[1, 2]` is `m[(1, 2)]`.
+                                let start = index.span;
+                                let mut items = vec![index];
+                                while matches!(self.peek_kind(), TokenKind::Comma) {
+                                    self.advance();
+                                    if matches!(self.peek_kind(), TokenKind::RBracket) {
+                                        break;
+                                    }
+                                    let part = self.parse_index_part()?;
+                                    items.push(self.index_value(part));
+                                }
+                                let span = items.last().map_or(start, |e| start.merge(e.span));
+                                index = Expr { id: self.fresh_id(), kind: ExprKind::Tuple(items), span };
+                            }
+                            ExprKind::Index { value: Box::new(expr.clone()), index: Box::new(index) }
+                        }
+                    };
+                    let rb = self.expect(&TokenKind::RBracket, "`]`")?;
+                    let span = expr.span.merge(rb.span);
+                    expr = Expr { id: self.fresh_id(), kind, span };
                 }
                 _ => break,
             }
         }
         Ok(expr)
+    }
+
+    /// One of the parts between the commas of `x[...]`.
+    fn parse_index_part(&mut self) -> Result<IndexPart, Diagnostic> {
+        let start_span = self.peek().span;
+        if matches!(self.peek_kind(), TokenKind::Ellipsis) {
+            self.advance();
+            return Ok(IndexPart::Dots(start_span));
+        }
+        let is_end = |p: &Self| matches!(p.peek_kind(), TokenKind::Colon | TokenKind::RBracket | TokenKind::Comma);
+        let start = if matches!(self.peek_kind(), TokenKind::Colon) { None } else { Some(self.parse_expr()?) };
+        if !matches!(self.peek_kind(), TokenKind::Colon) {
+            return Ok(match start {
+                Some(e) => IndexPart::Value(e),
+                None => IndexPart::Slice(Box::new([None, None, None]), start_span),
+            });
+        }
+        let mut span = start_span.merge(self.advance().span);
+        let mut ends = [start, None, None];
+        if !is_end(self) {
+            ends[1] = Some(self.parse_expr()?);
+        }
+        if matches!(self.peek_kind(), TokenKind::Colon) {
+            span = span.merge(self.advance().span);
+            if !is_end(self) {
+                ends[2] = Some(self.parse_expr()?);
+            }
+        }
+        if let Some(last) = ends.iter().flatten().last() {
+            span = span.merge(last.span);
+        }
+        Ok(IndexPart::Slice(Box::new(ends), span))
+    }
+
+    fn index_value(&mut self, part: IndexPart) -> Expr {
+        let none = |p: &mut Self, span| Expr { id: p.fresh_id(), kind: ExprKind::None, span };
+        match part {
+            IndexPart::Value(e) => e,
+            IndexPart::Dots(span) => {
+                let value = none(self, span);
+                self.hidden_call(DOTS, vec![value], span)
+            }
+            IndexPart::Slice(ends, span) => {
+                let ends = ends.map(|e| e.unwrap_or_else(|| none(self, span))).to_vec();
+                self.hidden_call(PART, ends, span)
+            }
+        }
     }
 
     fn parse_primary(&mut self) -> Result<Expr, Diagnostic> {
@@ -3783,7 +3829,20 @@ impl Parser {
                     span: tok.span,
                 })
             }
-            TokenKind::MinInt => Err(Diagnostic::new(crate::lexer::INT_TOO_LARGE, tok.span)),
+            TokenKind::MinInt | TokenKind::BigInt(_) if big_ints() => {
+                self.advance();
+                let digits = match tok.kind {
+                    TokenKind::BigInt(digits) => digits,
+                    _ => i64::MIN.unsigned_abs().to_string(),
+                };
+                // The number is read when the program runs: `int("...")`.
+                let mut expr = |kind| Expr { id: self.fresh_id(), kind, span: tok.span };
+                let callee = Box::new(expr(ExprKind::Name("int".to_string())));
+                let value = expr(ExprKind::Str(digits));
+                let args = vec![CallArg { name: None, value, span: tok.span }];
+                Ok(expr(ExprKind::Call { callee, args }))
+            }
+            TokenKind::MinInt => Err(int_too_large(tok.span)),
             TokenKind::Float(v) => {
                 self.advance();
                 Ok(Expr {

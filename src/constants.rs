@@ -64,6 +64,18 @@ fn is_docstring(s: &Stmt) -> bool {
     matches!(&s.kind, StmtKind::Expr(e) if matches!(e.kind, ExprKind::Str(_)))
 }
 
+/// Is this `import x` of a Python package?
+pub fn is_python_import(s: &Stmt) -> bool {
+    matches!(&s.kind, StmtKind::Assign { value: Expr { kind: ExprKind::Call { callee, .. }, .. }, .. }
+        if matches!(&callee.kind, ExprKind::Name(n) if n == crate::parser::PYTHON_IMPORT))
+}
+
+/// Is this `import numpy` of Rat's own module? It needs no program to run Python.
+pub fn is_own_numpy(s: &Stmt) -> bool {
+    matches!(&s.kind, StmtKind::Assign { value: Expr { kind: ExprKind::Call { args, .. }, .. }, .. }
+        if is_python_import(s) && matches!(args.get(2).map(|a| &a.value.kind), Some(ExprKind::Str(p)) if p.is_empty()))
+}
+
 pub struct Found {
     pub constants: HashMap<String, Constant>,
     /// Variables that would be constants if functions didn't change them.
@@ -183,6 +195,7 @@ pub fn has_script(program: &Program) -> bool {
         }
         _ => !is_docstring(s),
     };
+    let is_script = |s: &Stmt| is_script(s) && !is_python_import(s);
     top_stmts(program).any(is_script)
 }
 
@@ -193,7 +206,7 @@ pub fn check_modules(program: &Program) -> Result<(), Vec<Diagnostic>> {
     }
     let found = find(program);
     let mut diags = Vec::new();
-    for s in top_stmts(program).filter(|s| s.span.file != 0 && !is_docstring(s)) {
+    for s in top_stmts(program).filter(|s| s.span.file != 0 && !is_docstring(s) && !is_python_import(s)) {
         let name = match &s.kind {
             StmtKind::Assign { target, .. } => match &target.kind {
                 ExprKind::Name(n) => Some(n),

@@ -1,0 +1,2 @@
+this changes `d[...]`, but not `xs`, which has its own copy
+4:1

@@ -1,0 +1,10 @@
+base ['base'] base
+L ['base'] L>base
+R ['R'] R>base
+L ['R'] L>R>base
+L ['B2'] B2>L>R>base
+R ['R'] R>base
+L ['R'] L>R>base
+L ['B2'] B2>L>R>base
+Z made m m
+B2>L>R>baseL>R>base

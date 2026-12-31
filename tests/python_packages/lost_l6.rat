@@ -1,0 +1,6 @@
+from store import Store
+def add(xs: list[int]) -> None:
+    xs.append(7)
+s = Store()
+add(s.items)
+print(s.total())

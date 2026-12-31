@@ -1,0 +1,2 @@
+can't assign to index of `tuple[int, ...]`
+2:1

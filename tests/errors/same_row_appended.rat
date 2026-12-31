@@ -1,0 +1,6 @@
+row = [0, 0]
+g: list[list[int]] = []
+for i in range(2):
+    g.append(row)
+g[0][0] = 1
+print(g)

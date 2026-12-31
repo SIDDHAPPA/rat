@@ -84,7 +84,7 @@ This only sets the type. Reading `text` before it has a value is still an error.
 
 | Type | Values | Notes |
 |---|---|---|
-| `int` | `42`, `-7`, `1_000_000`, `0xff`, `0b101`, `0o17` | 64 bits |
+| `int` | `42`, `-7`, `1_000_000`, `0xff`, `0b101`, `0o17` | 64 bits, or [any size](library/numbers.md#whole-numbers-of-any-size) |
 | `float` | `3.14`, `.5`, `1.`, `1e-9` | 64 bits |
 | `bool` | `True`, `False` | |
 | `bytes` | `b"raw\x00"` | raw data, see [Bytes](library/bytes.md) |
@@ -97,7 +97,7 @@ This only sets the type. Reading `text` before it has a value is still an error.
 print(7 + 2, 7 - 2, 7 * 2)
 print(7 / 2, 7 // 2, 7 % 2)
 print(-7 // 2, -7 % 2)
-print(2 ** 10, 2.0 ** -1)
+print(2 ** 10, 2 ** -1)
 print(1 + 2.5, 10 / 5)
 print(abs(-3), round(2.567, 2), min(3, 1, 2), max(3, 1, 2))
 print(divmod(17, 5), pow(3, 4, 5))
@@ -117,7 +117,7 @@ print(int("42"), int(3.9), float("1.5"))
 
 - `/` always gives a `float`. `//` rounds down, and `%` has the sign of the right side, as in Python.
 - `int` with `float` gives a `float`.
-- `int ** negative` raises `ValueError`. Use a `float`: `2.0 ** -1`.
+- `10 ** -5` gives a `float`, as in Python. If the exponent is in a variable, write `10.0 ** n`: for two whole numbers, `10 ** n` is always an `int`, so a negative `n` raises `ValueError`.
 
 An `int` never wraps around. A result that doesn't fit raises an error:
 
@@ -129,7 +129,10 @@ print(big + 1)
 ```text
 RatError: OverflowError: integer overflow
   --> example.rat:2
+  = help: for whole numbers of any size, run the program with `rat run --big-ints`
 ```
+
+With `--big-ints`, the same program prints `9223372036854775808`. See [whole numbers of any size](library/numbers.md#whole-numbers-of-any-size).
 
 ### Bits
 

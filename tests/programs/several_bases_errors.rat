@@ -1,0 +1,33 @@
+class AppError(Exception):
+    def __init__(self, msg: str, code: int):
+        super().__init__(msg)
+        self.code = code
+class Missing(AppError, KeyError):
+    pass
+class Plain(Exception):
+    pass
+class Both(Plain, ValueError):
+    pass
+class Odd(ValueError, KeyError):
+    pass
+for e in ["a", "b", "c", "d"]:
+    try:
+        if e == "a":
+            raise Missing("x", 7)
+        if e == "b":
+            raise Both("y")
+        if e == "c":
+            raise Odd("z")
+        raise Plain("p")
+    except AppError as err:
+        print("app", err.code)
+    except LookupError as err:
+        print("lookup", type(err).__name__)
+    except ValueError as err:
+        print("value", type(err).__name__, err)
+    except Plain as err:
+        print("plain", err)
+try:
+    raise Missing("x", 7)
+except KeyError as err:
+    print(type(err).__name__, isinstance(err, AppError))

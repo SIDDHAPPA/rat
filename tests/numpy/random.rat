@@ -1,0 +1,239 @@
+import numpy as np
+a = np.array([3.0, 1.0, 2.0])
+b = np.array([1, 2, 3])
+m = np.arange(12).reshape(3, 4)
+f = np.array([[1.5, 2.5], [3.5, -4.5]])
+t = np.array([True, False, True])
+q = np.array([[4.0, 1.0], [2.0, 3.0]])
+c = np.arange(24).reshape(2, 3, 4)
+def t0():
+    try:
+        g = np.random.default_rng(42)
+        print(0, repr(g.random()) + " | " + repr(g.random(3)) + " | " + repr(g.random((2, 2))))
+    except Exception as e:
+        print(0, 'ERR', type(e).__name__, e)
+t0()
+def t1():
+    try:
+        g = np.random.default_rng(1)
+        print(1, repr(g.integers(10)) + " | " + repr(g.integers(5, 10, 4)) + " | " + repr(g.integers(0, 2, size=(2, 3))) + " | " + repr(g.integers(1, 6, endpoint=True)))
+    except Exception as e:
+        print(1, 'ERR', type(e).__name__, e)
+t1()
+def t2():
+    try:
+        g = np.random.default_rng(1)
+        print(2, repr(g.integers(0, 10 ** 12, 3)) + " | " + repr(g.integers(0, 100, 3, dtype=np.int32)))
+    except Exception as e:
+        print(2, 'ERR', type(e).__name__, e)
+t2()
+def t3():
+    try:
+        g = np.random.default_rng(2)
+        print(3, repr(g.normal()) + " | " + repr(g.normal(5, 2, 3)) + " | " + repr(g.standard_normal((2, 2))) + " | " + repr(g.normal(loc=1, scale=2, size=2)))
+    except Exception as e:
+        print(3, 'ERR', type(e).__name__, e)
+t3()
+def t4():
+    try:
+        g = np.random.default_rng(3)
+        print(4, repr(g.uniform()) + " | " + repr(g.uniform(-1, 1, 3)) + " | " + repr(g.uniform(low=0, high=5, size=(2, 2))))
+    except Exception as e:
+        print(4, 'ERR', type(e).__name__, e)
+t4()
+def t5():
+    try:
+        g = np.random.default_rng(4)
+        print(5, repr(g.choice(5)) + " | " + repr(g.choice([10, 20, 30], 2)) + " | " + repr(g.choice(10, 4, replace=False)) + " | " + repr(g.choice([1, 2, 3], 5, p=[0.1, 0.2, 0.7])))
+    except Exception as e:
+        print(5, 'ERR', type(e).__name__, e)
+t5()
+def t6():
+    try:
+        g = np.random.default_rng(5)
+        print(6, repr(g.permutation(6)) + " | " + repr(g.permutation([5, 6, 7])))
+    except Exception as e:
+        print(6, 'ERR', type(e).__name__, e)
+t6()
+def t7():
+    try:
+        g = np.random.default_rng(6)
+        x = np.arange(8)
+        g.shuffle(x)
+        print(7, repr(x))
+    except Exception as e:
+        print(7, 'ERR', type(e).__name__, e)
+t7()
+def t8():
+    try:
+        g = np.random.default_rng(6)
+        x = np.arange(8).reshape(4, 2)
+        g.shuffle(x)
+        print(8, repr(x))
+    except Exception as e:
+        print(8, 'ERR', type(e).__name__, e)
+t8()
+def t9():
+    try:
+        g = np.random.default_rng(6)
+        print(9, repr(g.permutation(np.arange(8).reshape(4, 2))))
+    except Exception as e:
+        print(9, 'ERR', type(e).__name__, e)
+t9()
+def t10():
+    try:
+        g = np.random.default_rng(7)
+        print(10, repr(g.exponential()) + " | " + repr(g.exponential(2, 3)) + " | " + repr(g.standard_exponential(2)))
+    except Exception as e:
+        print(10, 'ERR', type(e).__name__, e)
+t10()
+def t11():
+    try:
+        g = np.random.default_rng(8)
+        print(11, repr(g.poisson(3, 5)))
+    except Exception as e:
+        print(11, 'ERR', type(e).__name__, e)
+t11()
+def t12():
+    try:
+        g = np.random.default_rng(8)
+        print(12, repr(g.binomial(10, 0.5, 5)))
+    except Exception as e:
+        print(12, 'ERR', type(e).__name__, e)
+t12()
+def t13():
+    try:
+        g = np.random.default_rng(8)
+        print(13, repr(g.gamma(2.0, 1.0, 3)))
+    except Exception as e:
+        print(13, 'ERR', type(e).__name__, e)
+t13()
+def t14():
+    try:
+        g = np.random.default_rng(8)
+        print(14, repr(g.beta(2.0, 1.0, 3)))
+    except Exception as e:
+        print(14, 'ERR', type(e).__name__, e)
+t14()
+def t15():
+    try:
+        g = np.random.default_rng(8)
+        print(15, repr(g.lognormal(0, 1, 3)))
+    except Exception as e:
+        print(15, 'ERR', type(e).__name__, e)
+t15()
+def t16():
+    try:
+        g = np.random.default_rng(12345678901)
+        print(16, repr(g.random(2)))
+    except Exception as e:
+        print(16, 'ERR', type(e).__name__, e)
+t16()
+def t17():
+    try:
+        g = np.random.default_rng([1, 2])
+        print(17, repr(g.random(2)))
+    except Exception as e:
+        print(17, 'ERR', type(e).__name__, e)
+t17()
+def t18():
+    try:
+        g = np.random.default_rng(0)
+        print(18, repr(g.normal(size=2000).sum()) + " | " + repr(g.integers(0, 7, 1000).sum()) + " | " + repr(g.exponential(size=2000).sum()))
+    except Exception as e:
+        print(18, 'ERR', type(e).__name__, e)
+t18()
+def t19():
+    try:
+        np.random.seed(42)
+        print(19, repr(np.random.rand()) + " | " + repr(np.random.rand(2, 2)) + " | " + repr(np.random.randn(3)) + " | " + repr(np.random.randint(0, 10, 5)) + " | " + repr(np.random.random(2)))
+    except Exception as e:
+        print(19, 'ERR', type(e).__name__, e)
+t19()
+def t20():
+    try:
+        np.random.seed(1)
+        print(20, repr(np.random.normal(0, 1, 3)) + " | " + repr(np.random.uniform(0, 5, 2)) + " | " + repr(np.random.choice([1, 2, 3], 4)) + " | " + repr(np.random.permutation(5)))
+    except Exception as e:
+        print(20, 'ERR', type(e).__name__, e)
+t20()
+def t21():
+    try:
+        np.random.seed(1)
+        print(21, repr(np.random.choice(5, 3, replace=False)) + " | " + repr(np.random.choice(3, 4, p=[0.2, 0.3, 0.5])) + " | " + repr(np.random.randint(5)) + " | " + repr(np.random.random_sample(2)))
+    except Exception as e:
+        print(21, 'ERR', type(e).__name__, e)
+t21()
+def t22():
+    try:
+        np.random.seed(1)
+        x = np.arange(6)
+        np.random.shuffle(x)
+        print(22, repr(x))
+    except Exception as e:
+        print(22, 'ERR', type(e).__name__, e)
+t22()
+def t23():
+    try:
+        np.random.seed(3)
+        print(23, repr(np.random.exponential(2, 2)) + " | " + repr(np.random.standard_normal(2)) + " | " + repr(np.random.randn()) + " | " + repr(np.random.randn(5)))
+    except Exception as e:
+        print(23, 'ERR', type(e).__name__, e)
+t23()
+def t24():
+    try:
+        np.random.seed(3)
+        print(24, repr(np.random.randint(0, 10 ** 12, 3)) + " | " + repr(np.random.randint(100, size=(2, 2))))
+    except Exception as e:
+        print(24, 'ERR', type(e).__name__, e)
+t24()
+def t25():
+    try:
+        r = np.random.RandomState(5)
+        print(25, repr(r.rand(2)) + " | " + repr(r.randn(2)) + " | " + repr(r.randint(0, 9, 3)))
+    except Exception as e:
+        print(25, 'ERR', type(e).__name__, e)
+t25()
+def t26():
+    try:
+        np.random.seed(3)
+        print(26, repr(np.random.poisson(3, 4)))
+    except Exception as e:
+        print(26, 'ERR', type(e).__name__, e)
+t26()
+def t27():
+    try:
+        print(27, repr(np.random.default_rng().random() < 1))
+    except Exception as e:
+        print(27, 'ERR', type(e).__name__, e)
+t27()
+def t28():
+    try:
+        print(28, repr(np.random.default_rng(1).choice(["a", "b", "c"], 3)))
+    except Exception as e:
+        print(28, 'ERR', type(e).__name__, e)
+t28()
+def t29():
+    try:
+        print(29, repr(np.random.default_rng(1).choice(m, 2)))
+    except Exception as e:
+        print(29, 'ERR', type(e).__name__, e)
+t29()
+def t30():
+    try:
+        print(30, repr(np.random.default_rng(1).integers(5, 5)))
+    except Exception as e:
+        print(30, 'ERR', type(e).__name__, e)
+t30()
+def t31():
+    try:
+        print(31, repr(np.random.default_rng(1).choice(3, 5, replace=False)))
+    except Exception as e:
+        print(31, 'ERR', type(e).__name__, e)
+t31()
+def t32():
+    try:
+        print(32, repr(np.random.default_rng(1).normal(0, -1)))
+    except Exception as e:
+        print(32, 'ERR', type(e).__name__, e)
+t32()

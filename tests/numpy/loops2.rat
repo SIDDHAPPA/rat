@@ -1,0 +1,14 @@
+import numpy as np
+a = np.array([[1.5, 2.0], [3.0, 4.0]])
+def norm(x: np.ndarray) -> float:
+    s = 0
+    for i in range(x.shape[0]):
+        for j in range(x.shape[1]):
+            s = s + x[i, j] ** 2
+    return s ** 0.5
+print(norm(a))
+best = 0
+for v in a.flatten():
+    if v > best:
+        best = v
+print(best)

@@ -1,0 +1,9 @@
+from typing import Any
+from enum import Enum
+class C(Enum):
+    R = 1
+    G = 2
+x: Any = C.R
+print(x, x == C.R, x == C.G, isinstance(x, C))
+m: dict[Any, int] = {C.R: 1, "k": 2}
+print(m[C.R], m["k"])

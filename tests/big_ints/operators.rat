@@ -1,0 +1,47 @@
+# Compares every operator with what Python gives. A digest stands for many results.
+import hashlib
+import json
+
+def show(a: int, b: int) -> str:
+    out: list[str] = [str(a + b), str(a - b), str(a * b), str(a & b), str(a | b), str(a ^ b), str(~a), str(-a), str(abs(a))]
+    out.append(str([a < b, a <= b, a == b, a > b, a >= b, a != b]))
+    if b != 0:
+        out += [str(a // b), str(a % b), str(divmod(a, b)), str((a // b) * b + a % b == a)]
+        try:
+            out.append(str(a / b))
+        except OverflowError as e:
+            out.append(str(e))
+    k = abs(b) % 200
+    out += [str(a << k), str(a >> k), hex(a), oct(a), bin(a), str(a.bit_length()), f"{a:,}", f"{a:+}", f"{a:#x}", f"{a:>90}", f"{a:_b}"]
+    out += [str(int(str(a)) == a), json.dumps(a), str(a ** (abs(b) % 9)), str(round(a, -(abs(b) % 30)))]
+    if b != 0:
+        out.append(str(pow(a, abs(b) % 1000, b)))
+    try:
+        x = float(a)
+        out += [str(x), str(int(x)), str(a < x), str(a == x), str(a >= x), str(a * 0.5), f"{a:.3e}"]
+    except OverflowError as e:
+        out.append(str(e))
+    return " ".join(out)
+
+random_state = 12345
+def rnd(bits: int) -> int:
+    global random_state
+    out = 0
+    for i in range(bits // 30 + 1):
+        random_state = (random_state * 1103515245 + 12345) % 2147483648
+        out = out * 1073741824 + random_state // 2
+    out = out % (1 << bits)
+    return -out if random_state // 65536 % 2 == 1 else out
+
+edges = [0, 1, -1, 2**62, 2**63 - 1, 2**63, -2**63, -2**63 - 1, 2**64 - 1, 2**64, 2**64 + 1, -2**64, 2**127, 2**128 - 1, 2**128, -2**128, 2**192 - 2**64, 10**19, 10**40, 9007199254740993, 0xffffffffffffffffffff, 123456789012345678901234567890]
+def digest(lines: list[str]) -> str:
+    return hashlib.sha256("\n".join(lines).encode()).hexdigest()[:16]
+
+print(show(2**64 + 1, -(10**10)))
+for a in edges:
+    print(a, digest([show(a, b) for b in edges]))
+for part in range(20):
+    print(part, digest([show(rnd(1 + i % 700), rnd(1 + i * 7 % 300)) for i in range(part * 30, part * 30 + 30)]))
+for i in range(6):
+    print(digest([show(rnd(5000 + i * 700), rnd(1000 + i * 900))]))
+print(2**1100 // 3 * 7 / 2**1090, 10**400 / 10**399, 1 / 10**320, 3**700 / 7**400)

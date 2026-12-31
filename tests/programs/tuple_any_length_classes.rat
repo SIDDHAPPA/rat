@@ -1,0 +1,61 @@
+from typing import Generic, TypeVar
+
+# 27
+a: tuple[int, ...] = (3, 1, 2)
+class C:
+    def __init__(self):
+        self.t: tuple[str, ...] = ()
+    def add(self, s: str):
+        self.t += (s,)
+c = C()
+c.add("a")
+c.add("b")
+print(c.t)
+q27 = [a]
+q27[0] += (1,)
+print(q27)
+# 28
+a: tuple[int, ...] = (3, 1, 2)
+try:
+    print(a[7])
+except IndexError as e:
+    print(e)
+print(min((1, 2, 3), (0, 5, 1)), max(a, tuple([4])), a[1:][0], a[-3])
+# 29
+a: tuple[int, ...] = (3, 1, 2)
+fs: list[tuple[float, ...]] = [(1.5, 2.5), (0.5,)]
+fs.append((2.5,))
+fs.insert(0, ())
+print(fs, sorted(fs), sum(sum(f) for f in fs))
+print(fs.index((2.5,)), fs.count(()))
+# 30
+a: tuple[int, ...] = (3, 1, 2)
+seen: set[tuple[int, ...]] = set()
+seen.add((1, 2))
+seen.add((1,))
+seen.discard((1,))
+print(seen, (1, 2) in seen, (1,) in seen, () in seen)
+# 31
+class P:
+    def __init__(self, n: int):
+        self.n = n
+ps: tuple[P, ...] = (P(1), P(2))
+ps[0].n = 7
+for p in ps:
+    p.n += 1
+print([p.n for p in ps])
+q31 = ps[1]
+q31.n = 50
+print(ps[1].n)
+# 32
+T = TypeVar("T")
+class Box(Generic[T]):
+    def __init__(self, xs: tuple[T, ...]):
+        self.xs = xs
+    def first(self) -> T:
+        return self.xs[0]
+b = Box((1, 2, 3))
+print(b.first(), b.xs)
+def hd(xs: tuple[T, ...]) -> T:
+    return xs[0]
+print(hd(("a", "b")))

@@ -13,6 +13,7 @@ impl<'a> Checker<'a> {
     pub(super) fn check_item_arg(&mut self, arg: &CallArg, want: &Type) {
         let got = self.check_stored(&arg.value, Some(want));
         self.check_assign_compat(want, &got, &arg.value, None);
+        self.wrap_any(&arg.value, want, got);
     }
 
     /// The type of a value for `json.dumps`, whose parts can have several types:
@@ -233,6 +234,7 @@ impl<'a> Checker<'a> {
                         }
                         let hint = Type::List(elem.clone());
                         let at = self.check_expr(&args[0].value, Some(&hint), false);
+                        let at = self.as_item_list(&args[0].value, &at).unwrap_or(at);
                         let span = args[0].value.span;
                         let item = match self.store.deep_resolve(&at) {
                             Type::Tuple(ts) => self.tuple_as_items(&ts, span),
@@ -309,7 +311,7 @@ impl<'a> Checker<'a> {
                             if let Some(d) = args.get(1) {
                                 self.check_expr(&d.value, None, false);
                             }
-                            if matches!(val, Type::Optional(_)) {
+                            if matches!(val, Type::Optional(_) | Type::Any) {
                                 val
                             } else {
                                 Type::Optional(Box::new(val))
@@ -341,7 +343,7 @@ impl<'a> Checker<'a> {
                                 self.check_expr(&d.value, None, false);
                                 let val = self.store.deep_resolve(v);
                                 return match val {
-                                    Type::Optional(_) => val,
+                                    Type::Optional(_) | Type::Any => val,
                                     _ => Type::Optional(Box::new(val)),
                                 };
                             }
@@ -522,7 +524,7 @@ impl<'a> Checker<'a> {
     /// The part of `ty` that has no order (`<`), if any.
     pub(super) fn unordered_part(&self, ty: &Type) -> Option<Type> {
         match ty {
-            Type::List(t) | Type::Optional(t) => self.unordered_part(t),
+            Type::List(t) | Type::Items(t) | Type::Optional(t) => self.unordered_part(t),
             Type::Tuple(ts) => ts.iter().find_map(|t| self.unordered_part(t)),
             Type::Union(ts) => {
                 let is_number = |t: &Type| matches!(t, Type::Int | Type::Float | Type::Bool);
@@ -634,7 +636,8 @@ impl<'a> Checker<'a> {
     }
 
     pub(super) fn check_arg_type(&mut self, what: &str, arg: &CallArg, ty: &Type, want: Type) {
-        let r = self.store.deep_resolve(ty);
+        let ty = self.out_of_any(&arg.value, &want, ty.clone());
+        let r = self.store.deep_resolve(&ty);
         if let Type::Var(_) = r {
             let _ = self.store.unify(&r, &want);
             return;
@@ -732,6 +735,12 @@ impl<'a> Checker<'a> {
             "format" => FORMAT,
             _ => name,
         };
+        if let Some(ty) = self.check_any_builtin(call_id, name, args, span) {
+            return ty;
+        }
+        if name == "tuple" {
+            return self.check_tuple_call(call_id, args, span);
+        }
         if let Some(ty) = self.check_default(call_id, name, args, span) {
             return ty;
         }
@@ -765,8 +774,16 @@ impl<'a> Checker<'a> {
                 let mut t = self.check_expr(&a.value, None, false);
                 self.mixes = false;
                 let goes_over = ["all", "any", "dict", "enumerate", "list", "max", "min", "reversed", "set", "sorted", "sum", "zip"];
-                if goes_over.contains(&name) {
+                // `max(a, b)` compares whole tuples.
+                let is_one_of_many = matches!(name, "min" | "max") && args.iter().filter(|a| a.name.is_none()).count() > 1;
+                if is_one_of_many && matches!(self.store.deep_resolve(&t), Type::Items(_)) {
+                    // Nothing goes over its items.
+                } else if name == "enumerate" && i > 0 {
+                    // The number of the first item.
+                } else if goes_over.contains(&name) {
                     t = self.as_iterable(&a.value, t);
+                } else if matches!(name, "len" | "iter" | COLUMNS) {
+                    t = self.as_item_list(&a.value, &t).unwrap_or(t);
                 } else if name == "bool" {
                     let found = self.store.deep_resolve(&t);
                     t = self.as_condition(&a.value, &found).unwrap_or(t);
@@ -787,7 +804,7 @@ impl<'a> Checker<'a> {
 
         // The result when the arguments are wrong, so that one mistake gives one error.
         let fallback = match name {
-            "print" => Type::None,
+            "print" | crate::codegen::debug::BREAKPOINT => Type::None,
             "len" | "int" => Type::Int,
             "range" => Type::Range,
             "str" | "repr" | "input" => Type::Str,
@@ -836,6 +853,7 @@ impl<'a> Checker<'a> {
             "int" | "float" => (&[""], 1),
             "range" => (&["", "", ""], 1),
             "str" | "bytes" | "bool" | "input" | "list" | "set" | "dict" | "hashdict" => (&[""], 0),
+            crate::codegen::debug::BREAKPOINT => (&[], 0),
             "sum" => (&["", "start"], 1),
             "sorted" => (&["", "*key", "*reverse"], 1),
             "enumerate" => (&["", "start"], 1),
@@ -948,6 +966,7 @@ impl<'a> Checker<'a> {
                 Type::Range
             }
             "str" | "repr" | "input" => Type::Str,
+            crate::codegen::debug::BREAKPOINT => Type::None,
             "int" | "float" => {
                 let (a, t) = first.unwrap();
                 let fits = |t: &Type| {
@@ -1028,7 +1047,7 @@ impl<'a> Checker<'a> {
                 fn has_hash(typed: &Typed, t: &Type) -> bool {
                     match t {
                         Type::Float | Type::None | Type::Unknown => true,
-                        Type::Optional(t) => has_hash(typed, t),
+                        Type::Optional(t) | Type::Items(t) => has_hash(typed, t),
                         Type::Tuple(ts) => ts.iter().all(|t| has_hash(typed, t)),
                         t => t.is_valid_dict_key(&|t| typed.is_hashable(t)),
                     }
@@ -1157,6 +1176,10 @@ impl<'a> Checker<'a> {
                 }
                 let wanted = wanted.map(|t| self.store.deep_resolve(&t));
                 match wanted.filter(|t| !t.has_unresolved_var() && *t != Type::Unknown) {
+                    None if !crate::types::big_ints() => {
+                        self.has_any_type = true;
+                        Type::Any
+                    }
                     None => {
                         self.diags.push(
                             Diagnostic::new("the type of the value that `json` reads must be written", span)
@@ -1431,8 +1454,9 @@ impl<'a> Checker<'a> {
 /// The part of `t` that JSON can't hold, or can't give back if it `reads`.
 fn not_json(t: &Type, reads: bool) -> Option<&Type> {
     match t {
-        Type::Int | Type::Float | Type::Bool | Type::Str | Type::None | Type::Unknown | Type::Var(_) => None,
+        Type::Int | Type::Float | Type::Bool | Type::Str | Type::None | Type::Any | Type::Unknown | Type::Var(_) => None,
         Type::Optional(t) | Type::List(t) => not_json(t, reads),
+        Type::Items(t) if !reads => not_json(t, reads),
         Type::Tuple(ts) if !reads && (1..=8).contains(&ts.len()) => ts.iter().find_map(|t| not_json(t, reads)),
         Type::Union(ts) => ts.iter().find_map(|t| not_json(t, reads)),
         Type::Dict(k, v) => match &**k {

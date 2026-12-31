@@ -1,0 +1,17 @@
+from typing import Any
+cache: dict[str, Any] = {}
+def put(k: str, v: Any) -> None:
+    cache[k] = v
+def get(k: str, d: Any = None) -> Any:
+    return cache.get(k, d)
+put("a", [1])
+get("a").append(2)
+print(get("a"), get("zz"), get("zz", 5))
+n = get("a")
+put("b", n)
+n.append(3)
+print(cache)
+r: list[Any] = [None] * 3
+r[0] = 1
+r[1] = "x"
+print(r)

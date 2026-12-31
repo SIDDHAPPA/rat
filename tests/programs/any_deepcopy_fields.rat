@@ -1,0 +1,14 @@
+from typing import Any, Optional
+import copy
+class P:
+    def __init__(self):
+        self.d: dict[str, Any] = {"a": [1]}
+p = P()
+q = copy.deepcopy(p)
+q.d["a"].append(2)
+print(p.d, q.d)
+l: list[Any] = [[1], [2]]
+l.append(l[0])
+m = copy.deepcopy(l)
+m[0].append(5)
+print(l, m)

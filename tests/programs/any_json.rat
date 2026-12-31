@@ -1,0 +1,8 @@
+from typing import Any
+import json
+data = json.loads('{"user": {"name": "Ann", "tags": ["a", "b"]}, "n": 3, "ok": true, "no": null, "f": 1.5}')
+print(data["user"]["name"], data["user"]["tags"][1], data["n"] + 1, data["ok"], data["no"] is None, data)
+for k, v in data.items():
+    print(k, v)
+print(json.dumps(data), data.get("zz"), data.get("n", 0))
+print(json.dumps({"a": data["n"]}))

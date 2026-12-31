@@ -104,7 +104,7 @@ pub fn choose_types(program: &mut Program) {
                 for f in &mut c.methods {
                     choose(f);
                     if c.type_params.is_empty() && matches!(f.name.as_str(), "__eq__" | "__ne__" | "__lt__" | "__le__" | "__gt__" | "__ge__") {
-                        compare_own(f, &c.name);
+                        compare_own(f, crate::bases::original(&c.name));
                     }
                 }
             }

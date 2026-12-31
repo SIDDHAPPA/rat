@@ -1,0 +1,2 @@
+override `go` must have the same parameters and return type as in `B`
+2:9

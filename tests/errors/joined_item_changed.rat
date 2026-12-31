@@ -1,0 +1,4 @@
+xs = [[1], [2]]
+ys = xs + [[5]]
+ys[0].append(3)
+print(xs)

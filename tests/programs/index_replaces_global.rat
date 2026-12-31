@@ -1,0 +1,22 @@
+g = [[1, 2], [3, 4]]
+def new() -> int:
+    global g
+    g = [[7, 8], [9, 10]]
+    return 1
+def outer() -> int:
+    return new()
+print(g[new()][new()], g)
+g = [[1, 2], [3, 4]]
+print(g[outer()][0], g)
+def inside() -> None:
+    global g
+    g = [[1, 2], [3, 4]]
+    print(g[0][new()], g)
+inside()
+parent = [0, 0, 1, 2]
+def find(x: int) -> int:
+    while parent[x] != x:
+        x = parent[x]
+    return x
+parent[find(3)] = 0
+print(parent[find(3)], parent)

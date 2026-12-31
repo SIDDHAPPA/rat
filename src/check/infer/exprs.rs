@@ -17,15 +17,20 @@ impl<'a> Checker<'a> {
         if types.len() < 2 {
             return None;
         }
-        let mut base = match &types[0] {
-            Type::Class(c) => Some(c.clone()),
-            _ => None,
+        let line = match &types[0] {
+            Type::Class(c) => self.typed.line_of(c),
+            _ => Vec::new(),
         };
-        while let Some(c) = base {
+        for c in line {
             if types.iter().all(|t| matches!(t, Type::Class(t) if self.typed.is_subtype(t, &c))) {
                 return Some(Type::Class(c));
             }
-            base = self.typed.class_bases.get(&c).cloned().flatten();
+        }
+        if types.contains(&Type::Any) {
+            return Some(Type::Any);
+        }
+        if let Some(any_length) = types.iter().find(|t| matches!(t, Type::Items(_))) {
+            return types.iter().all(|t| self.typed.converts(t, any_length)).then(|| any_length.clone());
         }
         types.iter().all(|t| self.typed.is_raisable(t)).then_some(Type::Exception)
     }
@@ -61,14 +66,7 @@ impl<'a> Checker<'a> {
                 (Type::Optional(_), _) => self.compat(&ra, &rb).ok(),
                 (_, Type::Optional(_)) => self.compat(&rb, &ra).ok(),
                 (Type::Class(x), Type::Class(y)) => {
-                    let mut base = Some(x.clone());
-                    while let Some(c) = &base {
-                        if self.typed.is_subtype(y, c) {
-                            break;
-                        }
-                        base = self.typed.class_bases.get(c).cloned().flatten();
-                    }
-                    base.map(Type::Class)
+                    self.typed.line_of(x).into_iter().find(|c| self.typed.is_subtype(y, c)).map(Type::Class)
                 }
                 (_, Type::Protocol(_) | Type::Union(_)) => self.compat(&rb, &ra).ok(),
                 _ => self.compat(&ra, &rb).ok(),
@@ -165,6 +163,9 @@ impl<'a> Checker<'a> {
                 mixed = self.json_type(&[expr]);
                 self.diags.truncate(errors);
             }
+        }
+        if expected.is_some_and(|t| self.has_any_type && self.is_any(t)) {
+            mixed = self.literal_for_any(expr);
         }
         let expected = mixed.as_ref().or(expected);
         let inner = match (expected.map(|t| self.store.deep_resolve(t)), &expr.kind) {
@@ -293,7 +294,10 @@ impl<'a> Checker<'a> {
                     saved_entries.push((p.name.clone(), prev));
                     param_tys.push(pty);
                 }
-                let ret_ty = self.check_expr(body, hint_ret.as_ref(), false);
+                let mut ret_ty = self.check_expr(body, hint_ret.as_ref(), false);
+                if let Some(wanted) = &hint_ret {
+                    ret_ty = self.wrap_any(body, wanted, ret_ty);
+                }
                 if let Some(hr) = &hint_ret {
                     if let Err((a, b)) = self.compat(hr, &ret_ty) {
                         self.diags.push(Diagnostic::new(
@@ -369,6 +373,11 @@ impl<'a> Checker<'a> {
                         }
                         Type::Bool
                     }
+                    UnaryOp::Neg if ri == Type::Any => self.check_any_negative(expr, inner, &ri).unwrap_or(Type::Any),
+                    UnaryOp::Pos | UnaryOp::BitNot if self.has_python && ri == Type::Any => {
+                        let sign = if *op == UnaryOp::Pos { "pos" } else { "~" };
+                        self.check_python_sign(expr, inner, sign, &ri).unwrap_or(Type::Any)
+                    }
                     UnaryOp::Neg | UnaryOp::Pos => {
                         if ri.is_numeric() || ri == Type::Unknown {
                             ri
@@ -402,8 +411,17 @@ impl<'a> Checker<'a> {
                 self.check_binary(expr, *op, (left, right), expected, in_cond)
             }
             ExprKind::Compare { left, ops } => {
+                if let Some(ty) = self.check_any_chain(expr, left, ops) {
+                    return self.record_type(expr.id, ty);
+                }
                 if let [(op, right)] = ops.as_slice() {
+                    if let Some(ty) = self.check_any_compare(expr, left, *op, right) {
+                        return self.record_type(expr.id, ty);
+                    }
                     if let Some(ty) = self.check_same(expr, left, *op, right) {
+                        return self.record_type(expr.id, ty);
+                    }
+                    if let Some(ty) = self.check_tuple_compare(expr, left, *op, right) {
                         return self.record_type(expr.id, ty);
                     }
                     if let Some(ty) = self.check_contains(expr, left, *op, right) {
@@ -580,7 +598,7 @@ impl<'a> Checker<'a> {
                     let mut all_num = true;
                     let is_nested = matches!(
                         elem,
-                        Type::Fn(_, _) | Type::Tuple(_) | Type::List(_) | Type::Dict(_, _) | Type::Union(_)
+                        Type::Fn(_, _) | Type::Tuple(_) | Type::Items(_) | Type::List(_) | Type::Dict(_, _) | Type::Union(_) | Type::Any
                     );
                     let is_union = matches!(elem, Type::Union(_));
                     let pass_hint = if has_elem_hint && is_nested {
@@ -609,7 +627,9 @@ impl<'a> Checker<'a> {
                             (elem, has_elem_hint) = (t, true);
                         }
                     }
-                    if all_num && saw_float && !is_union {
+                    // `[3, 1.5]` keeps its int where the type is `Any`.
+                    let is_mixed = elem == Type::Any && elts.iter().any(|e| self.typed.node_types.get(&e.id) != Some(&Type::Float));
+                    if all_num && saw_float && !is_union && !is_mixed {
                         let _ = self.store.unify(&elem, &Type::Float);
                         Type::List(Box::new(Type::Float))
                     } else if has_elem_hint {
@@ -655,16 +675,9 @@ impl<'a> Checker<'a> {
                                 }
                                 if let (Type::Class(ca), Type::Class(cb)) = (&ra, &rb) {
                                     // Find common ancestor if any.
-                                    let mut cur = self.typed.class_bases.get(ca).and_then(|x| x.clone());
-                                    while let Some(anc) = cur {
-                                        if self.typed.is_subtype(cb, &anc) {
-                                            d = d.with_help(format!(
-                                                "write `xs: list[{}] = [...]`",
-                                                anc
-                                            ));
-                                            break;
-                                        }
-                                        cur = self.typed.class_bases.get(&anc).and_then(|x| x.clone());
+                                    let above = self.typed.classes_above(ca);
+                                    if let Some(anc) = above.iter().find(|c| self.typed.is_subtype(cb, c)) {
+                                        d = d.with_help(format!("write `xs: list[{}] = [...]`", anc));
                                     }
                                     let _ = &class_list;
                                 }
@@ -676,7 +689,12 @@ impl<'a> Checker<'a> {
                 }
             }
             ExprKind::Tuple(elts) => {
+                let any_length = expected.map(|t| self.store.deep_resolve(t).not_none().clone());
                 let want = match expected.map(|t| self.store.deep_resolve(t)) {
+                    _ if matches!(any_length, Some(Type::Items(_))) => match &any_length {
+                        Some(Type::Items(t)) => vec![(**t).clone(); elts.len()],
+                        _ => Vec::new(),
+                    },
                     Some(Type::Tuple(ts)) if ts.len() == elts.len() => ts,
                     Some(Type::Optional(t)) => match *t {
                         Type::Tuple(ts) if ts.len() == elts.len() => ts,
@@ -684,8 +702,12 @@ impl<'a> Checker<'a> {
                     },
                     _ => Vec::new(),
                 };
-                let parts = elts.iter().enumerate();
-                Type::Tuple(parts.map(|(i, e)| self.check_part(e, want.get(i))).collect())
+                let parts: Vec<Type> = elts.iter().enumerate().map(|(i, e)| self.check_part(e, want.get(i))).collect();
+                match any_length {
+                    // `(1, 2)` where a `tuple[int, ...]` is needed.
+                    Some(Type::Items(t)) if parts.iter().all(|p| self.compat(&t, p).is_ok()) => Type::Items(t),
+                    _ => Type::Tuple(parts),
+                }
             }
             ExprKind::Dict(entries) => {
                 let want = expected.map(|t| self.store.deep_resolve(t));
@@ -713,7 +735,9 @@ impl<'a> Checker<'a> {
                     if rkt != Type::Unknown && !self.is_key(&rkt) {
                         self.push_bad_key("dict key", &rkt, k.span);
                     }
-                    if let Err((a, b)) = self.store.unify(&key_ty, &kt) {
+                    if key_ty == Type::Any {
+                        self.check_assign_compat(&key_ty, &kt, k, None);
+                    } else if let Err((a, b)) = self.store.unify(&key_ty, &kt) {
                         self.diags.push(Diagnostic::new(
                             format!(
                                 "dict keys must match: expected `{}`, got `{}`",
@@ -744,10 +768,13 @@ impl<'a> Checker<'a> {
                 };
                 let elem = elem_hint.unwrap_or_else(|| self.store.fresh_var());
                 for e in elts {
-                    let et = self.check_expr(e, None, false);
+                    let hint = Some(&elem).filter(|t| matches!(t, Type::Items(_) | Type::Any));
+                    let et = self.check_expr(e, hint, false);
                     let re = self.store.deep_resolve(&et);
                     if re != Type::Unknown && !self.is_key(&re) {
                         self.push_bad_key("set item", &re, e.span);
+                    } else if elem == Type::Any {
+                        self.wrap_any(e, &elem, re);
                     } else if let Err((a, b)) = self.store.unify(&elem, &re) {
                         self.diags.push(Diagnostic::new(
                             format!(
@@ -844,6 +871,12 @@ impl<'a> Checker<'a> {
                 }
                 let vt = self.check_expr(value, None, false);
                 let rv = self.store.deep_resolve(&vt);
+                if let Some(ty) = self.check_any_index(expr, value, index, &rv) {
+                    return self.record_type(expr.id, ty);
+                }
+                if let Some(ty) = self.check_tuple_index(expr, value, index, &rv) {
+                    return self.record_type(expr.id, ty);
+                }
                 if let Some(ty) = self.check_subscript(expr, value, index, &rv) {
                     let ty = self.as_column(expr, &ty, expected).unwrap_or(ty);
                     return self.record_type(expr.id, ty);
@@ -863,6 +896,8 @@ impl<'a> Checker<'a> {
                         let mut stmts = String::new();
                         let _ = &mut stmts;
                         let kt = self.check_expr(index, Some(&k), false);
+                        let kt = self.wrap_any(index, &k, kt);
+                        let kt = self.out_of_any(index, &k, kt);
                         if let Err((a, b)) = self.store.unify(&k, &kt) {
                             self.diags.push(Diagnostic::new(
                                 format!(
@@ -917,6 +952,12 @@ impl<'a> Checker<'a> {
                 step,
             } => {
                 let vt = self.check_expr(value, None, false);
+                if let Some(ty) = self.check_any_slice(expr, &vt) {
+                    return self.record_type(expr.id, ty);
+                }
+                if let Some(ty) = self.check_tuple_slice(expr, &vt) {
+                    return self.record_type(expr.id, ty);
+                }
                 if let Some(s) = start {
                     let st = self.check_expr(s, Some(&Type::Int), false);
                     self.check_assign_compat(&Type::Int, &st, s, None);
@@ -1020,6 +1061,9 @@ impl<'a> Checker<'a> {
                 }
                 let vt = self.check_expr(value, None, false);
                 let rv = self.store.deep_resolve(&vt);
+                if let Some(ty) = self.check_python_attr(expr, value, name, &rv).or_else(|| self.check_item_field(&rv, name)) {
+                    return self.record_type(expr.id, ty);
+                }
                 if let Some(getter) = self.getter(&rv, name) {
                     self.typed.property_reads.insert(expr.id, name.clone());
                     let ty = self.check_property(expr, (value, &rv), &getter);
@@ -1298,8 +1342,16 @@ impl<'a> Checker<'a> {
                 .find(|c| !classes.iter().any(|d| d != *c && self.typed.is_subtype(d, c)))
                 .map(|c| c.to_string());
             if let Some(class) = best {
-                self.typed.narrowed_class.insert(node_id, (ty, class.clone()));
-                return Type::Class(class);
+                let seen_as = match class.as_str() {
+                    "int" => Type::Int,
+                    "float" => Type::Float,
+                    "bool" => Type::Bool,
+                    "str" => Type::Str,
+                    "bytes" => Type::Bytes,
+                    _ => Type::Class(class.clone()),
+                };
+                self.typed.narrowed_class.insert(node_id, (ty, class));
+                return seen_as;
             }
             return ty;
         }

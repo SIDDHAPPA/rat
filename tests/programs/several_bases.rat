@@ -1,0 +1,124 @@
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+
+class Animal:
+    count = 0
+    def __init__(self, name: str):
+        self.name = name
+        Animal.count += 1
+    def speak(self) -> str:
+        return "..."
+    def who(self) -> str:
+        return f"{self.name}: {self.speak()}"
+
+class Walker(Animal):
+    def __init__(self, name: str):
+        super().__init__(name)
+        self.legs = 2
+    def move(self) -> str:
+        return "walk"
+    def speak(self) -> str:
+        return "tap " + super().speak()
+
+class Swimmer(Animal):
+    def __init__(self, name: str):
+        super().__init__(name)
+        self.fins = 1
+    def move(self) -> str:
+        return "swim"
+    def speak(self) -> str:
+        return "blub " + super().speak()
+
+class Duck(Walker, Swimmer):
+    def speak(self) -> str:
+        return "quack " + super().speak()
+    def both(self) -> str:
+        return Walker.move(self) + "+" + Swimmer.move(self)
+
+class Mallard(Duck):
+    def move(self) -> str:
+        try:
+            return "mallard " + super().move()
+        finally:
+            Animal.count += 0
+
+d = Duck("Don")
+print(d.name, d.legs, d.fins, Animal.count, Duck.count, d.count)
+print(d.who(), d.move(), d.both())
+m = Mallard("Mal")
+print(m.who(), m.move(), m.both(), type(m).__name__)
+print(isinstance(m, Swimmer), isinstance(m, Walker), isinstance(m, Duck))
+zoo: list[Animal] = [d, m, Walker("W"), Swimmer("S")]
+for a in zoo:
+    print(a.who(), isinstance(a, Swimmer), isinstance(a, Walker))
+    if isinstance(a, Swimmer):
+        print(a.fins, a.move())
+    if isinstance(a, Walker):
+        print(a.legs, a.move())
+def swim(s: Swimmer) -> str:
+    return s.move() + s.name
+def walk(s: Walker) -> str:
+    return s.move() + s.name
+print(swim(d), swim(m), walk(d), walk(m))
+ws: list[Walker] = [d, m]
+ss: list[Swimmer] = [d, m]
+print([w.speak() for w in ws], [s.speak() for s in ss])
+
+class Shape(ABC):
+    @abstractmethod
+    def area(self) -> float: ...
+class Named:
+    label: str = "none"
+    def show(self) -> str:
+        return f"<{self.label}>"
+    @property
+    def big(self) -> str:
+        return self.label.upper()
+    @staticmethod
+    def helper(x: int) -> int:
+        return x * 2
+class Square(Shape, Named):
+    def __init__(self, s: float):
+        self.s = s
+        self.label = "sq"
+    def area(self) -> float:
+        return self.s ** 2
+s = Square(3.0)
+print(s.area(), s.show(), s.big, s.helper(4), Square.helper(5))
+
+@dataclass
+class HasId:
+    id: int
+@dataclass
+class HasTitle:
+    title: str
+    tag: str = "t"
+@dataclass
+class Book(HasTitle, HasId):
+    pages: int = 10
+b = Book(1, "Rat")
+print(b, b == Book(1, "Rat"), b.id, b.title)
+
+class LogMixin:
+    def __init__(self):
+        super().__init__()
+        self.logs: list[str] = []
+    def log(self, s: str) -> None:
+        self.logs.append(s)
+class CountMixin:
+    def __init__(self):
+        super().__init__()
+        self.n = 0
+    def inc(self) -> None:
+        self.n += 1
+class Service(LogMixin, CountMixin):
+    def __init__(self):
+        super().__init__()
+        self.up = True
+    def go(self) -> None:
+        self.inc()
+        self.log(f"go {self.n}")
+sv = Service()
+sv.go()
+sv.go()
+print(sv.logs, sv.n, sv.up)

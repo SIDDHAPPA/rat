@@ -46,7 +46,8 @@ impl<'a> Checker<'a> {
                 (t, f)
             }
             ExprKind::Compare { left, ops }
-                if matches!(ops.as_slice(), [(CmpOp::Is | CmpOp::IsNot, e)] if e.kind == ExprKind::None) =>
+                if matches!(ops.as_slice(), [(CmpOp::Is | CmpOp::IsNot, e)] if e.kind == ExprKind::None)
+                    && !(self.has_any_type && self.quiet_type(left) == Type::Any) =>
             {
                 let op = ops[0].0;
                 let mut t = HashSet::new();
@@ -287,6 +288,8 @@ impl<'a> Checker<'a> {
     pub(super) fn can_be_class(&self, ty: &Type, class: &str) -> bool {
         match ty {
             Type::Class(c) => c != class && self.typed.is_subtype(class, c),
+            // A `bool` is an `int` too, so that `int` alone says less.
+            Type::Any => matches!(class, "float" | "bool" | "str" | "bytes" | "int") || self.typed.classes.contains_key(class),
             Type::Protocol(p) => {
                 let is_impl = |c: &str| {
                     self.typed.protocol_impls.get(p).is_some_and(|v| v.iter().any(|x| x == c))

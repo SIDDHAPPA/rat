@@ -13,6 +13,10 @@ pub enum Type {
     /// It keeps the order in which keys were added, and finds them by hash.
     Dict(Box<Type>, Box<Type>),
     Tuple(Vec<Type>),
+    /// A tuple of any length: `tuple[int, ...]`.
+    Items(Box<Type>),
+    /// A value whose type is known only when the program runs.
+    Any,
     Class(String),
     GenericClass(String, Vec<Type>),
     Enum(String, Vec<Type>),
@@ -94,7 +98,7 @@ impl Type {
             Type::List(_) => "list",
             Type::Set(_) => "set",
             Type::Dict(_, _) => "dict",
-            Type::Tuple(_) => "tuple",
+            Type::Tuple(_) | Type::Items(_) => "tuple",
             _ => return None,
         })
     }
@@ -141,6 +145,7 @@ impl Type {
             }
             Type::List(t)
             | Type::Set(t)
+            | Type::Items(t)
             | Type::Optional(t)
             | Type::Task(t)
             | Type::Gen(t)
@@ -183,8 +188,9 @@ impl Type {
             | Type::Class(_)
             | Type::GenericClass(_, _)
             | Type::Protocol(_)
+            | Type::Any
             | Type::Param(_) => true,
-            Type::Optional(t) => t.is_mutable_value(),
+            Type::Optional(t) | Type::Items(t) => t.is_mutable_value(),
             Type::Tuple(ts) | Type::Union(ts) => ts.iter().any(|t| t.is_mutable_value()),
             _ => false,
         }
@@ -192,7 +198,9 @@ impl Type {
 
     pub fn is_copy(&self) -> bool {
         match self {
-            Type::Int | Type::Float | Type::Bool | Type::None => true,
+            // A number of any size has its digits elsewhere.
+            Type::Int => !big_ints(),
+            Type::Float | Type::Bool | Type::None => true,
             Type::Optional(inner) => inner.is_copy(),
             _ => false,
         }
@@ -205,8 +213,9 @@ impl Type {
     /// `is_hashable`: is this type parameter, class or enum one?
     pub fn is_valid_dict_key(&self, is_hashable: &dyn Fn(&Type) -> bool) -> bool {
         match self {
-            Type::Int | Type::Str | Type::Bytes | Type::Bool => true,
+            Type::Int | Type::Str | Type::Bytes | Type::Bool | Type::Any => true,
             Type::Param(_) | Type::Class(_) | Type::Enum(..) => is_hashable(self),
+            Type::Items(t) => t.is_valid_dict_key(is_hashable),
             Type::Tuple(ts) => !ts.is_empty() && ts.iter().all(|t| t.is_valid_dict_key(is_hashable)),
             _ => false,
         }
@@ -227,6 +236,7 @@ impl Type {
         match self {
             Type::List(t) => Type::List(Box::new(f(t))),
             Type::Set(t) => Type::Set(Box::new(f(t))),
+            Type::Items(t) => Type::Items(Box::new(f(t))),
             Type::Optional(t) => Type::Optional(Box::new(f(t))),
             Type::Task(t) => Type::Task(Box::new(f(t))),
             Type::Gen(t) => Type::Gen(Box::new(f(t))),
@@ -246,6 +256,7 @@ impl Type {
             Type::Var(_) | Type::Unknown => true,
             Type::List(t)
             | Type::Set(t)
+            | Type::Items(t)
             | Type::Optional(t)
             | Type::Task(t)
             | Type::Gen(t)
@@ -273,9 +284,11 @@ impl Type {
             Type::Bool => "bool".into(),
             Type::Str => "str".into(),
             Type::Bytes => "bytes".into(),
+            Type::Any => "Any".into(),
             Type::None => "None".into(),
             Type::List(t) => format!("list[{}]", t.display()),
             Type::Set(t) => format!("set[{}]", t.display()),
+            Type::Items(t) => format!("tuple[{}, ...]", t.display()),
             Type::Dict(k, v) => format!("dict[{}, {}]", k.display(), v.display()),
             Type::Tuple(ts) => {
                 let inner: Vec<String> = ts.iter().map(|t| t.display()).collect();
@@ -333,6 +346,7 @@ impl Type {
             Type::Bytes => "RatBytes".into(),
             Type::None => "()".into(),
             Type::List(t) => format!("Vec<{}>", t.to_rust_with(dyn_classes, shared)),
+            Type::Items(t) => format!("RatTuple<{}>", t.to_rust_with(dyn_classes, shared)),
             Type::Set(t) => format!("std::collections::BTreeSet<{}>", t.to_rust_with(dyn_classes, shared)),
             Type::Dict(k, v) => format!(
                 "RatDict<{}, {}>",
@@ -390,6 +404,7 @@ impl Type {
                 other => format!("Option<{}>", other.to_rust_with(dyn_classes, shared)),
             },
             Type::Union(_) => "RatUnion".into(),
+            Type::Any => "RatAny".into(),
             Type::Task(inner) => format!("RatTask<{}>", inner.to_rust_with(dyn_classes, shared)),
             Type::Gen(inner) => format!("RatGen<{}>", inner.to_rust_with(dyn_classes, shared)),
             Type::Mutex(inner) => format!("RatMutex<{}>", inner.to_rust_with(dyn_classes, shared)),
@@ -431,6 +446,7 @@ impl Type {
         match self {
             Type::List(t)
             | Type::Set(t)
+            | Type::Items(t)
             | Type::Gen(t)
             | Type::Reversed(t)
             | Type::DictKeys(t)
@@ -456,6 +472,7 @@ pub fn subst_type_params(ty: &Type, subst: &HashMap<String, Type>) -> Type {
     match ty {
         Type::Param(name) => subst.get(name).cloned().unwrap_or_else(|| ty.clone()),
         Type::List(t) => Type::List(Box::new(subst_type_params(t, subst))),
+        Type::Items(t) => Type::Items(Box::new(subst_type_params(t, subst))),
         Type::Set(t) => Type::Set(Box::new(subst_type_params(t, subst))),
         Type::Dict(k, v) => Type::Dict(
             Box::new(subst_type_params(k, subst)),
@@ -492,6 +509,31 @@ pub fn unmangle_display(name: &str) -> String {
     } else {
         name
     }
+}
+
+thread_local! {
+    static DEBUG: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static BIG_INTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Do programs get a debugger (`rat debug`)?
+pub fn debugs() -> bool {
+    DEBUG.get()
+}
+
+/// Chooses this for everything that the current thread compiles from now on.
+pub fn set_debugs(on: bool) {
+    DEBUG.set(on);
+}
+
+/// Does an `int` have any size (`--big-ints`), instead of 64 bits?
+pub fn big_ints() -> bool {
+    BIG_INTS.get()
+}
+
+/// Chooses this for everything that the current thread compiles from now on.
+pub fn set_big_ints(on: bool) {
+    BIG_INTS.set(on);
 }
 
 /// The Rust name for a Rat class, enum or protocol. Names that mean something else in the
@@ -629,6 +671,7 @@ impl TypeStore {
         match self.resolve(ty) {
             Type::List(t) => Type::List(Box::new(self.deep_resolve(&t))),
             Type::Set(t) => Type::Set(Box::new(self.deep_resolve(&t))),
+            Type::Items(t) => Type::Items(Box::new(self.deep_resolve(&t))),
             Type::Optional(t) => Type::Optional(Box::new(self.deep_resolve(&t))),
             Type::Task(t) => Type::Task(Box::new(self.deep_resolve(&t))),
             Type::Gen(t) => Type::Gen(Box::new(self.deep_resolve(&t))),
@@ -666,6 +709,7 @@ impl TypeStore {
             Type::Var(id) => id == var,
             Type::List(t)
             | Type::Set(t)
+            | Type::Items(t)
             | Type::Optional(t)
             | Type::Task(t)
             | Type::Gen(t)
@@ -715,6 +759,10 @@ impl TypeStore {
             (Type::Set(x), Type::Set(y)) => {
                 let inner = self.unify(x, y)?;
                 Ok(Type::Set(Box::new(inner)))
+            }
+            (Type::Items(x), Type::Items(y)) => {
+                let inner = self.unify(x, y)?;
+                Ok(Type::Items(Box::new(inner)))
             }
             (Type::Optional(x), Type::Optional(y)) => {
                 let inner = self.unify(x, y)?;

@@ -1,0 +1,8 @@
+from typing import Any
+xs = [1, 2]
+class Box:
+    def __init__(self, value: Any):
+        self.value = value
+b = Box(xs)
+b.value.append(3)
+print(xs)

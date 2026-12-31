@@ -1,0 +1,86 @@
+import math
+import json
+import sys
+from collections import Counter, defaultdict, deque
+from dataclasses import dataclass
+import heapq
+import functools
+
+big = 2**100
+d: dict[int, str] = {big: "a", -big: "b", 5: "c"}
+print(d[2**100], d[-(2**100)], big in d, 2**101 in d, sorted(d))
+s = {big, big, 1, -big}
+print(len(s), sorted(s), min(s), max(s), sum(s))
+xs = [1, 2, 3]
+for i in [big, -big]:
+    try:
+        print(xs[i])
+    except IndexError:
+        print("no item")
+print(xs[-big:big], xs[big:], "hello"[:big], xs[::big])
+for f in [lambda: "ab" * big, lambda: chr(big)]:
+    try:
+        print(f())
+    except (OverflowError, MemoryError, ValueError):
+        print("too large")
+print(list(range(big, big + 3)), list(range(big, big - 5, -2)), len(range(0, 10)))
+for i, x in enumerate("ab", big):
+    print(i, x)
+print(json.dumps({"n": big, "xs": [big, 1]}))
+back: list[int] = json.loads("[1, 123456789012345678901234567890, -3, 99999999999999999999]")
+print(back)
+@dataclass
+class P:
+    n: int
+    m: int | None = None
+print(P(big), P(big, big), P(1) == P(1), P(big) == P(2**100))
+c = Counter([big, big, 3])
+print(c[big], c.most_common(1))
+q = deque([1, big])
+q.append(3)
+q[1] += 1
+print(q, q[1])
+h = [big, 3, -big]
+heapq.heapify(h)
+print(heapq.heappop(h), heapq.heappop(h))
+@functools.cache
+def fact(n: int) -> int:
+    return 1 if n < 2 else n * fact(n - 1)
+print(fact(60), math.factorial(25), math.gcd(fact(30), 2**40 * 7), math.comb(100, 50))
+print(big + 0.5, big > 1.5, big == float(big), hash(3) == hash(3), int(1e30), int("1" * 40), int("-" + "9" * 30))
+xu: int | str = big
+if isinstance(xu, int):
+    print(xu + 1)
+t = (big, "x", 1.5)
+print(t, t[0] // 3)
+a, b = big, 2
+a, b = b, a
+print(a, b)
+n = big
+n //= 7
+n %= 10**20
+n <<= 3
+n >>= 1
+n |= 1
+n &= 10**15
+n ^= 5
+n **= 3
+n -= 1
+n *= -1
+print(n, bool(n), not n, bool(big - big))
+match n - n + 5:
+    case 5:
+        print("five")
+    case _:
+        print("other")
+print((2**200).to_bytes(26, "big"), int.from_bytes(bytes([255] * 12), "little"), int.from_bytes(bytes([255] * 12), "big", signed=True), (-(2**70)).to_bytes(10, "little", signed=True))
+rows = [[0] * 3 for _ in range(3)]
+rows[1][2] = big
+rows[1][2] *= 2
+print(rows, [r[2] for r in rows if r[2] > 5], any(r[2] == 2 * big for r in rows))
+def gen(n: int):
+    while n > 0:
+        yield n
+        n //= 10**12
+print(list(gen(big)), f"{big} {big!r} {big:e}", str(big)[:5])
+print(-7 // 2, -7 % 3, 7 // -2, 7 % -3, divmod(-7, 2), 7 / 2, 2**-1, round(2.5), round(1234, -2), abs(-5))

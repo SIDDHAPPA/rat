@@ -69,7 +69,7 @@ fn names_in(ty: &Type, out: &mut HashSet<String>) {
             out.insert(c.clone());
             args.iter().for_each(|t| names_in(t, out));
         }
-        Type::List(t) | Type::Set(t) | Type::Optional(t) | Type::Gen(t) | Type::Mutex(t) | Type::Task(t) => {
+        Type::List(t) | Type::Set(t) | Type::Items(t) | Type::Optional(t) | Type::Gen(t) | Type::Mutex(t) | Type::Task(t) => {
             names_in(t, out)
         }
         Type::Dict(k, v) => {
@@ -81,12 +81,39 @@ fn names_in(ty: &Type, out: &mut HashSet<String>) {
     }
 }
 
+/// Can parts of the program run at the same time?
+fn has_tasks(typed: &Typed) -> bool {
+    typed.func_sigs.values().any(|s| s.is_async)
+        || typed.call_info.values().any(|c| matches!(c.kind, CallKind::Spawn(_) | CallKind::MutexNew))
+}
+
+/// Reports `isinstance(x, SomeClass)` for an `Any` in a program with threads or tasks: two of them
+/// could change the object at the same time.
+pub fn check_objects_in_any(program: &Program, typed: &Typed, diags: &mut Vec<Diagnostic>) {
+    if !typed.has_any_type || !has_tasks(typed) {
+        return;
+    }
+    let mut check = |e: &Expr| {
+        let found = typed.narrowed_class.get(&e.id);
+        if found.is_some_and(|(t, c)| *t == Type::Any && typed.classes.contains_key(c)) && !diags.iter().any(|d| d.span == e.span) {
+            let d = Diagnostic::new("an object in an `Any` can't be used in a program with threads or `async`", e.span);
+            diags.push(d.with_help("give the variable the type of the object instead of `Any`"));
+        }
+    };
+    for (_, f) in super::calls::bodies(program, typed) {
+        walk_stmts(&f.body, &mut |e| check(e));
+    }
+    for item in &program.items {
+        if let TopItem::Stmt(s) = item {
+            walk_stmts(std::slice::from_ref(s), &mut |e| check(e));
+        }
+    }
+}
+
 /// Finds the classes whose objects can hold others of the same class, in any way.
 pub fn find_shared(program: &Program, typed: &Typed) -> HashSet<String> {
     // Counting isn't safe if several threads do it.
-    let has_tasks = typed.func_sigs.values().any(|s| s.is_async)
-        || typed.call_info.values().any(|c| matches!(c.kind, CallKind::Spawn(_) | CallKind::MutexNew));
-    if has_tasks {
+    if has_tasks(typed) {
         return HashSet::new();
     }
     let mut parts: HashMap<&String, HashSet<String>> = HashMap::new();
@@ -140,11 +167,11 @@ pub fn find_shared(program: &Program, typed: &Typed) -> HashSet<String> {
 impl Typed {
     /// Is a value of this type, or one that isn't None, a pointer to a shared object?
     pub fn is_handle(&self, ty: &Type) -> bool {
-        matches!(ty.not_none(), Type::Class(c) | Type::GenericClass(c, _) if self.shared.contains(c))
+        *ty == Type::Any || matches!(ty.not_none(), Type::Class(c) | Type::GenericClass(c, _) if self.shared.contains(c))
     }
 
     pub fn is_handle_expr(&self, e: &Expr) -> bool {
-        !self.shared.is_empty() && self.node_types.get(&e.id).is_some_and(|t| self.is_handle(t))
+        self.node_types.get(&e.id).is_some_and(|t| self.is_handle(t))
     }
 
     /// Does `ty | None` hold its value in a box?

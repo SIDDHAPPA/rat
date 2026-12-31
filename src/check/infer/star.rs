@@ -15,7 +15,7 @@ pub(super) fn operand(arg: &Expr) -> Option<&Expr> {
 
 /// Are these the items of a value that isn't a list, and has an end?
 fn can_unpack(ty: &Type) -> bool {
-    matches!(ty, Type::Str | Type::Bytes | Type::Set(_) | Type::DictKeys(_) | Type::DictValues(_) | Type::Dict(..))
+    matches!(ty, Type::Str | Type::Bytes | Type::Set(_) | Type::DictKeys(_) | Type::DictValues(_) | Type::Dict(..) | Type::Items(_) | Type::Any)
 }
 
 fn can_repeat(e: &Expr) -> bool {
@@ -43,7 +43,7 @@ impl<'a> Checker<'a> {
     }
 
     /// `[item for x in values]`, where `item` is made from `x`.
-    fn list_from(&mut self, values: Expr, item: impl Fn(&mut Self, Expr) -> Expr) -> Expr {
+    pub(super) fn list_from(&mut self, values: Expr, item: impl Fn(&mut Self, Expr) -> Expr) -> Expr {
         let span = values.span;
         let id = self.synthetic_id();
         let name = format!("{}{}", crate::parser::CHAIN_NAME, id.0);
@@ -58,7 +58,7 @@ impl<'a> Checker<'a> {
     }
 
     /// The items of all `args` in one list.
-    fn all_items(&mut self, args: &[&CallArg], item: impl Fn(&mut Self, Expr) -> Expr) -> Expr {
+    pub(super) fn all_items(&mut self, args: &[&CallArg], item: impl Fn(&mut Self, Expr) -> Expr) -> Expr {
         let mut all: Option<Expr> = None;
         for a in args {
             let list = match operand(&a.value) {
@@ -267,6 +267,8 @@ impl<'a> Checker<'a> {
             self.typed.operator_calls.insert(value.id, call);
             return ty;
         }
+        let is_tuple = matches!(self.store.deep_resolve(&ty), Type::Items(_));
+        let is_any = self.is_any(&ty);
         let ty = self.as_iterable(value, ty);
         let found = self.store.deep_resolve(&ty);
         let is_list = matches!(found, Type::List(_));
@@ -274,7 +276,7 @@ impl<'a> Checker<'a> {
             return ty;
         }
         let copy = self.copy_expr(value);
-        let list = if is_list { copy } else { self.list_from(copy, |_, x| x) };
+        let list = if is_tuple { self.items_inside(copy) } else if is_any { self.any_call("items", vec![copy], value.span) } else if is_list { copy } else { self.list_from(copy, |_, x| x) };
         let count = self.new_expr(ExprKind::Int(count as i64), value.span);
         let call = self.hidden_call(UNPACK, vec![list, count]);
         let ty = self.check_expr(&call, None, false);
@@ -335,6 +337,8 @@ impl<'a> Checker<'a> {
         let Some(item) = found.iter_item_type().map(|t| self.store.deep_resolve(&t)) else { return ty };
         let is_list = matches!(item, Type::List(_));
         let is_row = self.is_row(&item);
+        let is_tuple = matches!(item, Type::Items(_));
+        let is_any = item == Type::Any;
         if !is_list && !can_unpack(&item) && !is_row && !self.has_items(&item) {
             return ty;
         }
@@ -344,6 +348,8 @@ impl<'a> Checker<'a> {
             let list = match () {
                 _ if is_row => c.new_expr(ExprKind::Attr { value: Box::new(x), name: "values".to_string() }, iter.span),
                 _ if is_list => x,
+                _ if is_tuple => c.items_inside(x),
+                _ if is_any => c.any_call("items", vec![x], iter.span),
                 _ => c.list_from(x, |_, x| x),
             };
             let count = c.new_expr(ExprKind::Int(count), list.span);
@@ -368,6 +374,9 @@ impl<'a> Checker<'a> {
         args: &[CallArg],
         span: Span,
     ) -> Type {
+        if let Some(ty) = self.check_python_star(call_id, callee, args, span) {
+            return ty;
+        }
         let errors = self.diags.len();
         let mut new: Vec<CallArg> = Vec::new();
         let mut has_list = false;
@@ -381,6 +390,7 @@ impl<'a> Checker<'a> {
                 continue;
             }
             let ty = self.check_expr(values, None, false);
+            let ty = self.as_item_list(values, &ty).unwrap_or(ty);
             match self.store.deep_resolve(&ty) {
                 Type::Unknown => return Type::Unknown,
                 Type::Tuple(ts) if can_repeat(values) => {

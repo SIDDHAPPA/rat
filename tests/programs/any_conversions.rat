@@ -1,0 +1,8 @@
+from typing import Any, Optional
+x: Any = 7
+y = int(x) + 1
+z = float(x) / 2
+w = str(x) + "a"
+print(y, z, w, bool(x), repr(x), isinstance(x, (int, str)), hash(x) == hash(7))
+x = "12"
+print(int(x) + 1, float(x), list(x), tuple(x), set(x) == {"1", "2"})

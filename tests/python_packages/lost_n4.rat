@@ -1,0 +1,9 @@
+from store import Store
+class Keeper:
+    def __init__(self, xs: list[int]):
+        self.s = Store()
+        self.s.items = xs
+xs = [1, 2]
+k = Keeper(xs)
+xs.append(5)
+print(k.s.total())

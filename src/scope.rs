@@ -113,6 +113,7 @@ pub fn original_names(text: &str) -> String {
         rest = rest[i + MARK.len()..].trim_start_matches(|c: char| c.is_ascii_digit());
     }
     out.push_str(rest);
+    let out = crate::bases::original_names(&out);
     let out = crate::members::original_names(&crate::lift::original_names(&out).replace(GLOBAL, ""));
     crate::nest::original_names(&out)
 }

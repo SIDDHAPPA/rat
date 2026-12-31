@@ -1,0 +1,4 @@
+from typing import Any, Optional
+from typing import Callable
+handlers: dict[str, Callable[[Any], Any]] = {"up": lambda v: v.upper(), "inc": lambda v: v + 1}
+print(handlers["up"]("ab"), handlers["inc"](4))

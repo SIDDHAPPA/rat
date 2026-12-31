@@ -1,4 +1,5 @@
 use crate::diagnostics::{Diagnostic, Span};
+use crate::types::big_ints;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum FStringRawPart {
@@ -28,6 +29,8 @@ pub enum TokenKind {
     Int(i64),
     /// 9223372036854775808, which is only an `int` with a `-` before it.
     MinInt,
+    /// The digits of a number that needs `--big-ints`.
+    BigInt(String),
     Float(f64),
     Str(String),
     /// `b"..."`
@@ -198,6 +201,32 @@ pub const INT_TOO_LARGE: &str = "integer literal is too large for `int`";
 
 /// The number that only fits in an `int` with a `-` before it.
 const MIN_INT_DIGITS: u64 = 1 << 63;
+
+pub fn int_too_large(span: Span) -> Diagnostic {
+    Diagnostic::new(INT_TOO_LARGE, span).with_help("for whole numbers of any size, run the program with `rat run --big-ints`")
+}
+
+/// The digits of the same number with radix 10.
+fn decimal_digits(digits: &str, radix: u32) -> String {
+    const GROUP: u64 = 1_000_000_000;
+    if radix == 10 {
+        return digits.to_string();
+    }
+    let mut groups = vec![0u64];
+    for c in digits.chars() {
+        let mut carry = c.to_digit(radix).unwrap_or(0) as u64;
+        for g in &mut groups {
+            let n = *g * radix as u64 + carry;
+            *g = n % GROUP;
+            carry = n / GROUP;
+        }
+        if carry > 0 {
+            groups.push(carry);
+        }
+    }
+    let first = groups.pop().unwrap_or(0).to_string();
+    groups.iter().rev().fold(first, |out, g| format!("{}{:09}", out, g))
+}
 
 struct Lexer<'a> {
     src: &'a str,
@@ -518,7 +547,8 @@ impl<'a> Lexer<'a> {
             _ if digits.is_empty() => {
                 return Err(Diagnostic::new("expected digits after the number's prefix", span));
             }
-            _ => return Err(Diagnostic::new(INT_TOO_LARGE, span)),
+            _ if big_ints() => TokenKind::BigInt(decimal_digits(digits, radix)),
+            _ => return Err(int_too_large(span)),
         };
         Ok(Token::new(kind, span))
     }

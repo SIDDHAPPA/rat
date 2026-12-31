@@ -1,0 +1,68 @@
+
+# 9
+a: tuple[int, ...] = (3, 1, 2)
+def f9(*n: int) -> int:
+    return sum(n)
+print(f9(*a))
+# 10
+a: tuple[int, ...] = (3, 1, 2)
+s: set[tuple[int, ...]] = {a}
+print(a in s, (3, 1, 2) in s, sorted([a, (1,), ()]))
+# 11
+a: tuple[int, ...] = (3, 1, 2)
+e: tuple[str, ...] = ()
+print(e, len(e), "yes" if e else "no")
+for q in a:
+    print(q)
+# 12
+a: tuple[int, ...] = (3, 1, 2)
+b: list[tuple[int, ...]] = [(1,), (2, 3), ()]
+print(b, b[1][0], b)
+b.append((7, 8, 9))
+b.append(a)
+for p in b:
+    print(p, sum(p))
+# 13
+a: tuple[int, ...] = (3, 1, 2)
+print(a if a else (0,), max(a, default=0), hash(a) == hash((3, 1, 2)), tuple(a), tuple(range(3)), tuple("ab"))
+# 14
+a: tuple[int, ...] = (3, 1, 2)
+def g14(k: int) -> tuple[int, ...]:
+    if k == 0:
+        return ()
+    return (k,) + g14(k - 1)
+print(g14(4))
+a += (9,)
+print(a)
+# 15
+a: tuple[int, ...] = (3, 1, 2)
+v: tuple[int, ...] | None = None
+print(v)
+v = (1, 2)
+if v is not None:
+    print(v[0], v)
+u: int | tuple[int, ...] = (1, 2)
+if isinstance(u, tuple):
+    print(u[1], len(u))
+# 16
+a: tuple[int, ...] = (3, 1, 2)
+n: tuple[tuple[int, ...], ...] = ((1, 2), (3,))
+print(n, n[0][1], [len(r) for r in n])
+m = tuple(tuple(r) for r in [[1, 2], [3, 4]])
+print(m, m[1][0])
+# 17
+a: tuple[int, ...] = (3, 1, 2)
+t = tuple([1, 2])
+t2 = t
+print(t == t2, t, tuple(), tuple((1, "a")))
+print(*a)
+print(*a, sep="-")
+# 18
+a: tuple[int, ...] = (3, 1, 2)
+def f18(*rest: int) -> tuple[int, ...]:
+    return tuple(rest)
+print(f18(1, 2), f18())
+d = {}
+d[tuple(a)] = 1
+d[(3, 1, 2)] = 5
+print(d)

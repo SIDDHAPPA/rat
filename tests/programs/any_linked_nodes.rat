@@ -1,0 +1,15 @@
+from typing import Any, Optional
+class Node:
+    def __init__(self, v: Any, next: "Node | None" = None):
+        self.v = v
+        self.next = next
+n = Node([1], Node("b"))
+n.v.append(2)
+m: Node | None = n
+while m is not None:
+    print(m.v)
+    m = m.next
+q: Any = n
+if isinstance(q, Node):
+    q.v = 5
+    print(q.v, n.v)

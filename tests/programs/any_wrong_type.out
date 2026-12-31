@@ -1,0 +1,5 @@
+'int' object has no attribute 'append'
+unsupported operand type(s) for +: 'int' and 'str'
+'int' object is not subscriptable
+'q'
+'int' object is not iterable

@@ -4,13 +4,13 @@ const { spawn } = require("child_process");
 
 class Client {
   /** `onNotification(method, params)`, `onExit(error)`: called unless `stop` was called first. */
-  constructor(program, onNotification, onExit) {
+  constructor(program, args, onNotification, onExit) {
     this.onNotification = onNotification;
     this.buffer = Buffer.alloc(0);
     this.waiting = new Map();
     this.nextId = 1;
     this.stopped = false;
-    this.process = spawn(program, ["lsp"], { stdio: ["pipe", "pipe", "ignore"] });
+    this.process = spawn(program, args, { stdio: ["pipe", "pipe", "ignore"] });
     const ended = (error) => {
       if (this.ended) return;
       this.ended = true;

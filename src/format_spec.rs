@@ -1,6 +1,6 @@
 //! Format specs: what stands after the `:` in `f"{x:>10,.2f}"`.
 
-use crate::types::Type;
+use crate::types::{big_ints, Type};
 
 /// `[[fill]align][sign][#][0][width][,|_][.precision][kind]`, as in Python.
 #[derive(Clone, Debug, PartialEq)]
@@ -127,6 +127,7 @@ impl FormatSpec {
         }
         let is_float = *ty == Type::Float || matches!(self.kind, Some('e' | 'E' | 'f' | 'F' | 'g' | 'G' | '%'));
         let (function, value) = match ty {
+            Type::Int if !is_float && big_ints() => ("rat_format_int", format!("&*({})", r)),
             Type::Int if !is_float => ("rat_format_int", format!("*({})", r)),
             Type::Bool if !is_float => ("rat_format_int", format!("(*({})) as i64", r)),
             Type::Bool => ("rat_format_float", format!("(*({})) as i64 as f64", r)),

@@ -2,10 +2,24 @@
 
 ## Unreleased
 
+- Rat has its own [`numpy`](https://ratlang.github.io/library/numpy.html), which needs no Python: arrays, matrices, statistics and random numbers, with the names and results of NumPy. A program made with `rat build` contains it.
+- Programs can use Python packages such as pandas: `rat add --python pandas`, then `import pandas as pd`. The package runs in the Python on your computer. There is a [guide](https://ratlang.github.io/guides/python-packages.html).
+- `rat new`, `add`, `remove`, `install` and `update` manage [packages](https://ratlang.github.io/guides/packages.html) from git repositories and folders. `rat.lock` gives everyone in a team the same versions.
+- `rat debug app.rat` is a [debugger](https://ratlang.github.io/guides/debugging.html) with breakpoints, steps and variables. `breakpoint()` works too, and the VS Code extension has the debugger with F5.
+- The type [`Any`](https://ratlang.github.io/09-types.html#any). `json.loads(text)` without a type gives one.
+- Tuples with any number of values: `tuple[int, ...]` and `tuple(xs)`.
+- A class can have [several base classes](https://ratlang.github.io/07-classes.html#several-base-classes), in the same order as in Python.
+- `rat run --big-ints app.rat` runs a program with [whole numbers of any size](https://ratlang.github.io/library/numbers.html#whole-numbers-of-any-size), as in Python. `build`, `check`, `test` and `emit` have the option too. Programs are up to about twice as slow with it, and as fast as before without it. The message for a number that is too large names the option. In VS Code, the setting `rat.bigInts` turns it on.
 - `x: int` without a value gives a variable its type before it gets a value. Reading it too early is an error.
 - `collections.abc` can be imported, for types such as `Callable`, `Iterator` and `Sequence`. Types can also be written with their module: `typing.Sequence[int]`.
 - `itertools.permutations(items)` works without a length, and the length for `permutations`, `combinations` and `combinations_with_replacement` can be any number, also one from a variable.
 - `", ".join(d)` and `a, b = d` work for a `deque` and other objects with an `__iter__`.
+- A change that would get lost is now an error in many more places. `box.get(0).append(9)` changed only a copy if `get` returns a list inside of `box`, and nothing said so. The same holds for `box[0]` with your own `__getitem__`, `a, b = rows`, `[r for r in rows]`, `rows + more`, `max(rows)`, `d.get(key, [])`, and items from a generator or an `__iter__`. A change to one item of `[[0] * 3] * 3` is an error too: in Python, all rows are the same list.
+- `d[0].append(9)`, `d[0].x = 1` and `d[0][1] = 2` change the item of a `deque`, as in Python.
+- `10 ** -5` gives a `float`. Before, a negative power of a whole number always stopped the program.
+- In `m.g[m.next()][m.next()]`, the parts are worked out from left to right, also if `next` replaces `m.g`. Changing a list that way, as in `m.g[m.next()] = 1` or `m.g.append(m.next())`, is an error: Python would change the old list.
+- `s -= other` and `s.difference_update(other)` are fast if `other` is much smaller than the set `s`.
+- `rows[find(x)][0]` no longer copies the row if `find` only reads.
 - `list`, `set`, `dict`, `tuple`, `deque`, `Counter` and `defaultdict` can be written without item types where the program shows what they hold, such as in `def positive(numbers: list) -> list:`.
 - `a, b = (1, 2) if c else (3, 4)` works for new variables. Before, Rat stopped with an internal error.
 - The same for reading a `defaultdict` in a global variable from a function, and for using a `range` in a variable more than once.

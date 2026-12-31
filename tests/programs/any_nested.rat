@@ -1,0 +1,9 @@
+from typing import Any
+def flat(x: Any) -> list[int]:
+    if isinstance(x, list):
+        out: list[int] = []
+        for y in x:
+            out += flat(y)
+        return out
+    return [x]
+print(flat([1, [2, [3, 4]], 5]))

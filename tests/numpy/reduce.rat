@@ -1,0 +1,266 @@
+import numpy as np
+a = np.array([3.0, 1.0, 2.0])
+b = np.array([1, 2, 3])
+m = np.arange(12).reshape(3, 4)
+f = np.array([[1.5, 2.5], [3.5, -4.5]])
+t = np.array([True, False, True])
+q = np.array([[4.0, 1.0], [2.0, 3.0]])
+c = np.arange(24).reshape(2, 3, 4)
+def t0():
+    try:
+        print(0, repr(m.sum()) + " | " + repr(m.sum(axis=0)) + " | " + repr(m.sum(axis=1)) + " | " + repr(m.sum(axis=-1)) + " | " + repr(m.sum(0)))
+    except Exception as e:
+        print(0, 'ERR', type(e).__name__, e)
+t0()
+def t1():
+    try:
+        print(1, repr(m.sum(axis=1, keepdims=True)))
+    except Exception as e:
+        print(1, 'ERR', type(e).__name__, e)
+t1()
+def t2():
+    try:
+        print(2, repr(c.sum(axis=(0, 2))))
+    except Exception as e:
+        print(2, 'ERR', type(e).__name__, e)
+t2()
+def t3():
+    try:
+        print(3, repr(np.sum(a)) + " | " + repr(np.sum([1, 2, 3])) + " | " + repr(np.sum(m, 1)))
+    except Exception as e:
+        print(3, 'ERR', type(e).__name__, e)
+t3()
+def t4():
+    try:
+        print(4, repr(np.sum(np.full(10, 0.1))))
+    except Exception as e:
+        print(4, 'ERR', type(e).__name__, e)
+t4()
+def t5():
+    try:
+        print(5, repr(np.sum(np.full(1000, 0.1))))
+    except Exception as e:
+        print(5, 'ERR', type(e).__name__, e)
+t5()
+def t6():
+    try:
+        print(6, repr(np.arange(100000).sum() * 1.0) + " | " + repr((np.arange(100000) * 0.1).sum()))
+    except Exception as e:
+        print(6, 'ERR', type(e).__name__, e)
+t6()
+def t7():
+    try:
+        print(7, repr(np.sum(t)))
+    except Exception as e:
+        print(7, 'ERR', type(e).__name__, e)
+t7()
+def t8():
+    try:
+        print(8, repr(np.sum([])))
+    except Exception as e:
+        print(8, 'ERR', type(e).__name__, e)
+t8()
+def t9():
+    try:
+        print(9, repr(np.sum(np.array([1, 2], dtype=np.int32)).dtype))
+    except Exception as e:
+        print(9, 'ERR', type(e).__name__, e)
+t9()
+def t10():
+    try:
+        print(10, repr(np.sum(np.array([0.1, 0.2, 0.3], dtype=np.float32))))
+    except Exception as e:
+        print(10, 'ERR', type(e).__name__, e)
+t10()
+def t11():
+    try:
+        print(11, repr(m.mean()) + " | " + repr(m.mean(axis=0)) + " | " + repr(m.mean(1)))
+    except Exception as e:
+        print(11, 'ERR', type(e).__name__, e)
+t11()
+def t12():
+    try:
+        print(12, repr(np.mean([1, 2, 3, 4])))
+    except Exception as e:
+        print(12, 'ERR', type(e).__name__, e)
+t12()
+def t13():
+    try:
+        print(13, repr(np.mean(np.array([0.1, 0.2], dtype=np.float32))))
+    except Exception as e:
+        print(13, 'ERR', type(e).__name__, e)
+t13()
+def t14():
+    try:
+        print(14, repr(np.mean([])))
+    except Exception as e:
+        print(14, 'ERR', type(e).__name__, e)
+t14()
+def t15():
+    try:
+        print(15, repr(np.average(a)) + " | " + repr(np.average(a, weights=b)) + " | " + repr(np.average(m, axis=0)))
+    except Exception as e:
+        print(15, 'ERR', type(e).__name__, e)
+t15()
+def t16():
+    try:
+        print(16, repr(np.median(a)) + " | " + repr(np.median(m)) + " | " + repr(np.median(m, axis=1)) + " | " + repr(np.median([1, 2, 3, 4])))
+    except Exception as e:
+        print(16, 'ERR', type(e).__name__, e)
+t16()
+def t17():
+    try:
+        print(17, repr(m.std()) + " | " + repr(m.var()) + " | " + repr(m.std(axis=0)) + " | " + repr(m.std(ddof=1)) + " | " + repr(np.var(a, ddof=1)) + " | " + repr(np.std(a)))
+    except Exception as e:
+        print(17, 'ERR', type(e).__name__, e)
+t17()
+def t18():
+    try:
+        print(18, repr(m.min()) + " | " + repr(m.max()) + " | " + repr(m.min(axis=0)) + " | " + repr(m.max(axis=1)) + " | " + repr(np.min(a)) + " | " + repr(np.max(a)) + " | " + repr(np.amax(m, 0)) + " | " + repr(np.amin(m)))
+    except Exception as e:
+        print(18, 'ERR', type(e).__name__, e)
+t18()
+def t19():
+    try:
+        print(19, repr(np.array([]).max()))
+    except Exception as e:
+        print(19, 'ERR', type(e).__name__, e)
+t19()
+def t20():
+    try:
+        print(20, repr(np.array([1, np.nan, 3]).max()) + " | " + repr(np.nanmax(np.array([1, np.nan, 3]))))
+    except Exception as e:
+        print(20, 'ERR', type(e).__name__, e)
+t20()
+def t21():
+    try:
+        print(21, repr(np.nansum([1, np.nan])) + " | " + repr(np.nanmean([1, np.nan, 2])) + " | " + repr(np.nanstd([1, np.nan, 2])) + " | " + repr(np.nanmin([1, np.nan])) + " | " + repr(np.nanmedian([1, np.nan, 2])))
+    except Exception as e:
+        print(21, 'ERR', type(e).__name__, e)
+t21()
+def t22():
+    try:
+        print(22, repr(m.prod()) + " | " + repr(b.prod()) + " | " + repr(np.prod(a)) + " | " + repr(np.prod(b, dtype=float)))
+    except Exception as e:
+        print(22, 'ERR', type(e).__name__, e)
+t22()
+def t23():
+    try:
+        print(23, repr(b.cumsum()) + " | " + repr(m.cumsum()) + " | " + repr(m.cumsum(axis=0)) + " | " + repr(np.cumsum(m, axis=1)) + " | " + repr(np.cumprod(b)) + " | " + repr(a.cumprod()))
+    except Exception as e:
+        print(23, 'ERR', type(e).__name__, e)
+t23()
+def t24():
+    try:
+        print(24, repr(np.ptp(a)) + " | " + repr(np.ptp(m, axis=0)))
+    except Exception as e:
+        print(24, 'ERR', type(e).__name__, e)
+t24()
+def t25():
+    try:
+        print(25, repr(a.argmax()) + " | " + repr(a.argmin()) + " | " + repr(m.argmax(axis=0)) + " | " + repr(m.argmin(axis=1)) + " | " + repr(np.argmax(m)) + " | " + repr(np.argmin(a)))
+    except Exception as e:
+        print(25, 'ERR', type(e).__name__, e)
+t25()
+def t26():
+    try:
+        print(26, repr(t.any()) + " | " + repr(t.all()) + " | " + repr(np.any(m > 5, axis=0)) + " | " + repr(np.all(m > 5, axis=1)) + " | " + repr(np.any([0, 1])) + " | " + repr(np.all([])))
+    except Exception as e:
+        print(26, 'ERR', type(e).__name__, e)
+t26()
+def t27():
+    try:
+        print(27, repr(np.count_nonzero(m)) + " | " + repr(np.count_nonzero(m > 3, axis=0)))
+    except Exception as e:
+        print(27, 'ERR', type(e).__name__, e)
+t27()
+def t28():
+    try:
+        print(28, repr(np.percentile(a, 50)) + " | " + repr(np.percentile(m, [25, 75])) + " | " + repr(np.percentile(m, 30, axis=0)) + " | " + repr(np.quantile(a, 0.25)))
+    except Exception as e:
+        print(28, 'ERR', type(e).__name__, e)
+t28()
+def t29():
+    try:
+        print(29, repr(np.quantile(np.arange(10), 0.33, method="lower")))
+    except Exception as e:
+        print(29, 'ERR', type(e).__name__, e)
+t29()
+def t30():
+    try:
+        print(30, repr(np.corrcoef([1, 2, 3], [1, 2, 4])))
+    except Exception as e:
+        print(30, 'ERR', type(e).__name__, e)
+t30()
+def t31():
+    try:
+        print(31, repr(np.cov([1, 2, 3], [1, 2, 4])))
+    except Exception as e:
+        print(31, 'ERR', type(e).__name__, e)
+t31()
+def t32():
+    try:
+        print(32, repr(np.cov(m)))
+    except Exception as e:
+        print(32, 'ERR', type(e).__name__, e)
+t32()
+def t33():
+    try:
+        print(33, repr(np.histogram([1, 2, 1, 4], bins=3)))
+    except Exception as e:
+        print(33, 'ERR', type(e).__name__, e)
+t33()
+def t34():
+    try:
+        print(34, repr(np.histogram([1, 2, 1, 4], bins=[0, 2, 5])))
+    except Exception as e:
+        print(34, 'ERR', type(e).__name__, e)
+t34()
+def t35():
+    try:
+        print(35, repr(np.histogram([1, 2, 1, 4], bins=2, range=(0, 4), density=True)))
+    except Exception as e:
+        print(35, 'ERR', type(e).__name__, e)
+t35()
+def t36():
+    try:
+        print(36, repr(np.bincount([1, 2, 1, 4])) + " | " + repr(np.bincount([0, 1], weights=[0.5, 2])))
+    except Exception as e:
+        print(36, 'ERR', type(e).__name__, e)
+t36()
+def t37():
+    try:
+        print(37, repr(np.digitize([1, 5, 2.5], [0, 2, 4])))
+    except Exception as e:
+        print(37, 'ERR', type(e).__name__, e)
+t37()
+def t38():
+    try:
+        print(38, repr(m.trace()) + " | " + repr(np.trace(m, offset=1)))
+    except Exception as e:
+        print(38, 'ERR', type(e).__name__, e)
+t38()
+def t39():
+    try:
+        print(39, repr(np.nanargmax([1, np.nan, 5])))
+    except Exception as e:
+        print(39, 'ERR', type(e).__name__, e)
+t39()
+def t40():
+    try:
+        print(40, repr(np.nancumsum([1, np.nan, 5])))
+    except Exception as e:
+        print(40, 'ERR', type(e).__name__, e)
+t40()
+def t41():
+    try:
+        print(41, repr(np.linalg.norm(a)) + " | " + repr(np.linalg.norm(m)) + " | " + repr(np.linalg.norm(m, axis=1)) + " | " + repr(np.linalg.norm(a, 1)) + " | " + repr(np.linalg.norm(a, np.inf)))
+    except Exception as e:
+        print(41, 'ERR', type(e).__name__, e)
+t41()
+def t42():
+    try:
+        print(42, repr(m.sum(dtype=float)))
+    except Exception as e:
+        print(42, 'ERR', type(e).__name__, e)
+t42()

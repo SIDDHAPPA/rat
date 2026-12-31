@@ -1,0 +1,10 @@
+from typing import Any
+x: Any = 5
+x += 1
+print(x, -x, x - 1, x / 2, x // 4, x % 4, x ** 2, not x, bool(x), x or 3)
+x = "ab"
+print(x * 2, x[0], x[::-1], x + "c", len(x))
+x = None
+print(x is None, x == None, x is not None, x or "dflt")
+x = [3, 1]
+print(sorted(x), sum(x), max(x), list(x), x + [1])

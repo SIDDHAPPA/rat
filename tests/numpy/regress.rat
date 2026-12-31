@@ -1,0 +1,34 @@
+import numpy as np
+
+class LinearRegression:
+    def __init__(self, rate: float = 0.1, steps: int = 200):
+        self.rate = rate
+        self.steps = steps
+        self.w = np.zeros(1)
+        self.b = 0.0
+        self.losses: list[float] = []
+
+    def fit(self, X: np.ndarray, y: np.ndarray):
+        n, d = X.shape
+        self.w = np.zeros(d)
+        for _ in range(self.steps):
+            err = X @ self.w + self.b - y
+            self.w -= self.rate * (2 / n) * X.T @ err
+            self.b -= self.rate * 2 * float(err.mean())
+            self.losses.append(float((err ** 2).mean()))
+
+    def predict(self, X: np.ndarray) -> np.ndarray:
+        return X @ self.w + self.b
+
+rng = np.random.default_rng(42)
+X = rng.uniform(-1, 1, (100, 3))
+y = X @ np.array([1.5, -2.0, 0.5]) + 0.7 + rng.normal(0, 0.01, 100)
+m = LinearRegression()
+m.fit(X, y)
+print(m.w.round(4), round(m.b, 4), f"{m.losses[0]:.4f} -> {m.losses[-1]:.6f}")
+r2 = 1 - ((y - m.predict(X)) ** 2).sum() / ((y - y.mean()) ** 2).sum()
+print(f"R2 = {r2:.5f}")
+A = np.c_[X, np.ones(100)] if False else np.column_stack([X, np.ones(100)])
+sol, res, rank, sv = np.linalg.lstsq(A, y, rcond=None)
+print(sol.round(5), rank, sv.round(4))
+print(np.polyfit(np.arange(5), np.arange(5) ** 2, 2).round(6) + 0.0)

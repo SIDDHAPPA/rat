@@ -1,0 +1,17 @@
+from typing import Any
+class A:
+    def hi(self) -> str:
+        return "A"
+class B(A):
+    def hi(self) -> str:
+        return "B"
+def f(x: Any) -> str:
+    if isinstance(x, A):
+        return x.hi()
+    return "?"
+print(f(A()), f(B()), f(1))
+xs: list[Any] = [A(), B()]
+print([isinstance(x, B) for x in xs], [isinstance(x, A) for x in xs])
+ys: list[A] = [A(), B()]
+for y in ys:
+    print(f(y))

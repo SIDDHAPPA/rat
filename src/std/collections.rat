@@ -1,12 +1,11 @@
 class deque[T]:
-    # The items of `front` are in reverse order and come before those of `back`.
-    front: list[T]
-    back: list[T]
+    # Two lists: the items of the first one are in reverse order and come before those of the second.
+    # `d[i]` on something that can be changed is `d.rat_sides[d.side(i)][d.offset(i)]`.
+    rat_sides: list[list[T]]
     maxlen: int | None
 
     def __init__(self, iterable: list[T] | None = None, maxlen: int | None = None):
-        self.front = []
-        self.back = []
+        self.rat_sides = [[], []]
         self.maxlen = maxlen
         if maxlen is not None and maxlen < 0:
             raise ValueError("maxlen must be non-negative")
@@ -14,44 +13,44 @@ class deque[T]:
             self.extend(iterable)
 
     def fill_front(self) -> None:
-        if len(self.back) == 0:
+        if len(self.rat_sides[1]) == 0:
             raise IndexError("pop from an empty deque")
-        n = (len(self.back) + 1) // 2
-        rest = self.back[n:]
-        del self.back[n:]
-        self.back.reverse()
-        self.front, self.back = self.back, self.front
-        self.back.extend(rest)
+        n = (len(self.rat_sides[1]) + 1) // 2
+        rest = self.rat_sides[1][n:]
+        del self.rat_sides[1][n:]
+        self.rat_sides[1].reverse()
+        self.rat_sides.reverse()
+        self.rat_sides[1].extend(rest)
 
     def fill_back(self) -> None:
-        if len(self.front) == 0:
+        if len(self.rat_sides[0]) == 0:
             raise IndexError("pop from an empty deque")
-        n = (len(self.front) + 1) // 2
-        rest = self.front[n:]
-        del self.front[n:]
-        self.front.reverse()
-        self.front, self.back = self.back, self.front
-        self.front.extend(rest)
+        n = (len(self.rat_sides[0]) + 1) // 2
+        rest = self.rat_sides[0][n:]
+        del self.rat_sides[0][n:]
+        self.rat_sides[0].reverse()
+        self.rat_sides.reverse()
+        self.rat_sides[0].extend(rest)
 
     def append(self, x: T) -> None:
-        self.back.append(x)
+        self.rat_sides[1].append(x)
         if self.maxlen is not None and len(self) > self.maxlen:
             self.popleft()
 
     def appendleft(self, x: T) -> None:
-        self.front.append(x)
+        self.rat_sides[0].append(x)
         if self.maxlen is not None and len(self) > self.maxlen:
             self.pop()
 
     def popleft(self) -> T:
-        if len(self.front) == 0:
+        if len(self.rat_sides[0]) == 0:
             self.fill_front()
-        return self.front.pop()
+        return self.rat_sides[0].pop()
 
     def pop(self) -> T:
-        if len(self.back) == 0:
+        if len(self.rat_sides[1]) == 0:
             self.fill_back()
-        return self.back.pop()
+        return self.rat_sides[1].pop()
 
     def extend(self, iterable: list[T]) -> None:
         for x in iterable:
@@ -62,15 +61,13 @@ class deque[T]:
             self.appendleft(x)
 
     def clear(self) -> None:
-        self.front = []
-        self.back = []
+        self.rat_sides = [[], []]
 
     def items(self) -> list[T]:
-        return self.front[::-1] + self.back
+        return self.rat_sides[0][::-1] + self.rat_sides[1]
 
     def put(self, items: list[T]) -> None:
-        self.front = []
-        self.back = items
+        self.rat_sides = [[], items]
 
     def copy(self) -> deque[T]:
         out: deque[T] = deque(None, self.maxlen)
@@ -78,7 +75,7 @@ class deque[T]:
         return out
 
     def count(self, x: T) -> int:
-        return self.front.count(x) + self.back.count(x)
+        return self.rat_sides[0].count(x) + self.rat_sides[1].count(x)
 
     def index(self, x: T) -> int:
         for i in range(len(self)):
@@ -118,38 +115,50 @@ class deque[T]:
 
     def appendleft_moved(self) -> None:
         x = self.pop()
-        self.front.append(x)
+        self.rat_sides[0].append(x)
 
     def append_moved(self) -> None:
         x = self.popleft()
-        self.back.append(x)
+        self.rat_sides[1].append(x)
 
     def __len__(self) -> int:
-        return len(self.front) + len(self.back)
+        return len(self.rat_sides[0]) + len(self.rat_sides[1])
 
     def __iter__(self) -> Iterator[T]:
         for x in self.items():
             yield x
 
     def __contains__(self, x: T) -> bool:
-        return x in self.front or x in self.back
+        return x in self.rat_sides[0] or x in self.rat_sides[1]
 
     def __getitem__(self, i: int) -> T:
-        n = len(self.front)
-        at = i if i >= 0 else i + n + len(self.back)
-        if at < 0 or at >= n + len(self.back):
+        n = len(self.rat_sides[0])
+        at = i if i >= 0 else i + n + len(self.rat_sides[1])
+        if at < 0 or at >= n + len(self.rat_sides[1]):
             raise IndexError("deque index out of range")
-        return self.front[n - 1 - at] if at < n else self.back[at - n]
+        return self.rat_sides[0][n - 1 - at] if at < n else self.rat_sides[1][at - n]
+
+    def side(self, i: int) -> int:
+        n = len(self.rat_sides[0])
+        at = i if i >= 0 else i + n + len(self.rat_sides[1])
+        if at < 0 or at >= n + len(self.rat_sides[1]):
+            raise IndexError("deque index out of range")
+        return 0 if at < n else 1
+
+    def offset(self, i: int) -> int:
+        n = len(self.rat_sides[0])
+        at = i if i >= 0 else i + n + len(self.rat_sides[1])
+        return n - 1 - at if at < n else at - n
 
     def __setitem__(self, i: int, x: T) -> None:
-        n = len(self.front)
-        at = i if i >= 0 else i + n + len(self.back)
-        if at < 0 or at >= n + len(self.back):
+        n = len(self.rat_sides[0])
+        at = i if i >= 0 else i + n + len(self.rat_sides[1])
+        if at < 0 or at >= n + len(self.rat_sides[1]):
             raise IndexError("deque index out of range")
         if at < n:
-            self.front[n - 1 - at] = x
+            self.rat_sides[0][n - 1 - at] = x
         else:
-            self.back[at - n] = x
+            self.rat_sides[1][at - n] = x
 
     def __eq__(self, other: deque[T]) -> bool:
         return self.items() == other.items()

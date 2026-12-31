@@ -1,0 +1,12 @@
+from typing import Any
+d: dict[str, Any] = {"xs": [1], "m": {}}
+xs = d["xs"]
+xs.append(5)
+d["xs"].append("z")
+d["m"]["k"] = [1]
+d["m"]["k"][0] = 9
+print(d, xs)
+del d["m"]["k"]
+print(d)
+xs += [7]
+print(d["xs"])

@@ -9,10 +9,10 @@
   "homepage": "https://ratlang.github.io/",
   "bugs": { "url": "https://github.com/SIDDHAPPA/rat/issues" },
   "engines": { "vscode": "^1.75.0" },
-  "categories": ["Programming Languages", "Formatters"],
+  "categories": ["Programming Languages", "Formatters", "Debuggers"],
   "keywords": ["rat", "rust", "python"],
   "main": "./extension.js",
-  "activationEvents": ["onLanguage:rat"],
+  "activationEvents": ["onLanguage:rat", "onDebugResolve:rat", "onDebugDynamicConfigurations:rat"],
   "extensionKind": ["workspace"],
   "capabilities": { "untrustedWorkspaces": { "supported": true }, "virtualWorkspaces": false },
   "contributes": {
@@ -40,6 +40,11 @@
           "default": "",
           "scope": "machine",
           "markdownDescription": "Where the `rat` program is. Leave this empty to look in `PATH` and then in `~/.cargo/bin`."
+        },
+        "rat.bigInts": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Allow whole numbers of any size, as in Python. The run button then uses `rat run --big-ints`, which is somewhat slower."
         }
       }
     },
@@ -47,15 +52,54 @@
       "[rat]": { "editor.tabSize": 4, "editor.insertSpaces": true, "editor.detectIndentation": false }
     },
     "taskDefinitions": [{ "type": "rat" }],
+    "breakpoints": [{ "language": "rat" }],
+    "debuggers": [
+      {
+        "type": "rat",
+        "label": "Rat",
+        "languages": ["rat"],
+        "configurationAttributes": {
+          "launch": {
+            "required": ["program"],
+            "properties": {
+              "program": { "type": "string", "description": "The .rat file to run.", "default": "${file}" },
+              "args": { "type": "array", "items": { "type": "string" }, "description": "Arguments for the program.", "default": [] },
+              "cwd": { "type": "string", "description": "The folder to run it in. The default is the folder of the file." },
+              "stopOnEntry": { "type": "boolean", "description": "Stop at the first line.", "default": false },
+              "bigInts": { "type": "boolean", "description": "Allow whole numbers of any size. The default is the setting rat.bigInts." },
+              "console": {
+                "type": "string",
+                "enum": ["integratedTerminal", "internalConsole"],
+                "enumDescriptions": ["In a terminal, where the program can also read input.", "In the debug console, without input."],
+                "default": "integratedTerminal"
+              }
+            }
+          }
+        },
+        "initialConfigurations": [{ "type": "rat", "request": "launch", "name": "Rat: current file", "program": "${file}" }],
+        "configurationSnippets": [
+          {
+            "label": "Rat: current file",
+            "description": "Debug the Rat file that is open",
+            "body": { "type": "rat", "request": "launch", "name": "Rat: current file", "program": "^\"\\${file}\"" }
+          }
+        ]
+      }
+    ],
     "commands": [
       { "command": "rat.run", "title": "Run File", "category": "Rat", "icon": "$(play)" },
+      { "command": "rat.debug", "title": "Debug File", "category": "Rat", "icon": "$(debug-alt)" },
       { "command": "rat.restart", "title": "Restart Language Server", "category": "Rat" }
     ],
     "menus": {
       "editor/title/run": [
-        { "command": "rat.run", "when": "resourceLangId == rat && resourceScheme == file", "group": "navigation" }
+        { "command": "rat.run", "when": "resourceLangId == rat && resourceScheme == file", "group": "navigation@1" },
+        { "command": "rat.debug", "when": "resourceLangId == rat && resourceScheme == file", "group": "navigation@2" }
       ],
-      "commandPalette": [{ "command": "rat.run", "when": "editorLangId == rat" }]
+      "commandPalette": [
+        { "command": "rat.run", "when": "editorLangId == rat" },
+        { "command": "rat.debug", "when": "editorLangId == rat" }
+      ]
     }
   }
 }

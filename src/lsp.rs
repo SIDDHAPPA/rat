@@ -37,18 +37,18 @@ impl Json {
         }
     }
 
-    fn as_usize(&self) -> Option<usize> {
+    pub(crate) fn as_usize(&self) -> Option<usize> {
         match self {
             Json::Num(n) if *n >= 0.0 => Some(*n as usize),
             _ => None,
         }
     }
 
-    fn obj(entries: Vec<(&str, Json)>) -> Json {
+    pub(crate) fn obj(entries: Vec<(&str, Json)>) -> Json {
         Json::Obj(entries.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
     }
 
-    fn to_json(&self) -> String {
+    pub(crate) fn to_json(&self) -> String {
         let mut out = String::new();
         self.write_to(&mut out);
         out
@@ -311,7 +311,7 @@ pub(crate) fn parse_json(input: &str) -> Result<Json, String> {
 
 // ---------- LSP Framing ----------
 
-fn read_message<R: BufRead>(reader: &mut R) -> Result<Option<Json>, String> {
+pub(crate) fn read_message<R: BufRead>(reader: &mut R) -> Result<Option<Json>, String> {
     let mut content_length: Option<usize> = None;
     let mut line = String::new();
     loop {
@@ -345,7 +345,7 @@ fn read_message<R: BufRead>(reader: &mut R) -> Result<Option<Json>, String> {
     parse_json(&text).map(Some)
 }
 
-fn write_message<W: Write>(writer: &mut W, msg: &Json) -> Result<(), String> {
+pub(crate) fn write_message<W: Write>(writer: &mut W, msg: &Json) -> Result<(), String> {
     let body = msg.to_json();
     write!(writer, "Content-Length: {}\r\n\r\n{}", body.len(), body)
         .and_then(|_| writer.flush())

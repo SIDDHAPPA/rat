@@ -1,0 +1,19 @@
+Don 2 1 1 1 1
+Don: quack tap blub ... walk walk+swim
+Mal: quack tap blub ... mallard walk walk+swim Mallard
+True True True
+Don: quack tap blub ... True True
+1 walk
+2 walk
+Mal: quack tap blub ... True True
+1 mallard walk
+2 mallard walk
+W: tap ... False True
+2 walk
+S: blub ... True False
+1 swim
+walkDon mallard walkMal walkDon mallard walkMal
+['quack tap blub ...', 'quack tap blub ...'] ['quack tap blub ...', 'quack tap blub ...']
+9.0 <sq> SQ 8 10
+Book(id=1, title='Rat', tag='t', pages=10) True 1 Rat
+['go 1', 'go 2'] 2 True

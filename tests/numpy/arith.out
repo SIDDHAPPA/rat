@@ -1,0 +1,153 @@
+0 array([4., 3., 5.])
+1 array([2., 0., 1.])
+2 array([-2.,  0., -1.])
+3 array([3., 2., 6.])
+4 array([3.        , 0.5       , 0.66666667])
+5 array([0.5, 1. , 1.5])
+6 array([0, 1, 1])
+7 array([1, 0, 1])
+8 array([2, 1, 0])
+9 array([1, 4, 9])
+10 array([1.73205081, 1.        , 1.41421356])
+11 array([2, 4, 8])
+12 ERR ValueError Integers to negative integer powers are not allowed.
+13 array([inf, inf, inf])
+14 array([0, 0, 0])
+15 array([inf, inf, inf])
+16 array([nan])
+17 array([1.5, 2.5, 3.5])
+18 array([2, 3, 4])
+19 array([ True, False,  True])
+20 array([False, False, False])
+21 array([ True, False,  True])
+22 array([False,  True, False])
+23 array([-2, -3, -4])
+24 array([-3., -1., -2.])
+25 array([3., 1., 2.])
+26 array([3., 1., 2.])
+27 array([2, 4, 6])
+28 array([0, 1, 1])
+29 array([1, 0, 1])
+30 ERR TypeError ufunc 'bitwise_and' not supported for the input types, and the inputs could not be safely coerced to any supported types according to the casting rule ''safe''
+31 ERR TypeError The numpy boolean negative, the `-` operator, is not supported, use the `~` operator or the logical_not function instead.
+32 ERR TypeError numpy boolean subtract, the `-` operator, is not supported, use the bitwise_xor, the `^` operator, or the logical_xor function instead.
+33 ERR ValueError operands could not be broadcast together with shapes (3,4) (3,) 
+34 array([[ 0,  2,  4,  6],
+       [ 4,  6,  8, 10],
+       [ 8, 10, 12, 14]])
+35 array([[ 0,  1,  2,  3],
+       [ 5,  6,  7,  8],
+       [10, 11, 12, 13]])
+36 array([[False, False, False,  True],
+       [False, False, False, False],
+       [False, False, False, False]])
+37 array([[ True,  True,  True, False],
+       [ True,  True,  True,  True],
+       [ True,  True,  True,  True]])
+38 array([[False, False, False, False],
+       [False, False,  True,  True],
+       [ True,  True,  True,  True]])
+39 array([[False, False, False,  True],
+       [ True,  True,  True,  True],
+       [False, False, False, False]])
+40 array([ True,  True,  True])
+41 array([False, False, False])
+42 array([ True,  True, False])
+43 array([ True,  True, False])
+44 np.int64(38)
+45 array([[ 14,  38,  62],
+       [ 38, 126, 214],
+       [ 62, 214, 366]])
+46 ERR ValueError matmul: Input operand 1 has a mismatch in its core dimension 0, with gufunc signature (n?,k),(k,m?)->(n?,m?) (size 3 is different from 4)
+47 np.float64(2.5)
+48 np.int64(2)
+49 np.int64(1)
+50 np.float64(7.5)
+51 np.int64(25)
+52 ERR ValueError Integers to negative integer powers are not allowed.
+53 np.float64(inf)
+54 np.float32(2.0)
+55 np.float64(2.0)
+56 np.int64(2)
+57 np.float64(6.5)
+58 np.uint8(44)
+59 np.uint8(44)
+60 array([44], dtype=uint8)
+61 ERR OverflowError Python integer 300 out of bounds for uint8
+62 array([2], dtype=int16)
+63 array([2.5])
+64 array([0.5])
+65 array([3.], dtype=float32)
+66 array([-9223372036854775808])
+67 np.float64(2.57)
+68 2
+69 3
+70 3.0
+71 True
+72 ERR ValueError The truth value of an array with more than one element is ambiguous. Use a.any() or a.all()
+73 False
+74 '1.5' | '3'
+75 '1.23 0005 [1 2]'
+76 array([4., 3., 5.])
+77 array([2., 0., 1.])
+78 array([3., 2., 6.])
+79 array([3.        , 0.5       , 0.66666667])
+80 array([0.5, 1. , 1.5])
+81 array([0, 1, 1])
+82 array([1, 0, 1])
+83 array([2, 1, 0])
+84 array([-1, -2,  0])
+85 array([ 1,  8, 27])
+86 array([1., 4., 9.])
+87 array([-3., -1., -2.])
+88 array([3., 1., 2.])
+89 array([3., 2., 3.])
+90 array([2., 1., 2.])
+91 array([3., 1., 2.])
+92 array([3., 1., 2.])
+93 array([nan, nan, nan])
+94 (array([0, 1, 1]), array([1, 0, 1]))
+95 (array([ 0.5 , -0.25]), array([ 1., -2.]))
+96 array([False, False, False])
+97 array([ True,  True,  True])
+98 array([False,  True,  True])
+99 array([False,  True,  True])
+100 array([ True, False, False])
+101 array([ True, False, False])
+102 array([ True, False, False])
+103 array([ True,  True,  True])
+104 array([False, False, False])
+105 array([False,  True, False])
+106 array([0, 2, 2])
+107 array([5, 6, 7])
+108 array([0, 3, 2])
+109 array([-2, -3, -4])
+110 array([ 4,  8, 12])
+111 array([0, 1, 1])
+112 np.int64(6)
+113 array([1, 2, 6])
+114 array([[1, 2, 3],
+       [2, 4, 6],
+       [3, 6, 9]])
+115 array([ 4,  4, 12])
+116 array([ 4,  4, 12])
+117 True
+118 False
+119 True
+120 array([ True,  True, False])
+121 np.True_
+122 True
+123 array([1, 2, 3])
+124 array([0. , 0.5, 1. ])
+125 array([0, 1, 4])
+126 array([-1, -1, -1])
+127 array([4., 3., 5.])
+128 array([3., 2., 6.])
+129 ERR TypeError can't multiply sequence by non-int of type 'numpy.float64'
+130 [1, 2, 1, 2]
+131 np.int64(1) | np.int64(3) | np.int64(6)
+132 False | 2.0
+133 np.True_ | np.False_ | np.True_
+134 np.float64(0.30000000000000004)
+135 np.int64(3)
+136 np.int64(12)

@@ -126,6 +126,23 @@ deque([3, 4, 5], maxlen=3)
 
 Add an item on the right or on the left.
 
+`d[0]` is the first item and `d[-1]` the last one. An item that can be changed is changed in the deque itself:
+
+```python
+from collections import deque
+
+d = deque([[1], [2]])
+d[0].append(5)
+d[-1][0] = 7
+print(d)
+```
+
+```text
+deque([[1, 5], [7]])
+```
+
+In a loop, use the index for that: `for i in range(len(d)): d[i].append(0)`.
+
 ### `deque.pop() -> T`
 
 ### `deque.popleft() -> T`

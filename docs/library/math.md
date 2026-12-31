@@ -195,7 +195,7 @@ The smallest number that all of them divide.
 
 ### `factorial(n: int) -> int`
 
-`1 * 2 * ... * n`. From 21 on, the result doesn't fit in 64 bits, and it raises `OverflowError`.
+`1 * 2 * ... * n`. From 21 on, the result doesn't fit in 64 bits, and it raises `OverflowError`, unless the program runs with [`--big-ints`](numbers.md#whole-numbers-of-any-size).
 
 ### `comb(n: int, k: int) -> int`
 

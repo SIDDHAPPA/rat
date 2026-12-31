@@ -1,0 +1,9 @@
+class Box:
+    def __init__(self):
+        self.rows: list[list[int]] = [[1], [2]]
+    def __getitem__(self, i: int) -> list[int]:
+        return self.rows[i]
+b = Box()
+b[0].append(9)
+b[1][0] = 7
+print(b.rows)

@@ -17,6 +17,10 @@ New to the language? The [tutorial](../01-getting-started.md) explains it from t
 | see what my program is doing | [Log and find mistakes](logging.md) |
 | choose the right collection, or build a tree | [Choose a data structure](data-structures.md) |
 | check that my code works | [Test your code](testing.md) |
+| find a bug | [Find a bug with the debugger](debugging.md) |
+| use code of others, or share mine | [Share code with packages](packages.md) |
+| calculate with arrays, as in NumPy | [`numpy`](../library/numpy.md) |
+| use packages of Python | [Use Python packages](python-packages.md) |
 | make a program faster | [Make it fast](speed.md) |
 | get data from the internet | [Get data from the internet](internet.md) |
 | show a page in the browser | [Build a web page](web.md) |

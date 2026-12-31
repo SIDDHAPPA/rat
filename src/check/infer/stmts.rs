@@ -36,6 +36,12 @@ impl<'a> Checker<'a> {
         if re == Type::Unknown || rg == Type::Unknown {
             return Ok(if re == Type::Unknown { rg } else { re });
         }
+        if self.has_any_type && !matches!(rg, Type::Var(_)) && !matches!(re, Type::Var(_)) {
+            let is_ours = super::any::has_any(&re) != super::any::has_any(&rg) || re == Type::Any || rg == Type::Any;
+            if is_ours && self.any_compat(&re, &rg) {
+                return Ok(re);
+            }
+        }
         if re == Type::Float && rg == Type::Int {
             return Ok(Type::Float);
         }
@@ -72,6 +78,12 @@ impl<'a> Checker<'a> {
                 if !found {
                     return Err((re, rg));
                 }
+            }
+            return Ok(re);
+        }
+        if let (Type::Items(want), Type::Tuple(ts)) = (&re, &rg) {
+            for t in ts {
+                self.compat(want, t).map_err(|_| (re.clone(), rg.clone()))?;
             }
             return Ok(re);
         }
@@ -120,6 +132,21 @@ impl<'a> Checker<'a> {
             if re == Type::Unknown || rn == Type::Unknown {
                 return;
             }
+            if self.has_python && rn == Type::Any && re != Type::Any {
+                // `total = 0` and `total += a[i]`: the variable holds a value of any type from the
+                // start on. If its type is given, the value is converted.
+                let spans = if is_global(name) { &self.global_spans } else { &self.cur_local_spans };
+                let key = spans.get(name).map(|s| place_key(*s)).filter(|k| !self.none_first.contains_key(k));
+                let is_plain = matches!(re.not_none(), Type::Int | Type::Float | Type::Bool | Type::Str | Type::Bytes);
+                if key.is_some() || !is_plain {
+                    let d = Diagnostic::new(format!("`{}` was {}, now {}", name, re.display(), rn.display()), span);
+                    self.diags.push(d.with_help("use another name for the new value"));
+                    if let Some(key) = key {
+                        self.found_none_first.entry(key).or_insert(Type::Any);
+                    }
+                    return;
+                }
+            }
             if let Err((a, b)) = self.compat(&existing, &new_ty) {
                 let ad = self.store.deep_resolve(&a).display();
                 let bd = self.store.deep_resolve(&b).display();
@@ -149,6 +176,7 @@ impl<'a> Checker<'a> {
             self.note_member(name, &re, &new_ty);
         } else {
             let ty = match (&new_ty, self.none_first.get(&place_key(span))) {
+                (_, Some(Type::Any)) => Type::Any,
                 (Type::None, Some(t)) => Type::Optional(Box::new(t.clone())),
                 _ => new_ty,
             };
@@ -182,6 +210,7 @@ impl<'a> Checker<'a> {
         expr: &Expr,
         help: Option<String>,
     ) {
+        let got = &self.out_of_any(expr, expected, got.clone());
         let inner = self.as_dict(expr, expected, got);
         let got = inner.as_ref().unwrap_or(got);
         if let Err((a, b)) = self.compat(expected, got) {
@@ -213,14 +242,10 @@ impl<'a> Checker<'a> {
 
     /// The type of `e` in `except types as e`: a class if they all have it as a base.
     fn caught_type(&self, types: &[(String, Span)]) -> Type {
-        let mut class = types.first().map(|(t, _)| t.clone()).filter(|t| self.typed.classes.contains_key(t));
-        while let Some(c) = class {
-            if types.iter().all(|(t, _)| self.typed.is_subtype(t, &c)) {
-                return Type::Class(c);
-            }
-            class = self.typed.class_bases.get(&c).cloned().flatten();
-        }
-        Type::Exception
+        let first = types.first().filter(|(t, _)| self.typed.classes.contains_key(t));
+        let line = first.map(|(t, _)| self.typed.line_of(t)).unwrap_or_default();
+        let shared = line.into_iter().find(|c| types.iter().all(|(t, _)| self.typed.is_subtype(t, c)));
+        shared.map_or(Type::Exception, Type::Class)
     }
 
     /// Checks the `X` of `raise X`: an exception class, or an exception.
@@ -304,7 +329,7 @@ impl<'a> Checker<'a> {
                 self.cur_narrowed.extend(yes);
             }
             StmtKind::Delete(targets) => {
-                if self.check_subscript_delete(stmt, targets) {
+                if self.check_any_delete(stmt, targets) || self.check_subscript_delete(stmt, targets) {
                     return;
                 }
                 for t in targets {
@@ -319,6 +344,8 @@ impl<'a> Checker<'a> {
                                 }
                                 Type::Dict(k, _) => {
                                     let kt = self.check_expr(index, Some(&k), false);
+                                    let kt = self.wrap_any(index, &k, kt);
+                                    let kt = self.out_of_any(index, &k, kt);
                                     if let Err((a, b)) = self.store.unify(&k, &kt) {
                                         self.diags.push(Diagnostic::new(
                                             format!(
@@ -430,6 +457,9 @@ impl<'a> Checker<'a> {
             StmtKind::Match { subject, arms } => {
                 let subj_ty = self.check_expr(subject, None, false);
                 let subj_resolved = self.store.deep_resolve(&subj_ty);
+                if subj_resolved == Type::Any {
+                    return self.check_any_match(stmt, subject, arms);
+                }
                 let mut before = self.cur_narrowed.clone();
                 // What holds at the end of each arm that goes on after the `match`.
                 let mut ends = Vec::new();
@@ -544,6 +574,7 @@ impl<'a> Checker<'a> {
                             ret
                         }
                     }
+                    Type::Any if self.has_python => Type::Any,
                     Type::Unknown => Type::Unknown,
                     other => {
                         self.diags.push(Diagnostic::new(
@@ -632,7 +663,7 @@ impl<'a> Checker<'a> {
             StmtKind::Assign { target, ann, value } => {
                 self.check_frozen(target);
                 if ann.is_none()
-                    && (self.check_property_assign(stmt, target, value) || self.check_subscript_assign(stmt, target, value))
+                    && (self.check_any_set(stmt, target, value) || self.check_python_setattr(stmt, target, value) || self.check_property_assign(stmt, target, value) || self.check_subscript_assign(stmt, target, value))
                 {
                     return;
                 }
@@ -692,6 +723,9 @@ impl<'a> Checker<'a> {
                     self.check_property_assign(stmt, target, &value);
                     return;
                 }
+                if self.check_any_assign(stmt, *op, target, value) {
+                    return;
+                }
                 let tgt_ty = self.check_expr(target, None, false);
                 let val_ty = self.check_expr(value, None, false);
                 if let Some(path) = field_path(target) {
@@ -700,6 +734,9 @@ impl<'a> Checker<'a> {
                 let rt = self.store.deep_resolve(&tgt_ty);
                 let rv = self.store.deep_resolve(&val_ty);
                 if rt == Type::Unknown || rv == Type::Unknown {
+                    return;
+                }
+                if self.check_tuple_assign(stmt, *op, (target, &rt), (value, &rv)) {
                     return;
                 }
                 if self.check_operator_assign(stmt, *op, (target, &rt), (value, &rv)) {
@@ -734,6 +771,10 @@ impl<'a> Checker<'a> {
                                 "`int` cannot hold the `float` result of `/=`".to_string(),
                                 stmt.span,
                             ));
+                        }
+                        if *op == AugOp::Pow && is_negative_int(value) {
+                            let msg = "`int` cannot hold the `float` result of a negative power".to_string();
+                            self.diags.push(Diagnostic::new(msg, stmt.span));
                         }
                     }
                     (
@@ -919,7 +960,10 @@ impl<'a> Checker<'a> {
         let ty = match &target.kind {
             ExprKind::Name(n) => match self.lookup_declared(n) {
                 Some(t) => t,
-                None => Type::Optional(Box::new(self.none_first.get(&place_key(target.span))?.clone())),
+                None => match self.none_first.get(&place_key(target.span))?.clone() {
+                    Type::Any => Type::Any,
+                    t => Type::Optional(Box::new(t)),
+                },
             },
             ExprKind::Attr { value, name } => {
                 let (class, args) = match self.target_type(value)? {
@@ -1021,6 +1065,8 @@ impl<'a> Checker<'a> {
                         }
                         Type::Dict(k, v) => {
                             let kt = self.check_expr(index, Some(&k), false);
+                            let kt = self.wrap_any(index, &k, kt);
+                            let kt = self.out_of_any(index, &k, kt);
                             if !self.is_key(&self.store.deep_resolve(&kt))
                                 && self.store.deep_resolve(&kt) != Type::Unknown
                             {

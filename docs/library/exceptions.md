@@ -70,7 +70,7 @@ Something was divided by zero.
 
 ### `OverflowError`
 
-A whole number doesn't fit in 64 bits.
+A whole number doesn't fit in 64 bits. With [`--big-ints`](numbers.md#whole-numbers-of-any-size), numbers can be larger.
 
 ### `RecursionError`
 

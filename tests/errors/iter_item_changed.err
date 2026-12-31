@@ -1,0 +1,2 @@
+this changes `r`, but not `b.rows[...]`, which has its own copy
+12:5

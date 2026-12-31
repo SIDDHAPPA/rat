@@ -6,12 +6,17 @@
 |---|---|
 | `rat run file.rat [args...]` | compile and run |
 | `rat build file.rat [-o out]` | make a native program |
+| `rat debug file.rat [args...]` | run line by line and [look at the variables](guides/debugging.md) |
 | `rat check file.rat` | look for errors, without compiling |
 | `rat test [path]` | run tests |
 | `rat fmt [--check] path...` | format files, or only check them |
 | `rat emit file.rat` | print the Rust code that Rat makes |
-| `rat lsp` | start the language server for editors |
+| `rat new name` | make a folder with a new program |
+| `rat add`, `remove`, `install`, `update` | [packages](guides/packages.md) |
+| `rat lsp`, `rat dap` | start the language server or the debugger for editors |
 | `rat --version`, `rat help` | |
+
+`run`, `debug`, `build`, `check`, `test`, `emit` and `lsp` take the option `--big-ints` before the file, for [whole numbers of any size](library/numbers.md#whole-numbers-of-any-size): `rat run --big-ints file.rat`.
 
 Compiled programs are kept in a cache folder: `~/.cache/rat` on Linux, `~/Library/Caches/rat` on macOS, `%LOCALAPPDATA%\rat` on Windows. Programs that weren't run for 30 days are removed. Set `RAT_CACHE_DIR` to use another folder.
 
@@ -46,9 +51,9 @@ The exit status isn't 0 if a test failed, so it works in scripts and CI.
 
 ## Editors
 
-For **VS Code** there is an extension with colours, errors while you type, completion, formatting and a run button. It isn't in the Marketplace yet. Download [rat-vscode.vsix](https://github.com/SIDDHAPPA/rat/releases/latest/download/rat-vscode.vsix), choose **Extensions: Install from VSIX...** in the Command Palette, and open the file.
+For **VS Code** there is an extension with colours, errors while you type, completion, formatting, a run button and a debugger. It isn't in the Marketplace yet. Download [rat-vscode.vsix](https://github.com/SIDDHAPPA/rat/releases/latest/download/rat-vscode.vsix), choose **Extensions: Install from VSIX...** in the Command Palette, and open the file.
 
-**Other editors:** `rat lsp` speaks the Language Server Protocol over standard input and output. Set it as the server for `.rat` files in any editor that supports this. It gives errors while you type, types on hover, go to definition (also in other files), a list of symbols, completion, and hints for inferred types.
+**Other editors:** `rat lsp` speaks the Language Server Protocol over standard input and output. Set it as the server for `.rat` files in any editor that supports this. It gives errors while you type, types on hover, go to definition (also in other files), a list of symbols, completion, and hints for inferred types. `rat dap` speaks the Debug Adapter Protocol, for breakpoints and variables.
 
 ## Using Rust functions
 
@@ -75,6 +80,8 @@ print(rust_max(42, 17), rust_min(42, 17))
 | `str` | `String` |
 | `list[T]` | `Vec<T>` |
 | `T \| None` | `Option<T>` |
+
+With `--big-ints`, Rust functions still get and give `i64`. A number that doesn't fit raises `OverflowError`.
 
 ## Using Rust crates
 

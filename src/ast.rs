@@ -172,6 +172,8 @@ pub struct ClassDef {
     pub name: String,
     pub type_params: Vec<TypeParam>,
     pub base: Option<(String, Span)>,
+    /// The other bases, until `bases` puts them all in one line.
+    pub more_bases: Vec<(String, Span)>,
     /// The base of an exception class that `exceptions` made an ordinary class of.
     pub exc_base: Option<String>,
     /// Was it written with `@dataclass`?
@@ -812,6 +814,15 @@ fn rename_pattern(p: &mut Pattern, names: &HashMap<String, String>) {
 }
 
 /// Visit every expression in a block, including nested blocks.
+/// Is `left ** e` a float for whole numbers, because `e` is written as a negative number?
+pub fn is_negative_int(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Int(n) => *n < 0,
+        ExprKind::Unary { op: UnaryOp::Neg, expr } => matches!(expr.kind, ExprKind::Int(n) if n > 0),
+        _ => false,
+    }
+}
+
 pub fn walk_stmts<'a>(stmts: &'a [Stmt], f: &mut dyn FnMut(&'a Expr)) {
     for s in stmts {
         match &s.kind {

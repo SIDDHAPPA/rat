@@ -1,0 +1,87 @@
+# Changes to new values, and to copies whose original isn't used again, are fine.
+import copy
+from collections import deque
+from typing import Iterator
+
+class Box:
+    def __init__(self):
+        self.rows: list[list[int]] = [[1], [2]]
+    def fresh(self) -> list[int]:
+        return [x for row in self.rows for x in row]
+    def copied(self, i: int) -> list[int]:
+        return self.rows[i][:]
+    def each(self) -> Iterator[list[int]]:
+        for row in self.rows:
+            yield row[:]
+    def add(self, i: int, x: int) -> "Box":
+        self.rows[i].append(x)
+        return self
+
+b = Box()
+b.fresh().append(5)
+b.copied(0).append(5)
+for row in b.each():
+    row.append(7)
+b.add(0, 3).add(1, 4).rows[0].append(9)
+print(b.rows)
+
+grid = [[0] * 2 for _ in range(2)]
+grid[0][1] = 5
+new = [row[:] for row in grid]
+new[0][0] = 1
+other = copy.deepcopy(grid)
+other[1].append(3)
+print(grid, new, other)
+
+x, y = [1], [2]
+x.append(3)
+first, second = grid
+print(x, y, first, second)
+
+rows = [[3], [1]]
+rows = sorted(rows)
+rows[0].append(4)
+rows = [r for r in rows if len(r) > 0]
+rows[1].append(5)
+print(rows)
+
+empty: list[list[int] | None] = [None] * 3
+empty[0] = [1]
+print(empty)
+
+todo = deque([[1], [2]])
+while len(todo) > 0:
+    path = todo.popleft()
+    path.append(0)
+    if len(path) < 3:
+        todo.append(path + [1])
+    print(path, len(todo))
+
+def swap(a: list[int], b: list[int]) -> tuple[list[int], list[int]]:
+    return b, a
+
+p, q = [1], [2]
+p, q = swap(p, q)
+p.append(3)
+print(p, q)
+
+words: list[list[str]] = []
+word: list[str] = []
+for c in "ab cd e":
+    if c == " ":
+        words.append(word)
+        word = []
+    else:
+        word.append(c)
+words.append(word)
+words[0].append("!")
+picked: list[list[str]] = []
+for i in range(2):
+    picked.append(words[i])
+picked[0].append("?")
+table: dict[str, list[int]] = {}
+for name in ["x", "y"]:
+    new_row = [0]
+    table[name] = new_row
+table["x"].append(1)
+print(picked, table)

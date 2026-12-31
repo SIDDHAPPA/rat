@@ -103,7 +103,7 @@ pub fn plain_path(path: &Path) -> String {
     }
 }
 
-fn strip_toml_comment(line: &str) -> &str {
+pub fn strip_toml_comment(line: &str) -> &str {
     let mut in_str = false;
     let mut escaped = false;
     for (i, ch) in line.char_indices() {
@@ -177,6 +177,9 @@ pub fn compile_project_to_binary(
             }
         }
     }
+    if uses_numpy(&proj.rust_src) {
+        numpy_source()?.hash(&mut hasher);
+    }
     let key = format!("{:016x}", hasher.finish());
 
     let cache_dir = cache::entry("crates", &key)?;
@@ -217,7 +220,16 @@ pub fn compile_project_to_binary(
             let path = plain_path(&fs::canonicalize(http_source()?).map_err(|e| e.to_string())?);
             cargo_toml.push_str(&format!("rat_http = {{ path = {:?} }}\n", path));
         }
+        let uses_numpy = uses_numpy(&proj.rust_src);
+        if uses_numpy {
+            let path = plain_path(&fs::canonicalize(numpy_source()?).map_err(|e| e.to_string())?);
+            cargo_toml.push_str(&format!("rat_numpy = {{ path = {:?} }}\n", path));
+        }
         cargo_toml.push_str("\n[profile.release]\noverflow-checks = true\n");
+        if uses_numpy {
+            // Whole numbers in arrays wrap around.
+            cargo_toml.push_str("\n[profile.release.package.rat_numpy]\noverflow-checks = false\n");
+        }
 
         let manifest_path = cache_dir.join("Cargo.toml");
         let main_rs = src_dir.join("main.rs");
@@ -316,6 +328,10 @@ pub fn compile_rust_to_binary(rust_src: &str, out_path: Option<&Path>) -> Result
     let mut hasher = DefaultHasher::new();
     rust_src.hash(&mut hasher);
     env!("CARGO_PKG_VERSION").hash(&mut hasher);
+    if uses_numpy(rust_src) {
+        // The program contains this library.
+        numpy_source()?.hash(&mut hasher);
+    }
     let key = format!("{:016x}", hasher.finish());
 
     let cache_dir = cache::entry("programs", &key)?;
@@ -331,7 +347,7 @@ pub fn compile_rust_to_binary(rust_src: &str, out_path: Option<&Path>) -> Result
     // and move the finished program into place.
     let work_dir = new_work_dir(&cache_dir)
         .map_err(|e| format!("failed to create cache directory: {}", e))?;
-    let built = http_library(rust_src).and_then(|lib| compile_in(&work_dir, rust_src, bin_name, &rs_path, lib.as_deref()));
+    let built = Libraries::of(rust_src).and_then(|libs| compile_in(&work_dir, rust_src, bin_name, &rs_path, &libs));
     // Kept to look at when something goes wrong.
     let _ = fs::rename(work_dir.join("main.rs"), &rs_path);
     let result = built.and_then(|bin| match out_path {
@@ -383,13 +399,100 @@ fn install(bin: &Path, to: &Path) -> std::io::Result<()> {
 /// The line in a program that uses the module `requests`.
 const HTTP_CRATE: &str = "extern crate rat_http;";
 
+/// The line in a program that uses the module `numpy`.
+pub const NUMPY_CRATE: &str = "extern crate rat_numpy;";
+
+fn uses_numpy(rust_src: &str) -> bool {
+    rust_src.lines().any(|l| l == NUMPY_CRATE)
+}
+
+/// The files of libraries that a program needs.
+#[derive(Default)]
+struct Libraries {
+    http: Option<Vec<PathBuf>>,
+    numpy: Option<PathBuf>,
+}
+
+impl Libraries {
+    fn of(rust_src: &str) -> Result<Libraries, String> {
+        Ok(Libraries { http: http_library(rust_src)?, numpy: numpy_library(rust_src)? })
+    }
+}
+
 /// Writes the library of the module `requests` into the cache, and gives its folder.
 fn http_source() -> Result<PathBuf, String> {
-    let files = [
+    library_source(&[
         ("Cargo.toml", include_str!("http/manifest.toml")),
         ("Cargo.lock", include_str!("http/lock.toml")),
         ("lib.rs", include_str!("http/lib.rs")),
-    ];
+    ])
+}
+
+/// Writes the library of the module `numpy` into the cache, and gives its folder.
+fn numpy_source() -> Result<PathBuf, String> {
+    library_source(&[
+        ("Cargo.toml", "[package]\nname = \"rat_numpy\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[lib]\npath = \"lib.rs\"\n"),
+        ("call.rs", include_str!("numpy/call.rs")),
+        ("index.rs", include_str!("numpy/index.rs")),
+        ("lib.rs", include_str!("numpy/lib.rs")),
+        ("linalg.rs", include_str!("numpy/linalg.rs")),
+        ("math.rs", include_str!("numpy/math.rs")),
+        ("ops.rs", include_str!("numpy/ops.rs")),
+        ("print.rs", include_str!("numpy/print.rs")),
+        ("random.rs", include_str!("numpy/random.rs")),
+        ("reduce.rs", include_str!("numpy/reduce.rs")),
+        ("shape.rs", include_str!("numpy/shape.rs")),
+        ("ziggurat.rs", include_str!("numpy/ziggurat.rs")),
+    ])
+}
+
+/// Compiles that library if the program uses it. It is kept for the next programs.
+fn numpy_library(rust_src: &str) -> Result<Option<PathBuf>, String> {
+    if !uses_numpy(rust_src) {
+        return Ok(None);
+    }
+    let dir = numpy_source()?;
+    // A library works only with the version of Rust that made it.
+    let version = Command::new("rustc").arg("-vV").output().map_err(no_rustc)?;
+    let mut hasher = DefaultHasher::new();
+    version.stdout.hash(&mut hasher);
+    let library = dir.join(format!("{:016x}", hasher.finish())).join("librat_numpy.rlib");
+    if library.exists() {
+        return Ok(Some(library));
+    }
+    let work_dir = new_work_dir(&dir).map_err(|e| format!("failed to create cache directory: {}", e))?;
+    let new = work_dir.join("librat_numpy.rlib");
+    let output = Command::new("rustc")
+        .args(["--crate-name", "rat_numpy", "--crate-type", "rlib", "--edition", "2021", "-O", "-C", "debuginfo=0"])
+        .args(WINDOWS_FLAGS)
+        .arg("-o")
+        .arg(&new)
+        .arg(dir.join("lib.rs"))
+        .output();
+    let result = output.map_err(no_rustc).and_then(|output| match output.status.success() {
+        true => {
+            let folder = library.parent().unwrap_or(&dir);
+            // Another `rat` may have been faster.
+            fs::create_dir_all(folder)
+                .and_then(|_| fs::rename(&new, &library))
+                .or_else(|e| if library.exists() { Ok(()) } else { Err(e) })
+                .map_err(|e| format!("failed to write `{}`: {}", library.display(), e))
+        }
+        false => Err(format!("can't build the module `numpy`:\n{}", String::from_utf8_lossy(&output.stderr))),
+    });
+    let _ = fs::remove_dir_all(&work_dir);
+    result.map(|_| Some(library))
+}
+
+/// Why `rustc` doesn't start.
+fn no_rustc(e: std::io::Error) -> String {
+    match e.kind() {
+        std::io::ErrorKind::NotFound => "Rat needs the Rust compiler (rustc). Install it from https://rustup.rs".to_string(),
+        _ => format!("failed to invoke rustc: {}", e),
+    }
+}
+
+fn library_source(files: &[(&str, &str)]) -> Result<PathBuf, String> {
     let mut hasher = DefaultHasher::new();
     files.hash(&mut hasher);
     let dir = cache::entry("crates", &format!("{:016x}", hasher.finish()))?;
@@ -456,20 +559,22 @@ fn built_files(messages: &str) -> Vec<PathBuf> {
 const WINDOWS_FLAGS: &[&str] = if cfg!(windows) { &["-C", "target-feature=+crt-static"] } else { &[] };
 
 /// Compiles `rust_src` in the folder `dir`. Errors name `kept`, where the Rust file ends up.
-/// `http` has the files of the library of `requests`, if the program uses it.
-fn compile_in(dir: &Path, rust_src: &str, bin_name: &str, kept: &Path, http: Option<&[PathBuf]>) -> Result<PathBuf, String> {
+fn compile_in(dir: &Path, rust_src: &str, bin_name: &str, kept: &Path, libraries: &Libraries) -> Result<PathBuf, String> {
     let rs_path = dir.join("main.rs");
     let bin_path = dir.join(bin_name);
     fs::write(&rs_path, rust_src)
         .map_err(|e| format!("failed to write generated Rust file: {}", e))?;
 
     let mut cmd = Command::new("rustc");
-    if let Some(files) = http {
-        let with = |start: &str, path: &Path| {
-            let mut arg = std::ffi::OsString::from(start);
-            arg.push(path);
-            arg
-        };
+    let with = |start: &str, path: &Path| {
+        let mut arg = std::ffi::OsString::from(start);
+        arg.push(path);
+        arg
+    };
+    if let Some(library) = &libraries.numpy {
+        cmd.arg("--extern").arg(with("rat_numpy=", library));
+    }
+    if let Some(files) = &libraries.http {
         let folders: std::collections::BTreeSet<&Path> = files.iter().filter_map(|f| f.parent()).collect();
         for folder in folders {
             cmd.arg("-L").arg(with("dependency=", folder));
@@ -488,7 +593,8 @@ fn compile_in(dir: &Path, rust_src: &str, bin_name: &str, kept: &Path, http: Opt
         .args([
             "--edition",
             "2021",
-            "-O",
+            // The debugger reads variables, which optimised code doesn't always keep in memory.
+            if rust_src.contains(crate::codegen::debug::TABLE) { "-Copt-level=0" } else { "-O" },
             "-C",
             "overflow-checks=on",
         ])
@@ -500,12 +606,7 @@ fn compile_in(dir: &Path, rust_src: &str, bin_name: &str, kept: &Path, http: Opt
 
     let output = match status {
         Ok(o) => o,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err(
-                "Rat needs the Rust compiler (rustc). Install it from https://rustup.rs".to_string(),
-            );
-        }
-        Err(e) => return Err(format!("failed to invoke rustc: {}", e)),
+        Err(e) => return Err(no_rustc(e)),
     };
 
     if !output.status.success() {
@@ -522,7 +623,11 @@ fn compile_in(dir: &Path, rust_src: &str, bin_name: &str, kept: &Path, http: Opt
 
 /// Runs the program `bin`, which was made of the file `script`.
 pub fn run_binary(bin: &Path, args: &[String], script: &Path) -> Result<ExitCode, String> {
-    let status = Command::new(bin)
+    let mut command = Command::new(bin);
+    if crate::types::debugs() {
+        command.env("RAT_DEBUG", "step");
+    }
+    let status = command
         .args(args)
         // For the messages of `argparse`.
         .env("RAT_SCRIPT", format!("{}\n{}", bin.display(), script.display()))

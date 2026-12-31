@@ -1,6 +1,6 @@
 # tuple
 
-A tuple has a fixed number of values, which can have different types: `tuple[str, int]`. It can't be changed. Use it to give back several values, or as the key of a dict.
+A tuple usually has a fixed number of values, which can have different types: `tuple[str, int]`. It can't be changed. Use it to give back several values, or as the key of a dict.
 
 ```python
 def smallest_and_largest(xs: list[int]) -> tuple[int, int]:
@@ -41,6 +41,30 @@ Ann True Ann 31 3
 True False
 ```
 
-A tuple with one value needs a comma: `(5,)`. The function `tuple()` isn't supported; use a `list` when you don't know the number of items beforehand.
+A tuple with one value needs a comma: `(5,)`.
+
+## Any number of values
+
+`tuple[int, ...]` has any number of values of one type. `tuple(xs)` makes one from a list. It works like a list that can't be changed, and can be the key of a dict:
+
+```python
+def total(xs: tuple[int, ...]) -> int:
+    return sum(xs)
+
+
+t = tuple([3, 1, 2])
+print(t, len(t), t[1:], total(t), total((5,)))
+first, *rest = t
+print(first, rest)
+
+i = 2
+print(t[i], t + (9,), sorted(t))
+```
+
+```text
+(3, 1, 2) 3 (1, 2) 6 5
+3 [1, 2]
+2 (3, 1, 2, 9) [1, 2, 3]
+```
 
 > **Tip:** when a tuple gets more than two or three values, a [dataclass](dataclasses.md) is easier to read, because its values have names.
